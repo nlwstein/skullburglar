@@ -115,6 +115,7 @@ inline bool SliderIsLog(const Setting& s) { return !s.slider_linear && s.slider_
 // One small step of a linear slider: about a fiftieth of its range, rounded to 1, 2 or 5 times a power of ten
 // (field of view 0-40: 1 degree; peak brightness 200-4000: 100 nits; contrast 0.25-2: 0.05).
 inline double SliderStep(const Setting& s) {
+  if (s.slider_step > 0.0) return s.slider_step;  // a catalog entry that needs a finer grid (a deadband that must reach 0.05)
   const double raw = (s.slider_max - s.slider_min) / 50.0;
   if (!(raw > 0.0)) return 0.0;
   const double p = std::pow(10.0, std::floor(std::log10(raw)));

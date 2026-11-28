@@ -39,6 +39,7 @@ struct Setting {
   std::vector<Choice> choices;    // empty = checkbox (bool cvar), unless slider_max is set
   double slider_min = 0, slider_max = 0;  // slider_max > 0: a slider for a double cvar
   bool slider_linear = false;     // linear instead of the default logarithmic slider
+  double slider_step = 0;         // linear slider: one small step (0 = about a fiftieth of the range, SliderStep())
   std::string slider_format = "%.2f";  // printf format of the slider's value
   LauncherPage page = LauncherPage::kMain;  // the launcher page it is on (set by the catalog's add())
   std::string group;              // heading over it on that page; empty = none. The catalog keeps a group's settings together
