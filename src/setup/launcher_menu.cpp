@@ -1,6 +1,9 @@
 // See launcher_menu.h.
 #include "launcher_menu.h"
 
+#include "analytics_text.h"
+#include "markdown_lite.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -114,6 +117,18 @@ struct LauncherMenu::RowState {
 LauncherMenu::LauncherMenu() {
   std::fill(std::begin(focus_), std::end(focus_), 0);
   main_focus_ = kMainPlay;
+}
+
+LauncherPage LauncherMenu::BackTarget() const {
+  if (page_ == LauncherPage::kBindings) return LauncherPage::kControls;
+  if (page_ == LauncherPage::kAnalytics) return analytics_back_;
+  return LauncherPage::kMain;
+}
+
+void LauncherMenu::OpenAnalytics() {
+  analytics_back_ = page_ == LauncherPage::kAbout ? LauncherPage::kAbout : LauncherPage::kUpdates;
+  analytics_scroll_ = 0.0f;
+  GoTo(LauncherPage::kAnalytics);
 }
 
 void LauncherMenu::GoTo(LauncherPage page) {
@@ -755,11 +770,11 @@ void LauncherMenu::DrawPage(std::vector<Setting>& settings, const LauncherStatus
 
   // Page switching and back.
   if (!Busy()) {
-    if (in.prev_page) GoTo(NeighborPage(page_, -1)), in.prev_page = false;
-    if (in.next_page) GoTo(NeighborPage(page_, 1)), in.next_page = false;
+    if (in.prev_page && page_ != LauncherPage::kAnalytics) GoTo(NeighborPage(page_, -1)), in.prev_page = false;
+    if (in.next_page && page_ != LauncherPage::kAnalytics) GoTo(NeighborPage(page_, 1)), in.next_page = false;
     if (in.back && dragging_row_ < 0) {
       in.back = false;
-      GoTo(page_ == LauncherPage::kBindings ? LauncherPage::kControls : LauncherPage::kMain);
+      GoTo(BackTarget());
       if (page_ == LauncherPage::kMain) {
         DrawMain(settings, st, in);
         return;
@@ -768,6 +783,10 @@ void LauncherMenu::DrawPage(std::vector<Setting>& settings, const LauncherStatus
   }
   if (page_ == LauncherPage::kMain) {
     DrawMain(settings, st, in);
+    return;
+  }
+  if (page_ == LauncherPage::kAnalytics) {
+    DrawAnalyticsPage(settings, st, in);
     return;
   }
   int& focus_now = focus_[int(page_)];
@@ -1282,6 +1301,17 @@ void LauncherMenu::DrawGameFilesRows(const LauncherStatus& st, Intent& in, float
 }
 
 void LauncherMenu::DrawUpdatesRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width) {
+  DrawUpdatesRowsInner(settings, st, in, width);
+  // After everything else, so the rows above keep their places. It is the last row of the page.
+  if (ActionRow("##analytics_updates", "What the update check sends", "",
+                "Opens the project's privacy and analytics page: the version, system and renderer the check sends, "
+                "what the download site records, and how to turn the check off.",
+                in, width))
+    OpenAnalytics();
+}
+
+void LauncherMenu::DrawUpdatesRowsInner(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in,
+                                        float width) {
   std::string group;
   for (size_t i = 0; i < settings.size(); ++i)
     if (settings[i].page == LauncherPage::kUpdates) {
@@ -1385,9 +1415,106 @@ void LauncherMenu::DrawAboutRows(std::vector<Setting>& settings, const LauncherS
     OpenResetConfirm();
   if (!st.reset_note.empty()) Note(st.reset_note, color::kGood, width);
   if (!st.save_error.empty()) Note(st.save_error, color::kBad, width);
+  GroupHeading("Privacy", width);
+  if (ActionRow("##analytics_about", "What the update check sends", "",
+                "Opens the project's privacy and analytics page: exactly what the launcher sends when it checks for "
+                "updates and what the download site records. It is the same text as ANALYTICS.md on the website.",
+                in, width))
+    OpenAnalytics();
   Note("Fonts: Inter and Oswald (SIL Open Font License 1.1). The licenses of everything included are in "
        "THIRD-PARTY-NOTICES.txt next to the program.",
        color::kTextFaint, width, FontRole::kSmall);
+}
+
+// ANALYTICS.md as a scrolled page: headings, bullets, bold, links shown as text. The menu keeps no focus rows here;
+// Up / Down (the d-pad) scroll by lines and Q / E (LB / RB) by pages, the wheel and the scroll bar work as usual.
+void LauncherMenu::DrawAnalyticsPage(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 size = ImGui::GetIO().DisplaySize;
+  const float mx = std::max(S(24), size.x * 0.045f);
+  const float top = std::max(S(16), size.y * 0.035f);
+  const float footer_top = size.y - S(52);
+  if (!Busy() && in.back) {
+    in.back = false;
+    GoTo(BackTarget());
+    DrawPage(settings, st, in);
+    return;
+  }
+  Text(dl, FontRole::kPageTitle, ImVec2(mx, top), color::kText, "PRIVACY AND ANALYTICS", size.x * 0.8f);
+  const float content_top = top + Size(FontRole::kPageTitle) * 1.3f + S(14);
+  dl->AddLine(ImVec2(mx, content_top - S(8)), ImVec2(size.x - mx, content_top - S(8)), color::kPanelBorder,
+              std::max(1.0f, S(1)));
+  const float avail_w = size.x - 2 * mx;
+  const float avail_h = std::max(S(60), footer_top - S(10) - content_top);
+  const float max_text_w = S(900);  // long lines are hard to read: the text column stops here on a wide window
+  prev_rows_ = 0;
+  report_.rows = 0;
+
+  float delta = 0.0f;
+  if (!Busy()) {
+    if (in.up) delta -= S(64);
+    if (in.down) delta += S(64);
+    if (in.prev_page) delta -= avail_h * 0.85f;
+    if (in.next_page) delta += avail_h * 0.85f;
+    in.up = in.down = in.prev_page = in.next_page = false;
+  }
+  dl->AddRectFilled(ImVec2(mx, content_top), ImVec2(size.x - mx, content_top + avail_h), color::kPanel, S(4));
+  dl->AddRect(ImVec2(mx, content_top), ImVec2(size.x - mx, content_top + avail_h), color::kPanelBorder, S(4), 0,
+              std::max(1.0f, S(1)));
+  ImGui::SetCursorScreenPos(ImVec2(mx, content_top));
+  ImGui::BeginChild("##analytics", ImVec2(avail_w, avail_h), ImGuiChildFlags_None,
+                    ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBackground);
+  if (delta != 0.0f) ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + delta, 0.0f, ImGui::GetScrollMaxY()));
+  ImDrawList* cdl = ImGui::GetWindowDrawList();
+  static const std::vector<MdBlock> blocks = ParseMarkdown(AnalyticsMarkdown());
+  const float width = std::min(avail_w - S(14), max_text_w);  // room for the scroll bar
+  const auto measure = [&](std::string_view t, bool bold) {
+    return Measure(bold ? FontRole::kLabel : FontRole::kBody, std::string(t)).x;
+  };
+  const float line_h = Measure(FontRole::kBody, "Ag").y * 1.3f;
+  ImGui::Dummy(ImVec2(1, S(8)));
+  for (const MdBlock& b : blocks) {
+    switch (b.kind) {
+      case MdKind::kHeading1: break;  // the page title says it
+      case MdKind::kHeading2: {
+        std::string t;
+        for (const auto& sp : b.spans) t += sp.text;
+        ImGui::Dummy(ImVec2(1, S(6)));
+        GroupHeading(t.c_str(), width);
+        break;
+      }
+      case MdKind::kHeading3: {
+        std::string t;
+        for (const auto& sp : b.spans) t += sp.text;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        Text(cdl, FontRole::kLabel, ImVec2(p.x + S(16), p.y + S(8)), color::kGold, t, width - S(28));
+        ImGui::Dummy(ImVec2(width, S(34)));
+        break;
+      }
+      case MdKind::kParagraph:
+      case MdKind::kBullet: {
+        const bool bullet = b.kind == MdKind::kBullet;
+        const float indent = S(16) + (bullet ? S(18) + float(b.level) * S(22) : 0.0f);
+        const auto lines = WrapSpans(b.spans, std::max(S(60), width - indent - S(12)), measure);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        float y = p.y + S(4);
+        if (bullet) cdl->AddCircleFilled(ImVec2(p.x + indent - S(12), y + line_h * 0.5f), S(2.5f), color::kGold, 10);
+        for (const MdLine& line : lines) {
+          for (const MdPlaced& w : line) {
+            const FontRole role = w.bold ? FontRole::kLabel : FontRole::kBody;
+            Text(cdl, role, ImVec2(p.x + indent + w.x, y + (line_h - Size(role) * 1.2f) * 0.5f),
+                 w.bold ? color::kText : color::kTextDim, w.text);
+          }
+          y += line_h;
+        }
+        ImGui::Dummy(ImVec2(width, (y - p.y) + S(8)));
+        break;
+      }
+    }
+  }
+  ImGui::Dummy(ImVec2(1, S(12)));
+  ImGui::EndChild();
+  DrawFooter(st, in, footer_top);
 }
 
 void LauncherMenu::DrawBindingRows(std::vector<Setting>& settings, Intent& in, float width) {
@@ -1575,6 +1702,10 @@ void LauncherMenu::DrawFooter(const LauncherStatus& st, Intent& in, float top) {
     if (st.update_newer && st.update_can_install && !st.update_busy) prompts.push_back({kY, "U", "Update now", 7});
     if (!kbm) prompts.push_back({kStart, "", "Play", 0});
     prompts.push_back({kRB, "E", "Settings", 6});
+  } else if (page_ == LauncherPage::kAnalytics) {
+    prompts.push_back({kB, "Esc", "Back", 1});
+    prompts.push_back({kKey, "\xE2\x86\x91 \xE2\x86\x93", "Scroll", 0});
+    prompts.push_back({kLB, "Q", "Page", 0, kRB, "E"});
   } else {
     prompts.push_back({kB, "Esc", "Back", 1});
     prompts.push_back({kA, "Enter", "Select", 2});
@@ -1634,7 +1765,7 @@ void LauncherMenu::DrawFooter(const LauncherStatus& st, Intent& in, float top) {
         default: break;
       }
       if (p->action == 1 && !Busy()) {
-        GoTo(page_ == LauncherPage::kBindings ? LauncherPage::kControls : LauncherPage::kMain);
+        GoTo(BackTarget());
       }
     }
     ImGui::PopID();

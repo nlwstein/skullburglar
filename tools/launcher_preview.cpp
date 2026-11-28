@@ -21,12 +21,24 @@
 
 #include <imgui.h>
 
+#include "setup/analytics_text.h"
 #include "setup/launcher_menu.h"
 #include "setup/launcher_shot.h"
 #include "setup/loading_screen.h"
 #include "setup/settings.h"
 
 using namespace bots::setup;
+
+namespace bots::setup {
+// The game build compiles ANALYTICS.md in; the preview reads it from the repository (the file next to tools/).
+const char* AnalyticsMarkdown() {
+  static const std::string text = [] {
+    std::ifstream f(std::filesystem::path(__FILE__).parent_path().parent_path() / "ANALYTICS.md", std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+  }();
+  return text.c_str();
+}
+}  // namespace bots::setup
 
 namespace {
 

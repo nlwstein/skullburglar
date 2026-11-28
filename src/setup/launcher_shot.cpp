@@ -341,6 +341,7 @@ bool PageByName(const std::string& name, LauncherPage* page) {
       {"game", LauncherPage::kGame},         {"controls", LauncherPage::kControls}, {"coop", LauncherPage::kCoop},
       {"files", LauncherPage::kGameFiles},   {"updates", LauncherPage::kUpdates},   {"about", LauncherPage::kAbout},
       {"bindings", LauncherPage::kBindings},
+      {"analytics", LauncherPage::kAnalytics},
   };
   for (const auto& [n, p] : kNames)
     if (name == n) return *page = p, true;
@@ -349,7 +350,7 @@ bool PageByName(const std::string& name, LauncherPage* page) {
 
 std::string PageName(LauncherPage page) {
   static constexpr const char* kNames[] = {"main", "graphics", "hdr", "game", "controls",
-                                           "coop", "files",    "updates", "about", "bindings"};
+                                           "coop", "files",    "updates", "about", "bindings", "analytics"};
   return kNames[int(page)];
 }
 

@@ -24,6 +24,7 @@ enum class LauncherPage {
   kUpdates,
   kAbout,
   kBindings,
+  kAnalytics,  // opens from Updates and About & logs: ANALYTICS.md, scrolled; not in the menu, no settings
 };
 
 struct Choice {

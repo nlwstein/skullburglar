@@ -218,7 +218,10 @@ std::vector<Setting> SettingsCatalog() {
                {{"1,2", "P1: pad 1, P2: pad 2"}, {"2,1", "P1: pad 2, P2: pad 1"}}});
   // Page Updates: (no heading)
   add(LauncherPage::kUpdates, "", {"check_updates", "", "Check for new versions",
-               "When the launcher opens, look online for a newer Skullburglar and offer its download page.", {}});
+               "When the launcher opens, look online for a newer Skullburglar and offer its download page. The check sends only "
+               "your version, your system (for example \"windows\") and which renderer you use (New or Pre-1.0). Nothing that "
+               "identifies you.",
+               {}});
   // Page About: Diagnostics
   add(LauncherPage::kAbout, "Diagnostics", {"diagnostic_logging", "", "Diagnostic logging",
                "A fuller log for bug reports: slow frames, a system report every few seconds and GPU timings. Costs a "

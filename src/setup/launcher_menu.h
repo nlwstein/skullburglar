@@ -188,8 +188,12 @@ class LauncherMenu {
   void DrawPageRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);
   void DrawGameFilesRows(const LauncherStatus& st, Intent& in, float width);
   void DrawUpdatesRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);
+  void DrawUpdatesRowsInner(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);
   void DrawAboutRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);
   void DrawBindingRows(std::vector<Setting>& settings, Intent& in, float width);
+  void DrawAnalyticsPage(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in);
+  LauncherPage BackTarget() const;  // where Back goes from the current page
+  void OpenAnalytics();             // the page that shows ANALYTICS.md, from the current page
   void DrawHelp(const ImVec2& min, const ImVec2& max);
   void DrawBackground(ImDrawList* dl, const ImVec2& size, bool page);
   void DrawStatusCards(const std::vector<Setting>& settings, const LauncherStatus& st, ImVec2 pos, float width,
@@ -228,6 +232,8 @@ class LauncherMenu {
   LauncherPage page_ = LauncherPage::kMain;
   int main_focus_ = 0;
   int focus_[16] = {};
+  LauncherPage analytics_back_ = LauncherPage::kUpdates;  // the page that opened the analytics page
+  float analytics_scroll_ = 0.0f;                         // the analytics page's scroll offset
   int focus_target_ = -1;       // set a focus once the page's rows exist (FocusSetting)
   std::string focus_cvar_;
   bool scroll_to_focus_ = true;
