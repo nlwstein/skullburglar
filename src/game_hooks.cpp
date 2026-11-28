@@ -28,6 +28,7 @@
 #include <mutex>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <string>
 #include <thread>
@@ -45,6 +46,7 @@
 #include "coop.h"
 #include "diagnostics.h"
 #include "fov_math.h"
+#include "hud_fit.h"
 #include "widescreen.h"
 #include "gfx/capture.h"
 #include "instr.h"
@@ -3476,10 +3478,91 @@ void Collect(uint8_t* base, uint32_t object, uint32_t children_offset, std::vect
     for (uint32_t d = 0; d < 7; ++d) add(LoadU32(base, object + it->second + 4 * d));
 }
 }  // namespace split_screen
+// 16:10 (B-417): the UI scenes (HUD, menus, prompts) are laid out in fractions of the 1280x800 viewport and stretch
+// 11% vertically (hud_fit.h). sub_82F899D8 draws one scene (r4 the FCanvas*, r5 the scene; UIRenderScenes,
+// sub_828AD748, calls it per scene, from UGameViewportClient::Draw). Each scene starts with the canvas's own top
+// transform (canvas pixels -> screen); for the length of the scene's draw it is squeezed vertically about the screen's
+// middle (hudfit::SqueezeY), so every scene draws at its 16:9 shape inside a 16:9 area centred in the frame. The 3D
+// scene, the post effects (scope lens, pause blur, damage, fades) and the HUD code's own canvas draws (waypoints,
+// crosshair: pixel sizes, not stretched) are not touched. BOTS_HUD_FIT=0 turns it off. 16:9 and wider: factor 1, no-op.
+// FCanvas +0x24 TransformStack: TArray of {FMatrix (row vectors); DWORD MatrixCRC}, 0x50 bytes each; the CRC changes
+// with the matrix so the canvas starts a new batch (as easel_fit does).
+namespace hud_fit_scene {
+constexpr uint32_t kStack = 0x24, kEntry = 0x50;
+bool full_frame = false;  // a full-bleed screen is up this frame (set by sub_828AD748 below): no scene is squeezed
+struct Squeeze {
+  uint8_t* base;
+  uint32_t canvas = 0, index = 0;
+  uint32_t saved[17] = {};
+  Squeeze(uint8_t* b, uint32_t c, uint32_t scene) : base(b) {
+    const float k = bots::hudfit::Factor(bots::GuestHeight());
+    if (k == 1.0f || !bots::HudFitOn() || !menu_pointer::Readable(c)) return;
+    const char* name = debug::NameOf(base, scene);
+    static const bool log_names = std::getenv("BOTS_HUD_FIT_LOG") != nullptr;
+    if (log_names) {
+      static std::unordered_set<std::string> seen;
+      if (seen.insert(name).second) REXLOG_INFO("hud fit: scene {} ({})", name, bots::hudfit::Fixed720Layout(name) ? "centred" : full_frame ? "full frame" : bots::hudfit::FullFrameOverlay(name) ? "overlay" : "squeezed");
+    }
+    const bool shift = bots::hudfit::Fixed720Layout(name);  // laid out in 720-line pixels: centre, don't squeeze
+    if (!shift && (full_frame || bots::hudfit::FullFrameOverlay(name))) return;
+    const uint32_t data = LoadU32(base, c + kStack), count = LoadU32(base, c + kStack + 4);
+    if (!menu_pointer::Readable(data) || count == 0 || count > 64) return;
+    canvas = c;
+    index = count - 1;
+    const uint32_t entry = data + index * kEntry;
+    for (uint32_t i = 0; i < 17; ++i) saved[i] = LoadU32(base, entry + 4 * i);
+    float m[16];
+    for (uint32_t i = 0; i < 16; ++i) m[i] = std::bit_cast<float>(saved[i]);
+    if (shift) bots::hudfit::ShiftY(m, bots::hudfit::CenterShift(bots::GuestHeight()));
+    else bots::hudfit::SqueezeY(m, k, float(bots::GuestHeight()) / 2.0f);
+    for (uint32_t i = 0; i < 16; ++i) StoreU32(base, entry + 4 * i, std::bit_cast<uint32_t>(m[i]));
+    StoreU32(base, entry + 64, saved[16] ^ 0xB1610000u);
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      REXLOG_INFO("hud fit: UI scenes squeezed to {:.3f} of the frame height (16:10), canvas {:08X}", k, c);
+    }
+  }
+  // The transform stack may have been reallocated while the scene pushed its own entries: restore by index.
+  ~Squeeze() {
+    if (!canvas) return;
+    const uint32_t data = LoadU32(base, canvas + kStack), count = LoadU32(base, canvas + kStack + 4);
+    if (!menu_pointer::Readable(data) || count <= index) return;
+    for (uint32_t i = 0; i < 17; ++i) StoreU32(base, data + index * kEntry + 4 * i, saved[i]);
+  }
+};
+}  // namespace hud_fit_scene
+
+// UIRenderScenes(r3 scene client, r4 FCanvas*, ...): decide once per frame whether a full-bleed screen is up (the
+// client's ActiveScenes, +0x100 data / +0x104 count, as menu_pointer reads them).
+extern "C" void __imp__sub_828AD748(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_828AD748(PPCContext& __restrict ctx, uint8_t* base) {
+  bool full = false, music = false;
+  const uint32_t client = ctx.r3.u32;
+  if (bots::hudfit::Factor(bots::GuestHeight()) != 1.0f && bots::HudFitOn() && menu_pointer::Readable(client)) {
+    const uint32_t scenes = LoadU32(base, client + 0x100);
+    const int32_t count = int32_t(LoadU32(base, client + 0x104));
+    if (menu_pointer::Readable(scenes) && count > 0 && count <= 64)
+      for (int32_t i = 0; i < count; ++i) {
+        const uint32_t scene = LoadU32(base, scenes + 4 * i);
+        if (!menu_pointer::Readable(scene)) continue;
+        const char* name = debug::NameOf(base, scene);
+        full = full || bots::hudfit::FullFrameScreen(name);
+        music = music || bots::hudfit::Fixed720Layout(name);
+      }
+  }
+  hud_fit_scene::full_frame = full;
+  // The pointer follows what is drawn: squeezed UI, the Music Player centred, or (front end, death menu) the stretch.
+  const bool fit = bots::hudfit::Factor(bots::GuestHeight()) != 1.0f && bots::HudFitOn();
+  bots::SetUiMode(!fit ? bots::UiMode::kStretched : music ? bots::UiMode::kCentred : full ? bots::UiMode::kStretched : bots::UiMode::kSqueezed);
+  __imp__sub_828AD748(ctx, base);
+  hud_fit_scene::full_frame = false;
+}
 extern "C" void __imp__sub_82F899D8(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void sub_82F899D8(PPCContext& __restrict ctx, uint8_t* base) {
   static const bool on = bots::SplitScreen();
   const uint32_t scene = ctx.r5.u32;
+  const hud_fit_scene::Squeeze hud_fit(base, ctx.r4.u32, scene);
   float dx = 0, dy = 0;
   if (on && menu_pointer::Readable(scene) && Raw(base, scene + 0x1F1)[0] == 1) {
     if (const uint32_t player = LoadU32(base, scene + 0x174); menu_pointer::Readable(player)) {
