@@ -41,9 +41,9 @@ pub fn env_fingerprint<I: IntoIterator<Item = (String, String)>>(vars: I) -> u64
     fnv(text.as_bytes())
 }
 
-/// `env_fingerprint` of this process.
+/// `env_fingerprint` of this process (`vars_os`: `vars` panics on a variable that isn't valid Unicode).
 pub fn process_env_fingerprint() -> u64 {
-    env_fingerprint(std::env::vars())
+    env_fingerprint(std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
 }
 
 /// Hash of a sequence of generated texts (order and boundaries count).
