@@ -175,13 +175,14 @@ std::vector<Setting> SettingsCatalog() {
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm", "", "Keyboard and mouse", "Play with keyboard and mouse. A controller always works too.", {}});
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm_sensitivity", "", "Mouse sensitivity",
                "How fast the camera turns, when not aiming. 1 is the game's own speed, and one mouse count then turns the "
-               "view 0.33 degrees. A gyro (Steam Input gyro to mouse) wants a lower value, 0.1 to 0.25, so each count is "
-               "a finer step: set the gyro's dots per 360 to 65536 / (60 x this value). Ctrl-click to type a value.",
+               "view 0.33 degrees. Gyro players: start with Mouse and Aiming sensitivity 0.10 and Steam Input's Gyro To "
+               "Mouse Pixels Per 360 at 10923 (65536 / (60 x sensitivity)); each count is then a finer step. Ctrl-click "
+               "to type a value.",
                {}});
   s.back().slider_min = 0.05, s.back().slider_max = 4;
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm_aim_sensitivity", "", "Aiming sensitivity",
-               "How fast the camera turns while you hold Aim (the game already slows it as it zooms in). Ctrl-click "
-               "to type a value.",
+               "How fast the camera turns while you hold Aim (the game already slows it as it zooms in). Gyro players: "
+               "keep it equal to Mouse sensitivity (0.10 with Pixels Per 360 at 10923). Ctrl-click to type a value.",
                {}});
   s.back().slider_min = 0.05, s.back().slider_max = 4;
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm_invert_y", "", "Invert mouse up/down", "", {}});
