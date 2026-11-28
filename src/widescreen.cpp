@@ -3,6 +3,7 @@
 #include "widescreen.h"
 
 #include "fov_math.h"
+#include "hud_fit.h"
 #include "renderer_choice.h"
 
 #include <algorithm>
@@ -101,6 +102,17 @@ uint32_t GuestHeight() {
   return g_height;
 }
 
+std::atomic<bool> g_ui_squeezed{false};
+void SetUiSqueezed(bool on) { g_ui_squeezed.store(on, std::memory_order_relaxed); }
+
+bool HudFitOn() {
+  static const bool on = [] {
+    const char* v = std::getenv("BOTS_HUD_FIT");
+    return !(v && v[0] == '0');
+  }();
+  return on;
+}
+
 void WindowToPicture(float x, float y, float w, float h, float& fx, float& fy) {
   float left = 0, top = 0, pw = w, ph = h;
   if (REXCVAR_GET(present_letterbox)) {  // off: the picture is stretched over the whole window
@@ -111,6 +123,8 @@ void WindowToPicture(float x, float y, float w, float h, float& fx, float& fy) {
   }
   fx = std::clamp((x - left) / pw, 0.0f, 1.0f);
   fy = std::clamp((y - top) / ph, 0.0f, 1.0f);
+  // 16:10: the UI is drawn squeezed into a 16:9 area (game_hooks.cpp, sub_828AD748), so the pointer maps back into the UI's own layout.
+  if (g_decided.load() && g_ui_squeezed.load(std::memory_order_relaxed)) fy = std::clamp(0.5f + (fy - 0.5f) / hudfit::Factor(g_height.load()), 0.0f, 1.0f);
 }
 
 }  // namespace bots

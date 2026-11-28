@@ -30,4 +30,12 @@ uint32_t GuestHeight();
 // into the window with bars (16:9 in a 16:10 window, 21:9 in a 16:9 one). Points on a bar clamp to the picture's edge.
 void WindowToPicture(float x, float y, float w, float h, float& fx, float& fy);
 
+// 16:10 (back buffer taller than 720 lines): the UI scenes are laid out in fractions of the screen and would stretch
+// 11% vertically; game_hooks.cpp (sub_828AD748) squeezes them back to the 16:9 shape, centred vertically (src/hud_fit.h).
+// BOTS_HUD_FIT=0 turns that off.
+bool HudFitOn();  // BOTS_HUD_FIT is not 0
+// Whether the UI drawn last frame was squeezed (a full-bleed screen such as the front end keeps the stretch): the
+// pointer maps back into the UI's own layout only then (WindowToPicture).
+void SetUiSqueezed(bool on);
+
 }  // namespace bots
