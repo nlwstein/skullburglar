@@ -3,6 +3,7 @@
 #include "widescreen.h"
 
 #include "fov_math.h"
+#include "renderer_choice.h"
 
 #include <algorithm>
 #include <atomic>
@@ -18,7 +19,7 @@
 #include <rex/ui/window.h>
 
 REXCVAR_DEFINE_STRING(aspect_ratio, "16:9", "bots/Display",
-                      "Shape of the picture: 16:9 (the original), 16:10, auto (match the window or screen), or a wider "
+                      "Shape of the picture: 16:9 (the original), 16:10 (new renderer only), auto (match the window or screen), or a wider "
                       "ratio such as 21:9 or 32:9. Wider than 16:9 shows more at the sides; the HUD and menus "
                       "stretch. Applies when the game starts. Native renderer only");
 
@@ -68,6 +69,12 @@ void Decide() {
   // Allow a little room for window sizing in Automatic.
   float aspect;
   if (std::fabs(want / k16x10 - 1.0f) < 0.02f) {
+    // The pre-1.0 renderer draws black characters and a white band at 16:10 (its clears and resolves of the scene use
+    // a 720-line layout while the passes in between use the taller one), so it stays at 16:9 there.
+    if (!bots::UseN1()) {
+      REXLOG_INFO("widescreen: 16:9 (aspect_ratio {} needs the new renderer)", REXCVAR_GET(aspect_ratio));
+      return;
+    }
     aspect = k16x10;
   } else if (want > k16x9 * 1.02f) {
     aspect = std::min(want, kWidest);
