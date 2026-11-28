@@ -784,6 +784,8 @@ pub fn start(store: Arc<Store>, db: Arc<AssetDb>, mut o: Opts) -> Arc<Progress> 
             set("done");
             p.finished.store(true, Relaxed);
             let c = &store.ctr;
+            let (sc, pa, sh) = store.shader_set();
+            n1log!(log::INFO, "summary: n1: shaders after the startup step: {sc} scene + {pa} particle, text hash {sh:016x}");
             n1log!(log::INFO, "summary: n1: pipeline cache: {:.1} MB loaded in {secs:.1} s", bytes as f64 / 1e6);
             n1log!(log::INFO,
                 "summary: n1: precompile done in {:.1} s ({}): {} shaders, {} pipelines ({} spv cache hits, {} naga builds, {:.1} s naga, {:.1} s in the driver, worst pipeline {:.0} ms), {} failed",
