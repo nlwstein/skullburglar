@@ -51,7 +51,9 @@ int main() {
 
   Check(FullFrameScreen("FE_TitleScreen"), "front-end title screen is full frame");
   Check(FullFrameScreen("FE_BKG"), "front-end backdrop is full frame");
-  Check(FullFrameScreen("FE_Menu_MainAttract"), "front-end main menu is full frame");
+  Check(!FullFrameScreen("FE_Menu_MainAttract"), "front-end menus follow their backdrop, not their name");
+  Check(!FullFrameScreen("FE_MessageBox"), "a message box opens over the game too: squeezed with it");
+  Check(!FullFrameScreen("fcTutorialScene"), "tutorial hints are squeezed");
   Check(FullFrameScreen("DeathMenu_Server"), "death menu is full frame");
   Check(!FullFrameScreen("fcHUD3"), "the HUD is squeezed");
   Check(!FullFrameScreen("PauseMenuHost"), "the pause menu is squeezed");

@@ -30,9 +30,12 @@ inline void SqueezeY(float (&m)[16], float k, float cy) {
 }
 
 // Full-bleed art, not HUD: while one of these scenes is up, the whole frame's UI keeps the stretch (a squeeze would
-// leave bars around the backdrop). The front end's screens (FE_TitleScreen, FE_BKG, FE_Menu_*) and the death menu
-// (DeathMenu_Server, a red backdrop) are the cases found; only art is stretched 11% there, as in the PR.
-inline bool FullFrameScreen(std::string_view scene) { return scene.substr(0, 3) == "FE_" || scene.substr(0, 9) == "DeathMenu"; }
+// leave bars around the backdrop). The front end's backdrop and title screen (FE_BKG, FE_TitleScreen; every front-end
+// menu sits on FE_BKG) and the death menu (DeathMenu_Server, a red backdrop) are the cases found; only art is stretched
+// 11% there, as in the PR. Not FE_MessageBox: that is a dialog, and it also opens over the game (tutorial hints).
+inline bool FullFrameScreen(std::string_view scene) {
+  return scene == "FE_BKG" || scene == "FE_TitleScreen" || scene.substr(0, 9) == "DeathMenu";
+}
 
 // A single scene that is a screen overlay (fcTeleport: always active, drawn with the HUD, apparently the teleport
 // fade): never squeezed, so it keeps covering the whole frame.
