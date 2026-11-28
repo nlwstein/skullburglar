@@ -565,4 +565,21 @@ mod tests {
         assert!(!src.contains("scene_depth"));
         spirv(&src).unwrap();
     }
+
+    /// GitHub PR #58: both skinned-tangent variants (`BOTS_N1_SKIN_TANGENT` on and 0) make a valid scene shader.
+    #[test]
+    fn skin_tangent_variants_are_valid_shaders() {
+        let grey = MatDef { diffuse_const: Some([0.6, 0.6, 0.6, 1.0]), ..Default::default() };
+        let c = matdef::codegen::compile(&grey, &[]);
+        let f = ShaderFlags::new(false, true, true, 330);
+        let base = scene_source_ab(&c, f, false, false);
+        let on = skin_tangent_enabled();
+        let tail = SKIN_WGSL.replace("{{SKIN_TANGENT}}", if on { "true" } else { "false" });
+        let head = base.strip_suffix(tail.as_str()).expect("the skinned stage comes last");
+        for v in [true, false] {
+            let src = head.to_string() + &SKIN_WGSL.replace("{{SKIN_TANGENT}}", if v { "true" } else { "false" });
+            assert!(!src.contains("{{SKIN_TANGENT}}"));
+            spirv(&src).unwrap();
+        }
+    }
 }
