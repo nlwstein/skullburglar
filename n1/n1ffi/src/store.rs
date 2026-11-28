@@ -1185,6 +1185,11 @@ impl Store {
         (v.iter().filter(|x| !x.0).count(), v.iter().filter(|x| x.0).count(), fnv(&b))
     }
 
+    /// The settings that change scene shader text or pipeline state for this store (multisampling), for the manifest header.
+    pub fn shading(&self) -> String {
+        format!("{}{}", self.samples.as_raw(), if self.sgssaa { "ss" } else { "" })
+    }
+
     pub fn set_manifest_header(&self, h: String) {
         *self.manifest_header.lock().unwrap() = h;
     }

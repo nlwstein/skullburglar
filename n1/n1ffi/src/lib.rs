@@ -14,6 +14,7 @@
 
 pub mod ab;
 pub mod bcdec;
+pub mod cachekey;
 pub mod compile_log;
 pub mod decals;
 pub mod godref;
