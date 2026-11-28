@@ -89,6 +89,11 @@ std::string CheckTarMembers(const std::string& names, const std::string& verbose
 // update itself; the launcher then says to move it to Applications first.
 bool MacAppNeedsMove(const std::string& exe_dir);
 
+// Every query field the update check can send, in order. ANALYTICS.md lists the same fields in its
+// update-check-fields table, and tests/analytics_doc_test.cpp fails when this list, the address UpdateCheckUrl builds
+// and that table disagree: change a field here and the privacy text must change with it.
+inline constexpr const char* kUpdateCheckFields[] = {"v", "p", "r"};
+
 // The renderer value the update check reports for the player's `renderer` setting: "pre1" or "new". Anything else
 // (a missing or mistyped value) is "new", the same rule src/renderer_choice.h applies.
 std::string UpdateCheckRenderer(const std::string& setting);
