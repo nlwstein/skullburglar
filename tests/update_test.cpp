@@ -51,8 +51,17 @@ static void TestUpdateCheckUrl() {
   CHECK(UpdateCheckRenderer("PRE1") == "new");
 }
 
+static void TestUpdateCurlCommand() {
+  CHECK(std::string(kUpdateUserAgent) == "Skullburglar");
+  const std::string c = UpdateCurlCommand("/usr/bin/curl", "https://x.example/version.json?v=1.0.0&p=macos&r=new", 1048576, 5);
+  CHECK(c == "/usr/bin/curl -fsSL -A 'Skullburglar' --proto =https --proto-redir =https --max-filesize 1048576 --max-time 5 "
+             "'https://x.example/version.json?v=1.0.0&p=macos&r=new' 2>/dev/null");
+  CHECK(UpdateCurlCommand("curl", "http://x/y", 10, 1).find("--proto =http ") != std::string::npos);
+}
+
 int main() {
   TestUpdateCheckUrl();
+  TestUpdateCurlCommand();
   // Versions.
   CHECK(IsNewerVersion("1.10.0", "1.9.9"));
   CHECK(!IsNewerVersion("1.0.0", "1.0.0"));

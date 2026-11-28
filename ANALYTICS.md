@@ -17,7 +17,7 @@ When the launcher opens, it asks skullburglar.stz.sh for the list of releases (`
 <!-- /update-check-fields -->
 
 - **Nothing else is added to the address:** no install ID, no account, no machine name, no file names and no saved settings. Two launches from the same computer look unrelated to us.
-- **The standard request headers:** like any web request, it names the program that sent it (the `User-Agent` header). On Windows that is `Skullburglar`. On macOS and Linux the launcher runs the system's `curl`, so it is curl's own `curl/<version>` (for example `curl/8.7.1`). It holds no name, path or other personal information. Our counting code reads it only to tell the launcher from a web browser, and doesn't store it. It sends no cookies and no referrer.
+- **The standard request headers:** like any web request, it names the program that sent it (the `User-Agent` header). On every system that is the single word `Skullburglar`, with no version and nothing about your computer. Our counting code reads it only to tell the launcher from a web browser, and doesn't store it. It sends no cookies and no referrer.
 - **Your address:** like any web request, it reaches Cloudflare, which serves the site, from your internet address, so Cloudflare necessarily sees it. Our counting code never reads or stores it. It keeps only the country Cloudflare works out from it.
 - **Update now:** if you press it, the launcher downloads the new package from skullburglar.stz.sh. The site counts that download (version, platform and file name), with the same country.
 

@@ -105,6 +105,18 @@ std::string UpdateCheckRenderer(const std::string& setting);
 std::string UpdateCheckUrl(const std::string& base, const std::string& version, const std::string& platform,
                            const std::string& renderer = "");
 
+// The User-Agent every platform's update check sends (WinHttpOpen on Windows, curl -A elsewhere): one fixed value, no
+// version, no machine information. ANALYTICS.md names it and tests/analytics_doc_test.cpp checks that.
+inline constexpr const char* kUpdateUserAgent = "Skullburglar";
+
+// The shell command the macOS and Linux update check runs (output on stdout, errors dropped). `url` must not contain a
+// single quote (the caller refuses those).
+inline std::string UpdateCurlCommand(const std::string& curl, const std::string& url, long max_bytes, int max_seconds) {
+  const std::string proto = url.rfind("https://", 0) == 0 ? "=https" : "=http";
+  return curl + " -fsSL -A '" + kUpdateUserAgent + "' --proto " + proto + " --proto-redir " + proto + " --max-filesize " +
+         std::to_string(max_bytes) + " --max-time " + std::to_string(max_seconds) + " '" + url + "' 2>/dev/null";
+}
+
 // The key in UpdateInfo::downloads for an install kind; empty for kNone.
 const char* AssetKey(InstallKind kind);
 

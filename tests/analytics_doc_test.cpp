@@ -66,6 +66,9 @@ int main() {
   CHECK(UrlFields() == listed);
   CHECK(std::set<std::string>(listed.begin(), listed.end()).size() == listed.size());
 
+  // The User-Agent the page names is the one the update check sends.
+  CHECK(doc.find(std::string("`") + kUpdateUserAgent + "`") != std::string::npos);
+
   // The opt-out the page names is the setting the launcher really has.
   CHECK(doc.find("Check for new versions") != std::string::npos);
   CHECK(doc.find("check_updates") != std::string::npos);

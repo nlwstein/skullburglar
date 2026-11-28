@@ -82,7 +82,7 @@ std::string Fetch(const std::string& url, std::string& error) {
     return {};
   }
   std::string body;
-  HINTERNET session = WinHttpOpen(L"Skullburglar", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+  HINTERNET session = WinHttpOpen(L"Skullburglar" /* kUpdateUserAgent */, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
   HINTERNET connect = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
   HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER,
@@ -120,10 +120,7 @@ std::string Fetch(const std::string& url, std::string& error) {
 #else
   const char* curl = "curl";
 #endif
-  const char* proto = url.starts_with("https://") ? "=https" : "=http";
-  std::string cmd = std::string(curl) + " -fsSL --proto " + proto + " --proto-redir " + proto + " --max-filesize " +
-                    std::to_string(kMaxBody) + " --max-time " + std::to_string(kTimeoutMs / 1000) + " '" + url +
-                    "' 2>/dev/null";
+  const std::string cmd = UpdateCurlCommand(curl, url, long(kMaxBody), kTimeoutMs / 1000);
   FILE* pipe = popen(cmd.c_str(), "r");
   if (!pipe) {
     error = "can't run curl";
