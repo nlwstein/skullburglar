@@ -67,10 +67,11 @@ fn header(db: &AssetDb, o: &Opts) -> String {
         ^ fnv(include_str!("../../scenefmt/src/particles/shader.rs").as_bytes()).rotate_left(8);
     // B-235: the PWL switches change which shaders the materials ask for.
     format!(
-        "v2 index={:016x} features={} bc5={} pwl={}{}{}{}{} code={code:016x}",
+        "v2 index={:016x} features={} bc5={} skin_tangent={} pwl={}{}{}{}{} code={code:016x}",
         db.index_stamp(),
         o.features,
         o.bc5_ok as u8,
+        crate::shaders::skin_tangent_enabled() as u8,
         scenekit::scene_pwl() as u8,
         scenekit::lm_linear() as u8,
         scenekit::tex_pwl() as u8,
