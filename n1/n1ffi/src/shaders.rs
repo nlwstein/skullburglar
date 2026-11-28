@@ -32,10 +32,9 @@ fn vs_skin(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2
     o.pos = g.view_proj * vec4<f32>(o.wpos, 1.0);
     let n = normalize(vec3<f32>(nu.x, nu.z, nu.y) + vec3<f32>(0.0, 1e-6, 0.0));
     o.nrm = n;
-    // B-293: the mesh's own tangent, skinned like the normal. `BOTS_N1_SKIN_TANGENT=1` uses this; the default is still the invented one
-    // (a fixed axis crossed with the normal).
+    // Skin the mesh's UV tangent with the same bones as its normal. Swapping Y and Z
+    // reflects the basis, so flip the bitangent sign before reconstructing it in the fragment shader.
     let tu = (m * vec4<f32>(tn.xyz, 0.0)).xyz;
-    let a = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(n.x) > 0.9);
     o.tan = SKIN_TANGENT;
     o.uv = vec4<f32>(uv, uv);
     o.vcol = vec4<f32>(1.0);
@@ -151,19 +150,33 @@ pub fn scene_source(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> Strin
 
 /// `scene_source` with the same-frame A/B hooks (`ab.rs`) in or out. Off, the text has no extra code at all.
 pub fn scene_source_ab(c: &Compiled, f: ShaderFlags, sample_shading: bool, ab: bool) -> String {
-    // Opt-in (B-293): no visible difference was measured on a desktop GPU, so the invented tangent stays the default.
-    let skin_tan = if std::env::var("BOTS_N1_SKIN_TANGENT").is_ok_and(|v| v == "1") {
-        "vec4<f32>(normalize(vec3<f32>(tu.x, tu.z, tu.y) + vec3<f32>(0.0, 1e-6, 0.0)), tn.w)"
-    } else {
-        "vec4<f32>(normalize(cross(a, n)), 1.0)"
-    };
     let mut s = crate::ab::scene_text_with(&assemble(c, f, sample_shading), ab)
         .replace(matdef::shader::SHADOW_STUB, SHADOW_WGSL)
         .replace("@group(1)", "@group(9)")
         .replace("@group(2)", "@group(1)")
         .replace("@group(9)", "@group(2)");
-    s.push_str(&SKIN_WGSL.replace("SKIN_TANGENT", skin_tan));
+    s.push_str(&skin_wgsl(skin_tangent_on()));
     s
+}
+
+/// The skinned tangent line (GitHub PR #58): the mesh's own tangent skinned like the normal, with the bitangent sign
+/// flipped for the Y/Z swizzle. `BOTS_N1_SKIN_TANGENT=0` (read once) restores the earlier invented tangent (a fixed axis
+/// crossed with the normal, sign +1).
+fn skinned_tangent_wgsl(on: bool) -> &'static str {
+    if on {
+        "vec4<f32>(normalize(vec3<f32>(tu.x, tu.z, tu.y) + vec3<f32>(0.0, 1e-6, 0.0)), -tn.w)"
+    } else {
+        "vec4<f32>(normalize(cross(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(n.x) > 0.9), n)), 1.0)"
+    }
+}
+
+fn skin_wgsl(on: bool) -> String {
+    SKIN_WGSL.replace("SKIN_TANGENT", skinned_tangent_wgsl(on))
+}
+
+fn skin_tangent_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BOTS_N1_SKIN_TANGENT").map_or(true, |v| v != "0"))
 }
 
 /// W4: the game's post chain (grade, DOF + bloom, gamma 2.2) and the gamma-only copy for the low-end path.
@@ -561,5 +574,22 @@ mod tests {
         let src = scene_source(&c, f, false);
         assert!(!src.contains("scene_depth"));
         spirv(&src).unwrap();
+    }
+
+    /// GitHub PR #58: both skinned-tangent variants (`BOTS_N1_SKIN_TANGENT` on and 0) make a valid scene shader, and the
+    /// switch swaps only the tangent line.
+    #[test]
+    fn skin_tangent_switch_picks_the_variant() {
+        let grey = MatDef { diffuse_const: Some([0.6, 0.6, 0.6, 1.0]), ..Default::default() };
+        let c = matdef::codegen::compile(&grey, &[]);
+        let f = ShaderFlags::new(false, true, true, 330);
+        let base = scene_source(&c, f, false);
+        for on in [true, false] {
+            let src = base.replace(&skin_wgsl(skin_tangent_on()), "") + &skin_wgsl(on);
+            assert!(!src.contains("SKIN_TANGENT"));
+            assert_eq!(src.contains("-tn.w)"), on);
+            assert_eq!(src.contains("cross(select("), !on);
+            spirv(&src).unwrap();
+        }
     }
 }
