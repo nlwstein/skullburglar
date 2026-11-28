@@ -48,6 +48,9 @@ struct InputApplied {
   bool kbm_noise_gate_strict_setting = false;
   bool kbm_noise_gate_strict_env = false;  // BOTS_MOUSE_GATE_STRICT is set and wins
   bool kbm_noise_gate_strict = false;      // applied
+  double kbm_rest_deadband_setting = 0;
+  bool kbm_rest_deadband_env = false;  // BOTS_REST_DEADBAND is set (>= 0) and wins
+  double kbm_rest_deadband = 0;        // degrees applied (0..2)
   bool kbm_prompts = true;
 };
 
@@ -98,6 +101,13 @@ inline std::string NoiseGateStrictText(const InputApplied& i) {
   return t;
 }
 
+inline std::string RestDeadbandText(const InputApplied& i) {
+  std::string t = i.kbm_rest_deadband > 0 ? Num(i.kbm_rest_deadband) + " degrees" : "off";
+  if (i.kbm_rest_deadband_env) t += " (BOTS_REST_DEADBAND wins; setting is " + Num(i.kbm_rest_deadband_setting) + ")";
+  else if (i.kbm_rest_deadband_setting != i.kbm_rest_deadband) t += " (setting is " + Num(i.kbm_rest_deadband_setting) + ", outside 0 to 2)";
+  return t;
+}
+
 inline std::string KbmText(const InputApplied& i) { return i.kbm ? "on" : "off (a controller still works)"; }
 
 // Every field, in the order the line shows them, named after the bots.toml key (the launcher writes these keys).
@@ -118,6 +128,7 @@ inline std::vector<std::pair<std::string, std::string>> InputFields(const InputA
       {"kbm_invert_y", OnOff(i.kbm_invert_y)},
       {"kbm_noise_gate", NoiseGateText(i)},
       {"kbm_noise_gate_strict", NoiseGateStrictText(i)},
+      {"kbm_rest_deadband", RestDeadbandText(i)},
       {"kbm_prompts", OnOff(i.kbm_prompts)},
   };
 }

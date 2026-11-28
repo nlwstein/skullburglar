@@ -49,6 +49,15 @@ int main() {
       if (!launcher.count(key)) std::fprintf(stderr, "summary field that is not a launcher graphics setting: %s\n", key.c_str()), ++failures;
   }
 
+  // Aspect ratio: 16:10 gives an 800-line back buffer.
+  {
+    GraphicsApplied g;
+    g.aspect_setting = "16:10", g.guest_height = 800;
+    CHECK_HAS(AspectText(g), "16:10 -> back buffer 1280x800 (1.6:1)");
+    g.aspect_setting = "auto", g.guest_height = 720;
+    CHECK_HAS(AspectText(g), "auto -> back buffer 1280x720 (1.778:1)");
+  }
+
   // Render resolution: the setting, the scale in effect and the size the game is drawn at.
   {
     GraphicsApplied g;

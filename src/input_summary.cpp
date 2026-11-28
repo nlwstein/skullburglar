@@ -56,6 +56,10 @@ InputApplied Gather() {
   i.kbm_noise_gate_strict = i.kbm_noise_gate_strict_setting;
   if (double env = 0; EnvSet("BOTS_MOUSE_GATE_STRICT", env) && env >= 0)  // atoi >= 0: 0 off, anything else on
     i.kbm_noise_gate_strict_env = true, i.kbm_noise_gate_strict = int(env) != 0;
+  i.kbm_rest_deadband_setting = Query<double>("kbm_rest_deadband");
+  i.kbm_rest_deadband = i.kbm_rest_deadband_setting;
+  if (double env = 0; EnvSet("BOTS_REST_DEADBAND", env) && env >= 0) i.kbm_rest_deadband_env = true, i.kbm_rest_deadband = env;  // mnk_input.cpp: env_rest >= 0 wins
+  i.kbm_rest_deadband = std::clamp(i.kbm_rest_deadband, 0.0, 2.0);
   i.kbm_prompts = Query<bool>("kbm_prompts");
   return i;
 }

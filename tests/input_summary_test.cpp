@@ -81,6 +81,19 @@ int main() {
     CHECK_HAS(NoiseGateStrictText(i), "off (BOTS_MOUSE_GATE_STRICT wins; setting is on)");
   }
 
+  // The gyro rest deadband: off by default, degrees as set, environment override, clamp.
+  {
+    InputApplied i;
+    CHECK_HAS(FormatInputSummary(i), "kbm_rest_deadband=off;");
+    i.kbm_rest_deadband_setting = i.kbm_rest_deadband = 0.5;
+    CHECK(RestDeadbandText(i) == "0.5 degrees");
+    i.kbm_rest_deadband_env = true, i.kbm_rest_deadband = 1;
+    CHECK_HAS(RestDeadbandText(i), "1 degrees (BOTS_REST_DEADBAND wins; setting is 0.5)");
+    i = InputApplied{};
+    i.kbm_rest_deadband_setting = 5, i.kbm_rest_deadband = 2;
+    CHECK_HAS(RestDeadbandText(i), "outside 0 to 2");
+  }
+
   // Weapon kick, stick look speed and dead zone.
   {
     InputApplied i;
