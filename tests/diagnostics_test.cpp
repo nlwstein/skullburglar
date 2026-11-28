@@ -5,6 +5,7 @@
 
 #include "diagnostics.h"
 #include "graphics_summary.h"
+#include "input_summary.h"
 // (Split literals: the repo's leak scan blocks real-looking home folders, even in tests.)
 
 using namespace bots::diag;
@@ -158,6 +159,20 @@ int main() {
     CHECK(clean.find("/ho" "me/pat") == std::string::npos);
     CHECK(clean.find("~\\Documents\\scale.txt on <computer>") != std::string::npos);
     CHECK(clean.find("summary: graphics: renderer=new (n1)") != std::string::npos);  // the rest of the line is kept
+  }
+
+  // The "summary: input:" line (input_summary.h) is scrubbed like the graphics line: an ordinary line has no name in it.
+  {
+    ScrubInfo win{"C:\\Users\\Pat Lee", "Pat Lee", "PATS-LAPTOP"};
+    InputApplied i;
+    i.kbm_noise_gate_env = true, i.kbm_noise_gate = 1, i.kbm_aim_sensitivity = 0.6;
+    const std::string plain = "== newest\n" + FormatInputSummary(i) + "\n";
+    CHECK_EQ(ScrubText(plain, win), plain);
+    i.pad_prompts = "C:\\Users\\Pat Lee\\Documents\\prompts on PATS-LAPTOP";  // a path-bearing value is scrubbed like any other
+    const std::string clean = ScrubText(FormatInputSummary(i) + "\n", win);
+    CHECK(clean.find("Pat Lee") == std::string::npos);
+    CHECK(clean.find("PATS-LAPTOP") == std::string::npos);
+    CHECK(clean.find("summary: input: aim_assist=on") != std::string::npos);
   }
 
   if (failures) return 1;
