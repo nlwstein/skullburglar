@@ -89,10 +89,16 @@ std::string CheckTarMembers(const std::string& names, const std::string& verbose
 // update itself; the launcher then says to move it to Applications first.
 bool MacAppNeedsMove(const std::string& exe_dir);
 
-// The address the update check fetches: `base` plus "?v=<version>&p=<platform>" (or "&" when base already has a query).
-// Both values are cut down to letters, digits, '.', '-' and '_' so they are URL-safe; a value left empty is omitted.
+// The renderer value the update check reports for the player's `renderer` setting: "pre1" or "new". Anything else
+// (a missing or mistyped value) is "new", the same rule src/renderer_choice.h applies.
+std::string UpdateCheckRenderer(const std::string& setting);
+
+// The address the update check fetches: `base` plus "?v=<version>&p=<platform>&r=<renderer>" (or "&" when base already
+// has a query). The version and platform are cut down to letters, digits, '.', '-' and '_' so they are URL-safe, and a
+// value left empty is omitted; `renderer` is "new" or "pre1" (UpdateCheckRenderer) and is omitted when empty.
 // Nothing else is ever added: no identifier, no machine information.
-std::string UpdateCheckUrl(const std::string& base, const std::string& version, const std::string& platform);
+std::string UpdateCheckUrl(const std::string& base, const std::string& version, const std::string& platform,
+                           const std::string& renderer = "");
 
 // The key in UpdateInfo::downloads for an install kind; empty for kNone.
 const char* AssetKey(InstallKind kind);

@@ -154,7 +154,7 @@ bool SelfUpdateKeyConfigured() {
   return HexToBytes(kPublicKey, key, 32);
 }
 
-UpdateInfo FetchUpdateInfo() {
+UpdateInfo FetchUpdateInfo(const std::string& renderer) {
   std::string error;
   // The platform is the releases file's download key for this install (windows, macos, linux_appimage, linux_tar); a
   // build that can't update itself reports just the operating system.
@@ -166,7 +166,7 @@ UpdateInfo FetchUpdateInfo() {
   const char* os = "linux";
 #endif
   const char* key = AssetKey(CurrentInstallKind());
-  std::string body = Fetch(UpdateCheckUrl(kUpdateUrl, BOTS_VERSION, *key ? key : os), error);
+  std::string body = Fetch(UpdateCheckUrl(kUpdateUrl, BOTS_VERSION, *key ? key : os, UpdateCheckRenderer(renderer)), error);
   if (!error.empty()) {
     UpdateInfo info;
     info.error = error;

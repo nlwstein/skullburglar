@@ -28,8 +28,9 @@ bool UpdateCheckAvailable();
 // release counts as signed, so "Update now" never shows and only "Download it" does.
 bool SelfUpdateKeyConfigured();
 
-// Fetches and reads the releases file. Blocks for up to a few seconds; run it off the UI thread.
-UpdateInfo FetchUpdateInfo();
+// Fetches and reads the releases file. Blocks for up to a few seconds; run it off the UI thread. `renderer` is the
+// player's `renderer` setting ("new" or "pre1"; anything else is reported as "new"), sent with the version and platform.
+UpdateInfo FetchUpdateInfo(const std::string& renderer = "");
 
 // Opens an http(s) address in the default browser.
 void OpenInBrowser(const std::string& url);
