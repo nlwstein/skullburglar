@@ -102,8 +102,8 @@ uint32_t GuestHeight() {
   return g_height;
 }
 
-std::atomic<bool> g_ui_squeezed{false};
-void SetUiSqueezed(bool on) { g_ui_squeezed.store(on, std::memory_order_relaxed); }
+std::atomic<UiMode> g_ui_mode{UiMode::kStretched};
+void SetUiMode(UiMode mode) { g_ui_mode.store(mode, std::memory_order_relaxed); }
 
 bool HudFitOn() {
   static const bool on = [] {
@@ -123,8 +123,15 @@ void WindowToPicture(float x, float y, float w, float h, float& fx, float& fy) {
   }
   fx = std::clamp((x - left) / pw, 0.0f, 1.0f);
   fy = std::clamp((y - top) / ph, 0.0f, 1.0f);
-  // 16:10: the UI is drawn squeezed into a 16:9 area (game_hooks.cpp, sub_828AD748), so the pointer maps back into the UI's own layout.
-  if (g_decided.load() && g_ui_squeezed.load(std::memory_order_relaxed)) fy = std::clamp(0.5f + (fy - 0.5f) / hudfit::Factor(g_height.load()), 0.0f, 1.0f);
+  // 16:10: the UI is drawn squeezed into a 16:9 area, or the Music Player centred (game_hooks.cpp, sub_828AD748), so the
+  // pointer maps back into the layout the UI was drawn for.
+  if (g_decided.load()) {
+    switch (g_ui_mode.load(std::memory_order_relaxed)) {
+      case UiMode::kSqueezed: fy = hudfit::PointerSqueezed(fy, g_height.load()); break;
+      case UiMode::kCentred: fy = hudfit::PointerCentred(fy, g_height.load()); break;
+      case UiMode::kStretched: break;
+    }
+  }
 }
 
 }  // namespace bots

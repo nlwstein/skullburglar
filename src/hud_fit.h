@@ -38,4 +38,29 @@ inline bool FullFrameScreen(std::string_view scene) { return scene.substr(0, 3) 
 // fade): never squeezed, so it keeps covering the whole frame.
 inline bool FullFrameOverlay(std::string_view scene) { return scene.substr(0, 10) == "fcTeleport"; }
 
+// The Music Player (scene MusicPlayerFEScene) lays itself out in 720-line pixels, not fractions of the screen, so it
+// does not stretch at 800 lines: it is drawn at its own size, centred (moved down by CenterShift) instead of squeezed.
+inline bool Fixed720Layout(std::string_view scene) { return scene == "MusicPlayerFEScene"; }
+
+// Lines to move a 720-line layout down to centre it in a `height`-line frame: 40 at 800, 0 at 720 and below.
+inline float CenterShift(uint32_t height) {
+  return height > kUiHeight ? float(height - kUiHeight) / 2.0f : 0.0f;
+}
+
+// The same matrix convention as SqueezeY: y' = y + dy in canvas space, x unchanged (only the translation row changes).
+inline void ShiftY(float (&m)[16], float dy) {
+  for (int c = 0; c < 4; ++c) m[12 + c] += dy * m[4 + c];
+}
+
+// Menu pointer: a vertical position as a fraction of the frame (0..1) back into the fraction of the layout the UI was
+// laid out in. Squeezed UI: undo the squeeze about the middle. Centred 720-line layout: take off the centring shift.
+inline float PointerSqueezed(float fy, uint32_t height) {
+  const float v = 0.5f + (fy - 0.5f) / Factor(height);
+  return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+}
+inline float PointerCentred(float fy, uint32_t height) {
+  const float v = fy - CenterShift(height) / float(height);
+  return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+}
+
 }  // namespace bots::hudfit

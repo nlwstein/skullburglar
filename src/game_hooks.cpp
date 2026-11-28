@@ -3291,9 +3291,10 @@ struct Squeeze {
     static const bool log_names = std::getenv("BOTS_HUD_FIT_LOG") != nullptr;
     if (log_names) {
       static std::unordered_set<std::string> seen;
-      if (seen.insert(name).second) REXLOG_INFO("hud fit: scene {} ({})", name, full_frame ? "full frame" : bots::hudfit::FullFrameOverlay(name) ? "overlay" : "squeezed");
+      if (seen.insert(name).second) REXLOG_INFO("hud fit: scene {} ({})", name, bots::hudfit::Fixed720Layout(name) ? "centred" : full_frame ? "full frame" : bots::hudfit::FullFrameOverlay(name) ? "overlay" : "squeezed");
     }
-    if (full_frame || bots::hudfit::FullFrameOverlay(name)) return;
+    const bool shift = bots::hudfit::Fixed720Layout(name);  // laid out in 720-line pixels: centre, don't squeeze
+    if (!shift && (full_frame || bots::hudfit::FullFrameOverlay(name))) return;
     const uint32_t data = LoadU32(base, c + kStack), count = LoadU32(base, c + kStack + 4);
     if (!menu_pointer::Readable(data) || count == 0 || count > 64) return;
     canvas = c;
@@ -3302,7 +3303,8 @@ struct Squeeze {
     for (uint32_t i = 0; i < 17; ++i) saved[i] = LoadU32(base, entry + 4 * i);
     float m[16];
     for (uint32_t i = 0; i < 16; ++i) m[i] = std::bit_cast<float>(saved[i]);
-    bots::hudfit::SqueezeY(m, k, float(bots::GuestHeight()) / 2.0f);
+    if (shift) bots::hudfit::ShiftY(m, bots::hudfit::CenterShift(bots::GuestHeight()));
+    else bots::hudfit::SqueezeY(m, k, float(bots::GuestHeight()) / 2.0f);
     for (uint32_t i = 0; i < 16; ++i) StoreU32(base, entry + 4 * i, std::bit_cast<uint32_t>(m[i]));
     StoreU32(base, entry + 64, saved[16] ^ 0xB1610000u);
     static bool logged = false;
@@ -3325,19 +3327,24 @@ struct Squeeze {
 // client's ActiveScenes, +0x100 data / +0x104 count, as menu_pointer reads them).
 extern "C" void __imp__sub_828AD748(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void sub_828AD748(PPCContext& __restrict ctx, uint8_t* base) {
-  bool full = false;
+  bool full = false, music = false;
   const uint32_t client = ctx.r3.u32;
   if (bots::hudfit::Factor(bots::GuestHeight()) != 1.0f && bots::HudFitOn() && menu_pointer::Readable(client)) {
     const uint32_t scenes = LoadU32(base, client + 0x100);
     const int32_t count = int32_t(LoadU32(base, client + 0x104));
     if (menu_pointer::Readable(scenes) && count > 0 && count <= 64)
-      for (int32_t i = 0; i < count && !full; ++i) {
+      for (int32_t i = 0; i < count; ++i) {
         const uint32_t scene = LoadU32(base, scenes + 4 * i);
-        full = menu_pointer::Readable(scene) && bots::hudfit::FullFrameScreen(debug::NameOf(base, scene));
+        if (!menu_pointer::Readable(scene)) continue;
+        const char* name = debug::NameOf(base, scene);
+        full = full || bots::hudfit::FullFrameScreen(name);
+        music = music || bots::hudfit::Fixed720Layout(name);
       }
   }
   hud_fit_scene::full_frame = full;
-  bots::SetUiSqueezed(!full && bots::hudfit::Factor(bots::GuestHeight()) != 1.0f && bots::HudFitOn());
+  // The pointer follows what is drawn: squeezed UI, the Music Player centred, or (front end, death menu) the stretch.
+  const bool fit = bots::hudfit::Factor(bots::GuestHeight()) != 1.0f && bots::HudFitOn();
+  bots::SetUiMode(!fit ? bots::UiMode::kStretched : music ? bots::UiMode::kCentred : full ? bots::UiMode::kStretched : bots::UiMode::kSqueezed);
   __imp__sub_828AD748(ctx, base);
   hud_fit_scene::full_frame = false;
 }

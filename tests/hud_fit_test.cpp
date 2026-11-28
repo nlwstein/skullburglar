@@ -61,6 +61,24 @@ int main() {
   Check(FullFrameOverlay("fcTeleport"), "the teleport scene is an overlay");
   Check(!FullFrameOverlay("fcHUD3"), "the HUD is not an overlay");
 
+  Check(Fixed720Layout("MusicPlayerFEScene"), "the Music Player keeps its 720-line layout");
+  Check(!Fixed720Layout("PauseMenuHost"), "the pause menu is fractional");
+  Check(Near(CenterShift(800), 40.0f) && Near(CenterShift(720), 0.0f) && Near(CenterShift(548), 0.0f), "centre shift");
+  float q[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  ShiftY(q, CenterShift(800));
+  Map(q, 100, 0, x, y);
+  Check(Near(x, 100) && Near(y, 40), "shift moves the top edge down 40 lines");
+  Map(q, 100, 720, x, y);
+  Check(Near(y, 760), "shift keeps the size: 720 lines end 40 above the bottom");
+
+  // Pointer: the middle stays the middle; the 16:9 area's top edge (y 40 of 800) is the layout's top (0), its bottom edge 1.
+  Check(Near(PointerSqueezed(0.5f, 800), 0.5f), "squeezed pointer: middle");
+  Check(Near(PointerSqueezed(0.05f, 800), 0.0f) && Near(PointerSqueezed(0.95f, 800), 1.0f), "squeezed pointer: 16:9 area edges");
+  Check(Near(PointerSqueezed(0.0f, 800), 0.0f) && Near(PointerSqueezed(1.0f, 800), 1.0f), "squeezed pointer: bars clamp");
+  Check(Near(PointerSqueezed(0.3f, 720), 0.3f), "16:9: pointer untouched");
+  Check(Near(PointerCentred(0.05f, 800), 0.0f) && Near(PointerCentred(0.5f, 800), 0.45f), "centred pointer: 40 lines off");
+  Check(Near(PointerCentred(0.3f, 720), 0.3f), "16:9: centred pointer untouched");
+
   if (failures == 0) std::puts("hud_fit_test: ok");
   return failures ? 1 : 0;
 }

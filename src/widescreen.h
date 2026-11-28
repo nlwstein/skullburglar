@@ -34,8 +34,10 @@ void WindowToPicture(float x, float y, float w, float h, float& fx, float& fy);
 // 11% vertically; game_hooks.cpp (sub_828AD748) squeezes them back to the 16:9 shape, centred vertically (src/hud_fit.h).
 // BOTS_HUD_FIT=0 turns that off.
 bool HudFitOn();  // BOTS_HUD_FIT is not 0
-// Whether the UI drawn last frame was squeezed (a full-bleed screen such as the front end keeps the stretch): the
-// pointer maps back into the UI's own layout only then (WindowToPicture).
-void SetUiSqueezed(bool on);
+// How the UI drawn last frame sits in the frame, so the menu pointer maps back into its layout (WindowToPicture):
+// stretched over the whole frame (16:9, wider, or a full-bleed screen such as the front end), squeezed into the 16:9
+// area, or (the Music Player) drawn at its own 720-line size, centred.
+enum class UiMode { kStretched, kSqueezed, kCentred };
+void SetUiMode(UiMode mode);
 
 }  // namespace bots
