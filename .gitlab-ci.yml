@@ -95,6 +95,7 @@ checks:
       tools/launcher_preview.sh $d/imgui --out $d/shots --check &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/input --sizes 1920x1080,1280x800 --script @tests/launcher_input.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/input113 --sizes 1920x1080,1280x800 --script @tests/launcher_input_113.script &&
+      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/gyro --sizes 1920x1080,1280x800 --script @tests/launcher_input_gyro.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/saves --state misplaced-repeat --sizes 1920x1080 --script @tests/launcher_input_saves.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/polish --state install-finish --sizes 1920x1080,1280x800 --script @tests/launcher_input_polish.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/cancel --state installing --sizes 1920x1080,1280x800 --script @tests/launcher_input_cancel.script &&
