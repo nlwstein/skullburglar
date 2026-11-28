@@ -43,6 +43,7 @@
 #include "aim_toggle.h"
 #include "app_quit.h"
 #include "coop.h"
+#include "diagnostics.h"
 #include "fov_math.h"
 #include "widescreen.h"
 #include "gfx/capture.h"
@@ -544,6 +545,7 @@ extern "C" void sub_823598E0(PPCContext& __restrict ctx, uint8_t* base) {
   if (split_screen::OffGameThread()) return;
   if (user == 0) {
     bots::slowframe::Tick();
+    bots::diag::NoteInput();
     bots::gc::Tick();
     bots::levelstream::Tick(base);
     bots::scenefeed::Tick(base);
