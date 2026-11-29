@@ -4,18 +4,21 @@
 // (BOTS_MOUSE_GATE, BOTS_MOUSE_GATE_STRICT, BOTS_STICK_LOOK_SPEED, BOTS_WEAPON_KICK) and clamping, and the reason when a
 // setting does nothing ("kbm_noise_gate_strict=on (no effect: the noise gate is off)"). Each field is named after the
 // launcher's bots.toml key, so a report reads like the config the player edited. Key bindings are not in it.
-// tests/input_summary_test.cpp fails when a Controls-page setting has no field here, and the other way round.
+// tests/input_summary_test.cpp fails when a Controls-page setting has no field here, and the other way round (the derived
+// fields in kDerivedInputFields excepted).
 //
 // This header is the pure part (no SDK, no OS): src/input_summary.cpp gathers `InputApplied` from the cvars and logs
 // `FormatInputSummary` through `GraphicsLogGate` (graphics_summary.h) whenever it changes, at most every 2 s, so dragging
 // a slider in the launcher does not flood the log.
 #pragma once
 
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "graphics_summary.h"
+#include "setup/gyro_preset.h"
 
 namespace bots::diag {
 
@@ -108,7 +111,22 @@ inline std::string RestDeadbandText(const InputApplied& i) {
   return t;
 }
 
+// Derived, not a setting: are Mouse and Aiming sensitivity the launcher's Gyro preset values (an opt-in action there)? A
+// player who typed 0.10 by hand matches too; the launcher's own log line "setup: gyro preset applied" says it was chosen.
+inline std::string GyroPresetText(const InputApplied& i) {
+  const bool match = std::fabs(i.kbm_sensitivity - setup::gyro::kPresetSensitivity) < 0.005 &&
+                     std::fabs(i.kbm_aim_sensitivity - setup::gyro::kPresetSensitivity) < 0.005;
+  if (match)
+    return "yes (Mouse and Aiming sensitivity are the preset's 0.10; Steam Input's Pixels Per 360 is " +
+           std::to_string(setup::gyro::PixelsPer360(i.kbm_sensitivity)) + ")";
+  return "no (Mouse sensitivity is " + Num(i.kbm_sensitivity) + "x, so Steam Input's Pixels Per 360 would be " +
+         std::to_string(setup::gyro::PixelsPer360(i.kbm_sensitivity)) + ")";
+}
+
 inline std::string KbmText(const InputApplied& i) { return i.kbm ? "on" : "off (a controller still works)"; }
+
+// Fields that report something worked out from settings, not a setting of their own.
+inline const std::vector<std::string> kDerivedInputFields = {"gyro_preset"};
 
 // Every field, in the order the line shows them, named after the bots.toml key (the launcher writes these keys).
 inline std::vector<std::pair<std::string, std::string>> InputFields(const InputApplied& i) {
@@ -125,6 +143,7 @@ inline std::vector<std::pair<std::string, std::string>> InputFields(const InputA
       {"kbm", KbmText(i)},
       {"kbm_sensitivity", Num(i.kbm_sensitivity) + "x"},
       {"kbm_aim_sensitivity", Num(i.kbm_aim_sensitivity) + "x while aiming"},
+      {"gyro_preset", GyroPresetText(i)},  // derived from the two sensitivities; not a setting
       {"kbm_invert_y", OnOff(i.kbm_invert_y)},
       {"kbm_noise_gate", NoiseGateText(i)},
       {"kbm_noise_gate_strict", NoiseGateStrictText(i)},

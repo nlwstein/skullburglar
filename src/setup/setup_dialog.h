@@ -479,6 +479,10 @@ class SetupDialog : public rex::ui::ImGuiDialog {
           REXLOG_INFO("setup: portable offer: decide next time (nothing remembered)");
         }
         return;
+      case LauncherAction::kGyroPreset:
+      case LauncherAction::kGyroUndo:
+        REXLOG_INFO("setup: {}", menu_.gyro_log());  // the player's own choice; nothing applies it otherwise
+        return;
       case LauncherAction::kOpenLogFolder: {
         const std::filesystem::path folder = LogFolder();
         std::error_code ec;

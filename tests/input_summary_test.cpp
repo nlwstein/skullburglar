@@ -1,6 +1,7 @@
 // Unit tests for src/input_summary.h (the "summary: input:" line). CI `checks` builds and runs this with the launcher's
 // settings catalog: `c++ ... tests/input_summary_test.cpp src/setup/settings_catalog.cpp`.
 #include <cstdio>
+#include <algorithm>
 #include <set>
 #include <string>
 
@@ -43,7 +44,7 @@ int main() {
       CHECK_HAS(line, (key + "=").c_str());
     }
     for (const std::string& key : fields)
-      if (!launcher.count(key)) std::fprintf(stderr, "summary field that is not a launcher Controls setting: %s\n", key.c_str()), ++failures;
+      if (!launcher.count(key) && std::find(kDerivedInputFields.begin(), kDerivedInputFields.end(), key) == kDerivedInputFields.end()) std::fprintf(stderr, "summary field that is not a launcher Controls setting: %s\n", key.c_str()), ++failures;
   }
 
   // The defaults say the game as shipped.
@@ -51,6 +52,16 @@ int main() {
   CHECK_HAS(line, "right_stick_deadzone=20% (the game's own)");
   CHECK_HAS(line, "kbm_sensitivity=1x; kbm_aim_sensitivity=1x while aiming");
   CHECK_HAS(line, "kbm_noise_gate=off; kbm_noise_gate_strict=off;");
+
+  // The derived gyro_preset field: the game as shipped is not the preset; the preset's values are, with the Steam number.
+  CHECK_HAS(line, "gyro_preset=no (Mouse sensitivity is 1x, so Steam Input's Pixels Per 360 would be 1092)");
+  {
+    InputApplied i;
+    i.kbm_sensitivity = i.kbm_aim_sensitivity = 0.1;
+    CHECK_HAS(FormatInputSummary(i), "gyro_preset=yes (Mouse and Aiming sensitivity are the preset's 0.10; Steam Input's Pixels Per 360 is 10923)");
+    i.kbm_aim_sensitivity = 0.25;
+    CHECK_HAS(FormatInputSummary(i), "gyro_preset=no (Mouse sensitivity is 0.1x, so Steam Input's Pixels Per 360 would be 10923)");
+  }
 
   // Aim scale (ADS) and invert as set.
   {

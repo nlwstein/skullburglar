@@ -331,6 +331,8 @@ const char* ActionName(LauncherAction a) {
     case LauncherAction::kPortableYes: return "portable-yes";
     case LauncherAction::kPortableNo: return "portable-no";
     case LauncherAction::kPortableLater: return "portable-later";
+    case LauncherAction::kGyroPreset: return "gyro-preset";
+    case LauncherAction::kGyroUndo: return "gyro-undo";
   }
   return "?";
 }

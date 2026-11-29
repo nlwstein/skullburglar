@@ -1,0 +1,74 @@
+# The Gyro preset (B-396) by keyboard and controller. It is opt-in: opening the page, moving about it and changing a
+# setting change nothing, and the defaults are the ones 1.21.0 shipped. Choosing the preset sets Mouse and Aiming
+# sensitivity to 0.10 only; Undo puts the previous values back.
+page:controls
+shot:gp-controls-fresh
+expect:kbm_sensitivity=1.00
+expect:kbm_aim_sensitivity=1.00
+expect:kbm_noise_gate=0.00
+expect:kbm_noise_gate_strict=false
+expect:kbm_rest_deadband=0.00
+expect:kbm=true
+# Walking over the row does not apply it.
+focus:kbm_aim_sensitivity
+key:Down
+shot:gp-row
+expect:kbm_sensitivity=1.00
+expect-action:none
+# Keyboard: Enter on the row applies it.
+key:Enter
+expect-action:gyro-preset
+expect:kbm_sensitivity=0.10
+expect:kbm_aim_sensitivity=0.10
+expect:kbm_noise_gate=0.00
+expect:kbm_rest_deadband=0.00
+shot:gp-applied
+# The panel's number follows a change of sensitivity.
+focus:kbm_sensitivity
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+key:Right
+focus:kbm_aim_sensitivity
+key:Down
+shot:gp-sens-changed
+# Undo (keyboard): the row below the panel.
+focus:kbm_aim_sensitivity
+key:Down
+key:Down
+key:Enter
+expect-action:gyro-undo
+expect:kbm_sensitivity=1.00
+expect:kbm_aim_sensitivity=1.00
+shot:gp-undone
+# Controller: Right twice moves Mouse sensitivity off its default (1.19); A applies the preset, A on Undo brings back 1.19,
+# not the default.
+focus:kbm_sensitivity
+pad:Right
+pad:Right
+focus:kbm_aim_sensitivity
+pad:Down
+pad:A
+expect-action:gyro-preset
+expect:kbm_sensitivity=0.10
+pad:Down
+pad:A
+expect-action:gyro-undo
+expect:kbm_sensitivity=1.19
+# Leaving the page ends Undo and keeps the values.
+pad:A
+pad:RB
+pad:LB
+expect-page:controls
+expect:kbm_sensitivity=0.10
