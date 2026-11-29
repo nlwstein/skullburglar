@@ -676,7 +676,9 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
     if (pc) {
       ps.dead = PropBool(pc, "DeathScreenActive");
       ps.cinematic = PropBool(pc, "bCinematicMode");
-      ps.pauser = pauser && pauser == pc;
+      // WorldInfo.Pauser is the pausing player's PlayerReplicationInfo (the rules doc: AddPauser), not the controller.
+      const uint32_t pri = PropObj(pc, "PlayerReplicationInfo");
+      ps.pauser = pauser && (pauser == pc || (pri && pauser == pri));
       if (const uint32_t hud = PropObj(pc, "myHUD")) {
         float v = 0;  // CurrentScore is a float
         if (const uint32_t c = PropObj(hud, "CashJackpotCounter"); c && PropFloat(c, "CurrentScore", v))
