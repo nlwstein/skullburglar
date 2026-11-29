@@ -1490,6 +1490,7 @@ struct LiveState {
   std::vector<const char*> last_materials;
   std::vector<HybridPostParam> last_params;
   std::vector<float> last_fogvols;
+  std::vector<uint32_t> fog_volume_prims;
   uint64_t post_quick = 0;  // B-266: PostQuick() after the last post read
   bool have_fog_post = false;
   uint32_t feed_every = [] {
@@ -1974,8 +1975,9 @@ bool FogVolumesOn() {
   }();
   return on;
 }
-void FogVolumesBin(std::vector<float>& out) {
+void FogVolumesBin(std::vector<float>& out, std::vector<uint32_t>& meshes) {
   out.clear();
+  meshes.clear();
   if (!FogVolumesOn() || !g_off.bounds.ok()) return;
   for (uint32_t f : g_extras.fog) {
     if (out.size() >= 8 * 12) break;
@@ -2006,6 +2008,7 @@ void FogVolumesBin(std::vector<float>& out) {
       const bool sphere = mesh.find("Sphere") != std::string::npos;
       const float v[12] = {ox, oz, oy, sphere ? 1.f : 0.f, sphere ? r : ex, ez, ey, density, col[0], col[1], col[2], 0.f};
       out.insert(out.end(), v, v + 12);
+      meshes.push_back(o);
     }
   }
   if (std::getenv("BOTS_N1_FOGLOG")) {
@@ -3230,6 +3233,15 @@ void Live(uint8_t* base) {
     DropIf(st.tree_prims, gone, ahead);
   }
   lap(g_prof.track);
+  const bool feed_lighting = st.feed_every && st.frame % st.feed_every == 0;
+  // Refresh early if the post chain or a material parameter changed (B-266).
+  const bool feed_fog_post = feed_lighting &&
+                            (st.lighting_builds++ % 16 == 0 ||
+                             (PostMatsOn() && st.have_fog_post && PostQuick() != st.post_quick));
+  if (feed_lighting && !st.json_feed) {
+    st.next_light.Clear();
+    if (feed_fog_post) FogVolumesBin(st.next_light.fogvols, st.fog_volume_prims);
+  }
   // B-345: in a stylized counter-kill n1 draws (native), only what the game's view of it draws: the primitives whose
   // LastRenderTime is the newest any has (KeepInKill).
   const bool kill_cull = bots::counterkill::KillCull(CounterKillMode(), StylizedKill(), StylizedKillToGame()) &&
@@ -3258,6 +3270,8 @@ void Live(uint8_t* base) {
       ++walk_at;
     }
     const uint32_t c = p.component;
+    // UE3 sends these meshes through RenderFogVolume. Their bounds are already in the fog feed.
+    if (std::ranges::find(st.fog_volume_prims, c) != st.fog_volume_prims.end()) continue;
     const bool skel = p.kind == Kind::kSkeletal;
     const Field& ref = skel ? g_off.skeletal_mesh_ref : g_off.static_mesh_ref;
     if (!ref.ok()) continue;
@@ -3464,22 +3478,18 @@ void Live(uint8_t* base) {
   out.lighting.clear();
   out.lighting_ms = 0;
   out.light_pending = false;
-  if (st.feed_every && st.frame % st.feed_every == 0) {
+  if (feed_lighting) {
     const auto tl = std::chrono::steady_clock::now();
-    bool fp = st.lighting_builds++ % 16 == 0;
-    // B-266: the chain or a post material's parameter changed since the last read: read the post now.
-    if (!fp && PostMatsOn() && st.have_fog_post) fp = PostQuick() != st.post_quick;
     if (st.json_feed || st.verify_feed) {
       out.lighting = "{\"v\":1";
-      LightsPostJson(out.lighting, world_info, true, fp);
+      LightsPostJson(out.lighting, world_info, true, feed_fog_post);
       out.lighting += '}';
     }
     if (!st.json_feed) {
       HybridLighting& nl = st.next_light;
-      nl.Clear();
       LightsBin(nl, ++st.env_stamp);
       bool post_changed = false;
-      if (fp) {
+      if (feed_fog_post) {
         if (std::getenv("BOTS_N1_FOGLOG")) {  // B-297: every attached fog component and its properties, as JSON
           static uint32_t n = 0;
           if (n++ % 4 == 0)
@@ -3501,7 +3511,6 @@ void Live(uint8_t* base) {
             }
         }
         FogBin(nl.fog);
-        FogVolumesBin(nl.fogvols);
         PostBin(nl);
         if (PostMatsOn()) st.post_quick = PostQuick();
         post_changed = st.verify_feed || !st.have_fog_post || std::memcmp(&nl.fog, &st.last_fog, sizeof(HybridFog)) || nl.fogvols != st.last_fogvols ||
