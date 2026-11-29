@@ -2731,11 +2731,16 @@ impl Renderer {
         ];
         blocks[5][4][3] = if self.hdr_output { 2.0 } else { 0.0 };
         blocks[6][4][3] = blocks[5][4][3];
-        for (j, (_, params, _, pwl)) in mats.iter().enumerate() {
+        for (j, (fs, params, _, pwl)) in mats.iter().enumerate() {
             let last = j + 1 == mats.len();
             let mut o = blk(ft, [0.0, 0.0], &[], if last { off } else { [0.0, 0.0] });
             o[4][3] = if last && self.hdr_output { 2.0 } else { last as u32 as f32 };
             o[5] = *params;
+            if *fs == "fs_scope" {
+                // 16:10 (1280x800): the lens is mapped for a 16:9 picture; correct its vertical mapping so it stays
+                // round (src/hud_fit.h has the same factor for the HUD). 16:9 and wider: 1 = unchanged.
+                o[5][1] = scope_shape_factor(rw, rh);
+            }
             // g1.w: real time (wraps hourly, keeping f32 precision), for animation that runs while paused
             let real = (self.post_real0.elapsed().as_secs_f64() % 3600.0) as f32;
             o[6] = [time, pwl[0] as u32 as f32, pwl[1] as u32 as f32, real];
@@ -4581,5 +4586,28 @@ mod aniso_tests {
         assert_eq!(aniso_level(Some("16"), true, 8.0), 8.0);
         assert_eq!(aniso_level(None, false, 16.0), 0.0);
         assert_eq!(aniso_level(Some("16"), false, 16.0), 0.0);
+    }
+}
+
+/// The sniper scope's vertical shape factor for a frame `w` x `h`: the scope's mapping is made for 16:9, so a taller
+/// frame (16:10) stretches the lens by (16/9) / (w/h); this factor undoes it. 1 for 16:9 and wider frames.
+pub fn scope_shape_factor(w: u32, h: u32) -> f32 {
+    let a = w as f32 / h.max(1) as f32;
+    let nine = 16.0 / 9.0;
+    if a < nine * 0.99 { nine / a } else { 1.0 }
+}
+
+#[cfg(test)]
+mod scope_shape_tests {
+    use super::scope_shape_factor;
+
+    #[test]
+    fn scope_shape() {
+        assert_eq!(scope_shape_factor(1280, 720), 1.0);
+        assert_eq!(scope_shape_factor(1920, 1080), 1.0);
+        assert_eq!(scope_shape_factor(1280, 548), 1.0); // 21:9
+        assert!((scope_shape_factor(1280, 800) - 800.0 / 720.0).abs() < 1e-5);
+        assert!((scope_shape_factor(1920, 1200) - 800.0 / 720.0).abs() < 1e-5);
+        assert!((scope_shape_factor(2880, 1800) - 800.0 / 720.0).abs() < 1e-5);
     }
 }

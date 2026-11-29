@@ -1,0 +1,30 @@
+# Input parity for the privacy and analytics page (ANALYTICS.md): opens from Updates and from About & logs, scrolls,
+# and Back returns to where it was opened. Run with --sizes 1920x1080,1280x800.
+# Keyboard: Updates, Down to the row under the setting, Enter, scroll, Back
+page:updates
+key:Down
+key:Enter
+expect-page:analytics
+key:Down
+key:Down
+key:E
+shot:analytics-scrolled
+key:Escape
+expect-page:updates
+# Controller
+pad:A
+expect-page:analytics
+pad:Down
+pad:RB
+pad:B
+expect-page:updates
+# Mouse: click the row, wheel, Back from the footer prompt
+click:0.3,0.378
+expect-page:analytics
+wheel:-3
+click:0.955,0.955
+expect-page:updates
+# From About & logs: the last row of the page
+page:about
+key:End
+shot:about-privacy

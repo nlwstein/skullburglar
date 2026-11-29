@@ -445,6 +445,8 @@ impl Store {
     /// Destroys every object the store made. The workers must be stopped and the GPU idle.
     pub unsafe fn destroy(&self) {
         crate::compile_log::log_summary();
+        let (sc, pa, h) = self.shader_set();
+        n1log!(log::INFO, "summary: n1: shaders in use at shutdown: {sc} scene + {pa} particle, text hash {h:016x}");
         self.save_cache();
         // B-223: wait out a merge or save on the startup thread, then mark `cache` gone before destroying it.
         let mut g = self.gate.lock().unwrap_or_else(|p| p.into_inner());
@@ -1167,6 +1169,25 @@ impl Store {
         sn.part_mods.sort();
         sn.part_pipes.sort();
         sn
+    }
+
+    /// B-418 diagnostic: (scene modules, particle modules, hash of the sorted SPIR-V text hashes of both). Two boots that
+    /// run the same shader text have the same hash whatever their material keys, so it shows which text a boot used.
+    pub fn shader_set(&self) -> (usize, usize, u64) {
+        let i = self.inner.lock().unwrap();
+        let mut v: Vec<(bool, u64)> = i.mods.iter().map(|m| (m.particle, m.spv)).collect();
+        v.sort();
+        let mut b = Vec::with_capacity(v.len() * 9);
+        for (p, h) in &v {
+            b.push(*p as u8);
+            b.extend_from_slice(&h.to_le_bytes());
+        }
+        (v.iter().filter(|x| !x.0).count(), v.iter().filter(|x| x.0).count(), fnv(&b))
+    }
+
+    /// The settings that change scene shader text or pipeline state for this store (multisampling), for the manifest header.
+    pub fn shading(&self) -> String {
+        format!("{}{}", self.samples.as_raw(), if self.sgssaa { "ss" } else { "" })
     }
 
     pub fn set_manifest_header(&self, h: String) {

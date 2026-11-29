@@ -866,10 +866,10 @@ class SetupDialog : public rex::ui::ImGuiDialog {
 
   void StartUpdateCheck() {
     update_ = std::make_shared<UpdateState>();
-    std::thread([state = update_] {
+    std::thread([state = update_, renderer = Value("renderer")] {
       CleanUpOldUpdates();
       state->failed_note = TakeFailedUpdateNote();
-      state->info = FetchUpdateInfo();
+      state->info = FetchUpdateInfo(renderer);
       if (IsNewerVersion(state->info.latest, AppVersion())) {
         state->kind = CurrentInstallKind();
         state->needs_move = state->kind == InstallKind::kNone && MacAppNeedsMove(PathToUtf8(SelfExeFolder()));

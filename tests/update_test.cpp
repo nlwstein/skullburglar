@@ -37,10 +37,31 @@ static void TestUpdateCheckUrl() {
   CHECK(UpdateCheckUrl("https://x.example/v.json", "1.0&x=1 '\"", "win/dows") == "https://x.example/v.json?v=1.0x1&p=windows");
   CHECK(UpdateCheckUrl("https://x.example/v.json", "", "windows") == "https://x.example/v.json?p=windows");
   CHECK(UpdateCheckUrl("https://x.example/v.json", "", "") == "https://x.example/v.json");
+  // The renderer rides along as `r`, only as "new" or "pre1".
+  CHECK(UpdateCheckUrl("https://x.example/version.json", "0.4.0", "macos", "pre1") ==
+        "https://x.example/version.json?v=0.4.0&p=macos&r=pre1");
+  CHECK(UpdateCheckUrl("https://x.example/version.json?a=1", "0.4.0", "macos", "new") ==
+        "https://x.example/version.json?a=1&v=0.4.0&p=macos&r=new");
+  CHECK(UpdateCheckUrl("https://x.example/v.json", "", "", "new") == "https://x.example/v.json?r=new");
+  CHECK(UpdateCheckUrl("https://x.example/v.json", "0.4.0", "macos", "native&id=1") == "https://x.example/v.json?v=0.4.0&p=macos");
+  CHECK(UpdateCheckRenderer("pre1") == "pre1");
+  CHECK(UpdateCheckRenderer("new") == "new");
+  CHECK(UpdateCheckRenderer("") == "new");
+  CHECK(UpdateCheckRenderer("native") == "new");
+  CHECK(UpdateCheckRenderer("PRE1") == "new");
+}
+
+static void TestUpdateCurlCommand() {
+  CHECK(std::string(kUpdateUserAgent) == "Skullburglar");
+  const std::string c = UpdateCurlCommand("/usr/bin/curl", "https://x.example/version.json?v=1.0.0&p=macos&r=new", 1048576, 5);
+  CHECK(c == "/usr/bin/curl -fsSL -A 'Skullburglar' --proto =https --proto-redir =https --max-filesize 1048576 --max-time 5 "
+             "'https://x.example/version.json?v=1.0.0&p=macos&r=new' 2>/dev/null");
+  CHECK(UpdateCurlCommand("curl", "http://x/y", 10, 1).find("--proto =http ") != std::string::npos);
 }
 
 int main() {
   TestUpdateCheckUrl();
+  TestUpdateCurlCommand();
   // Versions.
   CHECK(IsNewerVersion("1.10.0", "1.9.9"));
   CHECK(!IsNewerVersion("1.0.0", "1.0.0"));

@@ -53,6 +53,7 @@ set(BOTS_SOURCES
     src/hybrid.cpp
     src/instr.cpp
     src/diagnostics.cpp
+    src/input_summary.cpp
     src/test_range.cpp
     src/idle_backoff.cpp
     src/scene_feed.cpp
@@ -71,7 +72,9 @@ set(BOTS_SOURCES
     src/setup/launcher_shot.cpp
     src/setup/loading_screen.cpp
     src/setup/launcher_fonts.cpp
+    src/setup/analytics_text.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/launcher_font_data.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/analytics_text.cpp
     src/setup/config_migrate.cpp
     src/setup/update_check.cpp
     src/setup/ed25519.cpp
@@ -98,6 +101,16 @@ endforeach()
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/launcher_font_data.cpp.in "${_fonts_src}")
 configure_file(${CMAKE_CURRENT_BINARY_DIR}/launcher_font_data.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/launcher_font_data.cpp
     COPYONLY)
+
+# ANALYTICS.md (what the update check and the download site record) compiled into the launcher as a string, so the
+# update screen shows the same text as the repository and the website, with no file to read at run time. Rebuilt when
+# the file changes (src/setup/analytics_text.h).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ANALYTICS.md)
+file(READ ANALYTICS.md _analytics_hex HEX)
+string(REGEX REPLACE "(..)" "0x\\1," _analytics_hex "${_analytics_hex}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/analytics_text.cpp.in
+    "// Generated from ANALYTICS.md by CMakeLists.txt.\nextern const unsigned char kAnalyticsBytes[] = {${_analytics_hex}0};\n")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/analytics_text.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/analytics_text.cpp COPYONLY)
 
 # Release builds carry their version and where to check for a newer one (src/setup/update_check.h); the release CI
 # sets both. Only that file sees them, so a new version recompiles one file.

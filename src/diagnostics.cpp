@@ -44,6 +44,7 @@ struct State {
   std::condition_variable cv;
   std::vector<std::string> lines;  // "summary: key: value"
   std::string graphics;            // the newest "summary: graphics: ..." line (SetGraphicsSummary)
+  std::string input;               // the newest "summary: input: ..." line (SetInputSummary)
   int pending = 0;                 // background probes still running
 };
 State& St() {
@@ -430,10 +431,16 @@ void SetGraphicsSummary(const std::string& line) {
   St().graphics = line;
 }
 
+void SetInputSummary(const std::string& line) {
+  std::lock_guard lock(St().mu);
+  St().input = line;
+}
+
 std::vector<std::string> SummaryLines() {
   std::unique_lock lock(St().mu);
   St().cv.wait_for(lock, std::chrono::seconds(2), [] { return St().pending == 0; });
   std::vector<std::string> lines = St().lines;
+  if (!St().input.empty()) lines.push_back(St().input);
   if (!St().graphics.empty()) lines.push_back(St().graphics);
   return lines;
 }

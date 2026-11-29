@@ -548,14 +548,18 @@ fn fs_damage(i: VOut) -> @location(0) vec4<f32> {
     return mat_out(pow(max(r, vec3<f32>(0.0)), vec3<f32>(DAMAGE_GAMMA)), i.pos);
 }
 
-// C1HUD.SniperScope_V02_MAT (SniperScope_MIC, B-295), g0.x = its scalar parameter (0 = the 16:9 mapping). tex0
+// C1HUD.SniperScope_V02_MAT (SniperScope_MIC, B-295), g0.x = its scalar parameter (0 = the 16:9 mapping), g0.y the frame-shape factor below. tex0
 // SniperScope_v02_EFCT (R: reticle lines on mid grey, G: lit marks, B: lens falloff). Decoded node by node from the
 // material graph: lens = scene * EFCT.b(r2, r2) with r2 the squared distance from the mapped centre; top edge
 // darkened by (1 - 1.0..2.5 * (1 - v)^4); reticle = clamp(lens * clamp(1 + 4 (R - 0.5), sat(r2), 1), EFCT.g, 1).
 @fragment
 fn fs_scope(i: VOut) -> @location(0) vec4<f32> {
-    let uv = i.uv;
-    let s = textureSample(src, smp, uv).rgb;
+    // g0.y = 16:9 height / frame height shape factor (above 1 on a frame taller than 16:9, e.g. 16:10): the lens and
+    // reticle are mapped as in the 16:9 picture, round and centred, so uv.y is stretched about the middle by it.
+    // The scene itself is sampled at the pixel's own uv; 0 or 1 = unchanged.
+    let uv0 = i.uv;
+    let s = textureSample(src, smp, uv0).rgb;
+    let uv = vec2<f32>(uv0.x, 0.5 + (uv0.y - 0.5) * max(p.g0.y, 1.0));
     let wide = uv * vec2<f32>(4.25, 2.25) - vec2<f32>(2.1165, 1.1205);
     let narrow = uv * vec2<f32>(2.75, 2.25) - vec2<f32>(1.3695, 1.1205);
     let q = abs(mix(wide, narrow, clamp(p.g0.x, 0.0, 1.0)));

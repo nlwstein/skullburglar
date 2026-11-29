@@ -2,7 +2,7 @@
 //! never compiles anything (what's missing is drawn with a stand-in and reported).
 //!
 //! Two sources, tried in this order:
-//! 1. **The manifest** (`manifest.txt` in the n1 GPU cache): what the last boot built, by persistent key. Reading it
+//! 1. **The manifest** (`manifest-<header hash>.txt` in the n1 GPU cache, one per switch/setting combination: B-418): what the last boot built, by persistent key. Reading it
 //!    touches no package; each entry is a SPIR-V file read, a module and a pipeline that the driver's cache
 //!    (`pipeline_cache.bin`) already holds. This is the warm path.
 //! 2. **Enumeration** from the asset index: every Material/MaterialInstance on the disc planned through the same code
@@ -48,7 +48,7 @@ fn templates_hash(globals: &str, fog: &str) -> u64 {
 }
 
 /// The pieces a manifest depends on; any change makes it stale.
-fn header(db: &AssetDb, o: &Opts) -> String {
+fn header(db: &AssetDb, o: &Opts, store: &Store) -> String {
     // The templates and codegen that turn a material into WGSL: editing any of them changes shader identities.
     let code = fnv(include_str!("../../matdef/src/codegen.rs").as_bytes())
         ^ fnv(include_str!("../../matdef/src/shader.rs").as_bytes()).rotate_left(1)
@@ -66,12 +66,15 @@ fn header(db: &AssetDb, o: &Opts) -> String {
         ^ fnv(include_str!("../../scenefmt/src/particles/matprog.rs").as_bytes()).rotate_left(7)
         ^ fnv(include_str!("../../scenefmt/src/particles/shader.rs").as_bytes()).rotate_left(8);
     // B-235: the PWL switches change which shaders the materials ask for.
+    // B-418: the final shader text for a probe set and the shader-relevant switches, so a runtime switch or setting
+    // gets a manifest of its own (see `cachekey`). `store.shading()`: multisampling changes the sample-shading text.
+    let text = crate::cachekey::text_fingerprint();
+    let env = crate::cachekey::process_env_fingerprint();
     format!(
-        "v2 index={:016x} features={} bc5={} skin_tangent={} pwl={}{}{}{}{} code={code:016x}",
+        "v3 index={:016x} features={} bc5={} pwl={}{}{}{}{} code={code:016x} text={text:016x} env={env:016x} shading={}",
         db.index_stamp(),
         o.features,
         o.bc5_ok as u8,
-        crate::shaders::skin_tangent_enabled() as u8,
         scenekit::scene_pwl() as u8,
         scenekit::lm_linear() as u8,
         scenekit::tex_pwl() as u8,
@@ -80,7 +83,8 @@ fn header(db: &AssetDb, o: &Opts) -> String {
         ["BOTS_N1_PWL_PLAIN", "BOTS_N1_PWL_SRGB", "BOTS_N1_PWL_PWL"]
             .iter()
             .map(|k| std::env::var(k).map(|v| format!("-{:x}", fnv(v.as_bytes()))).unwrap_or_default())
-            .collect::<String>()
+            .collect::<String>(),
+        store.shading()
     )
 }
 
@@ -128,10 +132,32 @@ pub fn save_manifest(store: &Store, h: &str) {
     let Some(d) = store.dir() else { return };
     let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
     let text = manifest_text(h, &store.snapshot());
-    let f = d.join("manifest.txt");
+    let f = d.join(crate::cachekey::manifest_name(h));
     let tmp = f.with_extension(format!("tmp{}", std::process::id()));
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, &f);
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &f).is_ok() {
+        prune_manifests(d, &f);
+    }
+}
+
+/// B-418: one manifest per header (a switch flipped back finds its old one). Keeps the newest `KEEP_MANIFESTS`, never
+/// `keep`, and deletes the single-file `manifest.txt` of earlier versions.
+fn prune_manifests(d: &std::path::Path, keep: &std::path::Path) {
+    let _ = std::fs::remove_file(d.join("manifest.txt"));
+    let Ok(rd) = std::fs::read_dir(d) else { return };
+    let mut all: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with("manifest-") && n.ends_with(".txt")
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in all.into_iter().skip(crate::cachekey::KEEP_MANIFESTS) {
+        if p != keep {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -689,7 +715,7 @@ pub fn start(store: Arc<Store>, db: Arc<AssetDb>, mut o: Opts) -> Arc<Progress> 
         .name("n1-precompile".into())
         .spawn(move || {
             let t0 = Instant::now();
-            let h = header(&db, &o);
+            let h = header(&db, &o, &store);
             // B-248: each phase's start time, so a slow first launch says where it went.
             let set = |s: &str| {
                 n1log!(log::INFO, "n1ffi: precompile phase '{s}' at {:.1} s", t0.elapsed().as_secs_f64());
@@ -744,7 +770,7 @@ pub fn start(store: Arc<Store>, db: Arc<AssetDb>, mut o: Opts) -> Arc<Progress> 
             let mut missing = 0;
             if let Some(d) = store.dir()
                 && std::env::var("BOTS_N1_MANIFEST").map(|v| v != "0").unwrap_or(true)
-                && let Ok(text) = std::fs::read_to_string(d.join("manifest.txt"))
+                && let Ok(text) = std::fs::read_to_string(d.join(crate::cachekey::manifest_name(&h)))
                 && let Some(sn) = parse_manifest(&text, &h)
             {
                 set("compiling");
@@ -785,6 +811,8 @@ pub fn start(store: Arc<Store>, db: Arc<AssetDb>, mut o: Opts) -> Arc<Progress> 
             set("done");
             p.finished.store(true, Relaxed);
             let c = &store.ctr;
+            let (sc, pa, sh) = store.shader_set();
+            n1log!(log::INFO, "summary: n1: shaders after the startup step: {sc} scene + {pa} particle, text hash {sh:016x}");
             n1log!(log::INFO, "summary: n1: pipeline cache: {:.1} MB loaded in {secs:.1} s", bytes as f64 / 1e6);
             n1log!(log::INFO,
                 "summary: n1: precompile done in {:.1} s ({}): {} shaders, {} pipelines ({} spv cache hits, {} naga builds, {:.1} s naga, {:.1} s in the driver, worst pipeline {:.0} ms), {} failed",

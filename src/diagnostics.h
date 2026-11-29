@@ -4,6 +4,7 @@
 // Two things go to the log once at startup:
 //   env: NAME=value        every BOTS_* and REX_* environment variable that is set, values shortened and secrets hidden
 //   summary: key: value    a short block (OS, CPU, memory, how the game was started, folders, display, HDR, controllers, and
+//                          "summary: input:", every Controls setting as applied, input_summary.h, and
 //                          "summary: graphics:", every graphics setting as applied, graphics_summary.h);
 //                          the "summary: " prefix is stable, so `grep '^.*summary: '` pulls the block out of any log
 // and the launcher's About & logs page can save the block and the newest logs to one file (SaveBundle).
@@ -376,8 +377,13 @@ void AddGameSummary(const GameInfo& info, std::function<void(const std::string&)
 // The renderer's "summary: graphics: ..." line (graphics_summary.h) as it stands now; each call replaces the last, and
 // the bundle's summary block shows the newest. Any thread.
 void SetGraphicsSummary(const std::string& line);
+// The same for the "summary: input: ..." line (input_summary.h). Any thread.
+void SetInputSummary(const std::string& line);
+// Reads the input settings as applied and logs the "summary: input:" line when it changed (src/input_summary.cpp);
+// cheap, so the game's input poll calls it every time (it checks about twice a second). Game thread.
+void NoteInput();
 
-// The summary lines gathered so far (each "summary: key: value", the graphics line last), waiting briefly for the startup thread.
+// The summary lines gathered so far (each "summary: key: value", the input line then the graphics line last), waiting briefly for the startup thread.
 std::vector<std::string> SummaryLines();
 
 // Writes <folder>/skullburglar-diagnostics.txt: the summary block, each log's summary, switch and GPU lines, and the

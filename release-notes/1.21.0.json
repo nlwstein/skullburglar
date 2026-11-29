@@ -1,0 +1,5 @@
+[
+  "Screens with a 16:10 shape (Steam Deck, many laptops) now fill the whole screen with the new renderer. Thanks @goldislead.",
+  "The launcher now shows exactly what the update check sends (new \"What the update check sends\" page), and the update check also says which renderer you use.",
+  "The troubleshooting switches now work after the first launch."
+]
