@@ -425,6 +425,9 @@ struct PlayerSnap {
   int32_t yaw_raw = 0;
   int32_t health = 0, health_max = 0, clip = -1, clip_max = -1, reserve = -1;
   std::string pawn_class, weapon;
+  bool cam_ok = false, prompt_counterkill = false;
+  float cam[3] = {}, fov = 0;
+  int32_t cam_rot[3] = {};  // what this player sees: the camera's pose (a turret or vehicle moves it, not the pawn)
   float view[4] = {};  // the viewport: origin x y and size x y, as fractions of the screen (LocalPlayer +0x68..+0x74)
   // cash, score (the HUD's counters) and the pawn's downed/revive counters (pawn.DownCount ...).
   std::vector<std::pair<std::string, double>> extra;
@@ -679,7 +682,18 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
       // WorldInfo.Pauser is the pausing player's PlayerReplicationInfo (the rules doc: AddPauser), not the controller.
       const uint32_t pri = PropObj(pc, "PlayerReplicationInfo");
       ps.pauser = pauser && (pauser == pc || (pri && pauser == pri));
+      if (const uint32_t camera = PropObj(pc, "PlayerCamera")) {
+        if (const Field cache = Prop(camera, "CameraCache"); cache.ok()) {
+          const uint32_t pov = camera + cache.offset + 4;  // TCameraCache {float TimeStamp; TPOV POV}
+          for (int i = 0; i < 3; ++i) ps.cam[i] = F32(pov + 4 * i), ps.cam_rot[i] = int32_t(U32(pov + 12 + 4 * i));
+          ps.fov = F32(pov + 24);
+          ps.cam_ok = true;
+        }
+      }
       if (const uint32_t hud = PropObj(pc, "myHUD")) {
+        float opacity = 0;
+        const uint32_t button = PropObj(hud, "CounterKillButton");
+        ps.prompt_counterkill = button && !PropBool(button, "bHidden") && PropFloat(button, "Opacity", opacity) && opacity > 0.05f;
         float v = 0;  // CurrentScore is a float
         if (const uint32_t c = PropObj(hud, "CashJackpotCounter"); c && PropFloat(c, "CurrentScore", v))
           ps.extra.emplace_back("hud_cash", v);
@@ -1984,6 +1998,11 @@ std::string BuildStatus(bool window, std::map<std::string, std::string>* flat) {
         j.Num("yaw", UnrealDeg(pl.yaw_raw), "%.1f").Int("health", pl.health).Int("health_max", pl.health_max);
         j.Str("pawn", pl.pawn_class).Str("weapon", pl.weapon);
         j.Int("clip", pl.clip).Int("clip_max", pl.clip_max).Int("reserve", pl.reserve);
+      }
+      j.Bool("counterkill_prompt", pl.prompt_counterkill);
+      if (pl.cam_ok) {
+        j.Num("cam_x", pl.cam[0], "%.1f").Num("cam_y", pl.cam[1], "%.1f").Num("cam_z", pl.cam[2], "%.1f");
+        j.Num("cam_yaw", UnrealDeg(pl.cam_rot[1]), "%.1f").Num("cam_pitch", UnrealDeg(pl.cam_rot[0]), "%.1f").Num("fov", pl.fov, "%.1f");
       }
       j.Num("vx", pl.view[0], "%.3f").Num("vy", pl.view[1], "%.3f").Num("vw", pl.view[2], "%.3f").Num("vh", pl.view[3], "%.3f");
       for (const auto& [name, v] : pl.extra) j.Num(name.c_str(), v, "%g");
