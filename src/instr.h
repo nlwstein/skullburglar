@@ -35,6 +35,10 @@ void Start(std::function<rex::system::IGraphicsSystem*()> graphics);
 
 // The control channel's pad (guest user 0, merged with real pads like the scripted one).
 std::unique_ptr<rex::input::InputDriver> MakeInputDriver();
+// BOTS_INSTR_P2=1: a second control-channel pad for the split-screen player 2 (guest user 1; commands take `user=1`).
+// Null when off. It needs BOTS_SPLIT_TEST, whose device assignment maps it to user 1 alone.
+std::unique_ptr<rex::input::InputDriver> MakePlayer2Driver();
+bool Player2Pad();
 
 // Game thread, once per frame (the per-frame input poll, user 0), with that call's guest context: collision traces
 // (line of sight, path_to) call the game's own trace code with it, and restore it.

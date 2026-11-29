@@ -1007,6 +1007,8 @@ class BotsApp : public rex::ReXApp {
     const char* script = std::getenv("BOTS_INPUT");
     if (script && *script) input->AddDriver(std::make_unique<bots::ScriptInputDriver>(script));
     if (bots::instr::Enabled()) input->AddDriver(bots::instr::MakeInputDriver());
+    if (bots::instr::Enabled())
+      if (auto p2 = bots::instr::MakePlayer2Driver()) input->AddDriver(std::move(p2));
 #if TARGET_OS_IPHONE
 #if !TARGET_OS_TV
     // On-screen controller, shown while no game controller is connected.
