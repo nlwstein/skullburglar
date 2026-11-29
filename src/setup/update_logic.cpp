@@ -428,7 +428,10 @@ std::string CheckTarMembers(const std::string& names, const std::string& verbose
   return {};
 }
 
-std::string UpdateCheckUrl(const std::string& base, const std::string& version, const std::string& platform) {
+std::string UpdateCheckRenderer(const std::string& setting) { return setting == "pre1" ? "pre1" : "new"; }
+
+std::string UpdateCheckUrl(const std::string& base, const std::string& version, const std::string& platform,
+                           const std::string& renderer) {
   auto clean = [](const std::string& in) {
     std::string out;
     for (char c : in) {
@@ -442,7 +445,12 @@ std::string UpdateCheckUrl(const std::string& base, const std::string& version, 
     url += sep + "v=" + v;
     sep = "&";
   }
-  if (std::string p = clean(platform); !p.empty()) url += sep + "p=" + p;
+  if (std::string p = clean(platform); !p.empty()) {
+    url += sep + "p=" + p;
+    sep = "&";
+  }
+  // Only the two known values go out, whatever the caller passes.
+  if (renderer == "new" || renderer == "pre1") url += sep + "r=" + renderer;
   return url;
 }
 
