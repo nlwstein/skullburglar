@@ -1,4 +1,5 @@
 [
   "Gyro aiming: Aiming sensitivity can now go as low as Mouse sensitivity (0.05), the deadband slider has finer steps, and the help now suggests a gyro starting point.",
-  "Lamp halos, glass and shiny floors look right again in the new renderer (no hard-edged discs around lamps). Thanks @goldislead."
+  "Lamp halos, glass and shiny floors look right again in the new renderer (no hard-edged discs around lamps). Thanks @goldislead.",
+  "Gyro preset in Controls: one switch sets up mouse sensitivity for gyro aiming and shows the matching Steam Input value; off by default, and turning it off restores your previous settings."
 ]
