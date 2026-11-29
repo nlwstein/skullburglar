@@ -73,7 +73,8 @@ void Decide() {
     // The pre-1.0 renderer draws black characters and a white band at 16:10 (its clears and resolves of the scene use
     // a 720-line layout while the passes in between use the taller one), so it stays at 16:9 there.
     if (!bots::UseN1()) {
-      REXLOG_INFO("widescreen: 16:9 (aspect_ratio {} needs the new renderer)", REXCVAR_GET(aspect_ratio));
+      REXLOG_INFO("widescreen: 16:9 (aspect_ratio {} needs the new renderer{})", REXCVAR_GET(aspect_ratio),
+                  bots::SplitForcesPre1Now() ? "; split-screen uses the pre-1.0 renderer" : "");
       return;
     }
     aspect = k16x10;

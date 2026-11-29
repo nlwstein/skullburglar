@@ -321,6 +321,30 @@ int main() {
   assert(SaveErrorShort("Can't write /x/bots.toml (No such file or directory)") == "the settings folder can't be found");
   assert(SaveErrorShort("something else") == "the settings file can't be written");
 
+  // Split-screen forces the pre-1.0 renderer (split_renderer.h): the launcher says so only when it will happen. The Co-op
+  // setting "Split-screen" on and the two-window setting off; the saved Renderer value never matters or changes.
+  {
+    auto with = [&](const char* split, const char* coop, const char* renderer) {
+      std::vector<Setting> v = SettingsCatalog();
+      for (auto& s : v) {
+        s.value = s.choices.empty() ? "false" : s.choices[0].value;
+        if (s.cvar == "split_screen") s.value = split;
+        if (s.cvar == "coop") s.value = coop;
+        if (s.cvar == "renderer") s.value = renderer;
+      }
+      return v;
+    };
+    const std::string notice = "Split-screen uses the Pre-1.0 renderer for now \xE2\x80\x94 the new renderer doesn't draw player 2 yet.";
+    assert(SplitScreenNotice(with("true", "false", "new")) == notice);
+    assert(SplitScreenNotice(with("true", "false", "pre1")) == notice);
+    assert(SplitScreenOn(with("true", "false", "new")));
+    assert(!SplitScreenOn(with("false", "false", "new")) && SplitScreenNotice(with("false", "false", "new")).empty());
+    assert(!SplitScreenOn(with("true", "true", "new")));   // two windows override split-screen
+    assert(SplitScreenNotice(with("false", "true", "pre1")).empty());
+    assert(SplitScreenNotice({}).empty());                 // settings the launcher doesn't have
+    assert(notice.find('\n') == std::string::npos);
+  }
+
   std::printf("launcher_logic_test: all passed\n");
   return 0;
 }

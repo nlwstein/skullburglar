@@ -42,6 +42,7 @@
 #include "../../graphics_summary.h"
 #include "../../hybrid_state.h"
 #include "../../instr_state.h"
+#include "../../renderer_choice.h"
 #include "../image_diff.h"
 #include "../start_failure.h"
 #include "renderer.h"
@@ -1571,6 +1572,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   HybridState* hs = FindHybridState();
   g.renderer_setting = GetFlagByName("renderer");
   g.n1_active = hs && hs->fill.load(std::memory_order_relaxed) == 4;
+  g.split_forced = !g.n1_active && bots::SplitForcesPre1Now();
   g.render_scale_setting = GetFlagByName("render_scale");
   if (const char* env = std::getenv("BOTS_GFX_RENDER_SCALE"); env && *env) g.render_scale_env = env;
   g.scale = scale_;

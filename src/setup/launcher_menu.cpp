@@ -609,6 +609,7 @@ void LauncherMenu::DrawMain(std::vector<Setting>& settings, const LauncherStatus
   // Status cards and the selected entry's description.
   const MainEntry& sel = entries[std::clamp(main_focus_, 0, n - 1)];
   std::string about = sel.about;
+  if (main_focus_ == kMainPlay && can_play && SplitScreenOn(settings)) about += " " + SplitScreenNotice(settings);
   if (main_focus_ == kMainPlay && !can_play) {
     about = st.extracting ? (st.copying ? "The game files are being copied." : "The game files are being installed.") : st.update_busy ? "An update is installing."
                                                                                      : "Install the game files first: open Game files.";
@@ -674,9 +675,11 @@ void LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const L
   {
     const Setting r = value("renderer"), hdr = value("vulkan_hdr"), scale = value("render_scale");
     std::string t = r.cvar.empty() ? "Default renderer" : r.value == "pre1" ? "Pre-1.0 renderer" : "New renderer";
+    const bool split_pre1 = SplitScreenOn(settings);
+    if (split_pre1) t = "Pre-1.0 renderer (split-screen)";
     if (!hdr.cvar.empty()) t += hdr.value == "true" ? "  \xC2\xB7  HDR on" : "  \xC2\xB7  HDR off";
     if (!scale.cvar.empty()) t += "  \xC2\xB7  " + ValueLabel(scale, scale.value);
-    cards.push_back({"RENDERER", t, color::kGood, LauncherPage::kGraphics});
+    cards.push_back({"RENDERER", t, split_pre1 ? color::kWarn : color::kGood, LauncherPage::kGraphics});
   }
   if (SavesNotice(st)) {
     const bool can_move = st.saves_can_move && !st.saves_warning.empty();
@@ -1149,6 +1152,9 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
     if (s.cvar == "vulkan_hdr" && pre1) Note("HDR requires the new renderer.", color::kWarn, width);
     if (s.cvar == "ambient_occlusion_strength" && pre1) Note("Anti-aliasing, sharpening and ambient occlusion require the new renderer.", color::kWarn, width);
     if (pre1_only) Note("Only the pre-1.0 renderer uses this setting.", color::kTextDim, width);
+    // Split-screen forces the pre-1.0 renderer for the session; the saved Renderer choice stays as it is (split_renderer.h).
+    if ((s.cvar == "split_screen" || s.cvar == "renderer") && SplitScreenOn(settings))
+      Note(SplitScreenNotice(settings), color::kWarn, width);
     if (s.cvar == "user_signin_live" && s.value == "true") {
       switch (st.firewall) {
         case kFwAllowed: Note("Windows Firewall: allowed.", color::kTextDim, width); break;
