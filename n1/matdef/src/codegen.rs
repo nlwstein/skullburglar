@@ -242,7 +242,8 @@ pub fn compile_addr(
                 let k = p([*ratio, *plane, 0.0, 0.0]);
                 (format!("vec4<f32>({}.xy + ({}.x - mp.c[{k}].y) * mp.c[{k}].x * fi.view_ts.xy, 0.0, 0.0)", v(*coord), v(*height)), 2)
             }
-            Node::CameraVec => ("vec4<f32>(fi.view, 0.0)".into(), 3),
+            // SharedMaterial's CameraVector() emits Parameters.TangentCameraVector.
+            Node::CameraVec => ("vec4<f32>(fi.view_ts, 0.0)".into(), 3),
             Node::LightVec => ("vec4<f32>(fi.light_ts, 0.0)".into(), 3),
             Node::ReflVec => {
                 let nts = def.normal.map(|j| format!("normalize(n{j}.xyz)")).unwrap_or("vec3<f32>(0.0, 0.0, 1.0)".into());
