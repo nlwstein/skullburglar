@@ -1,0 +1,3 @@
+[
+  "Split-screen co-op now uses the Pre-1.0 renderer for now, because the new renderer doesn't draw player 2's half yet; the launcher says so when split-screen is on. Your Renderer setting is unchanged and every other mode keeps using it."
+]
