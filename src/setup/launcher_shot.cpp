@@ -331,6 +331,9 @@ const char* ActionName(LauncherAction a) {
     case LauncherAction::kPortableYes: return "portable-yes";
     case LauncherAction::kPortableNo: return "portable-no";
     case LauncherAction::kPortableLater: return "portable-later";
+    case LauncherAction::kGyroOn: return "gyro-on";
+    case LauncherAction::kGyroOff: return "gyro-off";
+    case LauncherAction::kGyroCustom: return "gyro-custom";
   }
   return "?";
 }
@@ -525,10 +528,21 @@ int RunShotScript(const ShotHost& host, const std::filesystem::path& dir, const 
         const size_t eq = step.arg.find('=');
         const std::string cvar = step.arg.substr(0, eq);
         const std::string want = eq == std::string::npos ? "" : step.arg.substr(eq + 1);
-        const std::string got = host.value_of ? host.value_of(cvar) : "";
+        std::string got = host.value_of ? host.value_of(cvar) : "";
+        if (cvar == "gyro_preset" && host.value_of) {  // the switch's state: derived from the saved values and the sensitivities
+          Setting mouse, aim;
+          mouse.value = host.value_of("kbm_sensitivity"), aim.value = host.value_of("kbm_aim_sensitivity");
+          got = menu.gyro().On(mouse, aim) ? "on" : "off";
+        }
         const bool ok = ValuesEqual(got, want);
         log(std::string(ok ? "PASS" : "FAIL") + " " + size.Name() + " " + cvar + " = " + got + " (want " + want + ")");
         if (!ok) ++failures;
+      } else if (v == "restart") {  // the launcher closed and opened again: the settings stay, so do the saved values
+        const gyro::Preset kept = menu.gyro();
+        menu = host.initial_menu ? *host.initial_menu : LauncherMenu();
+        menu.SetGyroSaved(kept.saved_mouse(), kept.saved_aim());
+        frame();
+        frame();
       } else if (v == "expect-page") {
         const bool ok = PageName(menu.page()) == step.arg;
         log(std::string(ok ? "PASS" : "FAIL") + " " + size.Name() + " page " + PageName(menu.page()) + " (want " +
