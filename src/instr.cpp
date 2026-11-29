@@ -426,8 +426,7 @@ struct PlayerSnap {
   int32_t health = 0, health_max = 0, clip = -1, clip_max = -1, reserve = -1;
   std::string pawn_class, weapon;
   float view[4] = {};  // the viewport: origin x y and size x y, as fractions of the screen (LocalPlayer +0x68..+0x74)
-  // Properties some of the game's classes carry for money, score and the downed state; whichever exist are listed.
-  // Names are candidates (see `inspect pc|pawn user=N` to find the real ones), so a missing one is just absent.
+  // cash, score (the HUD's counters) and the pawn's downed/revive counters (pawn.DownCount ...).
   std::vector<std::pair<std::string, double>> extra;
 };
 
@@ -662,9 +661,10 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
   const uint32_t n = count.ok() ? std::min<uint32_t>(U32(engine + count.offset + 4), 4) : 0;
   if (n < 2) return;
   const uint32_t pauser = world_info ? PropObj(world_info, "Pauser") : 0;
-  static const char* kPcExtra[] = {"Score", "Cash", "Money", "Kills", "Deaths", "ReviveTime"};
-  static const char* kPawnExtra[] = {"bDowned", "bIsDowned", "bIsDown", "bWounded", "bNeedsRevive", "bIsBleedingOut",
-                                     "bBeingRevived", "bCanBeRevived", "ReviveProgress", "BleedoutTime", "BleedOutTime"};
+  // Confirmed on a real two-player run: cash and score are what the HUD's jackpot counters show (CurrentScore), the
+  // downed state is the pawn's DownCount / NeedsRevivedReminderCount / RespawnTimer (PRI.Score is not the HUD score).
+  static const char* kPawnExtra[] = {"DownCount", "MaxDownCount", "NeedsRevivedReminderCount", "RespawnTimer",
+                                     "MinimumHealthTime"};
   for (uint32_t u = 0; u < n; ++u) {
     const uint32_t lp = LocalPlayer(u), pc = LocalController(u);
     if (!lp) continue;
@@ -676,19 +676,13 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
       ps.dead = PropBool(pc, "DeathScreenActive");
       ps.cinematic = PropBool(pc, "bCinematicMode");
       ps.pauser = pauser && pauser == pc;
-      for (const char* name : kPcExtra) {
-        float f = 0;
-        int32_t i = 0;
-        if (PropInt(pc, name, i)) ps.extra.emplace_back(std::string("pc.") + name, i);
-        else if (PropFloat(pc, name, f)) ps.extra.emplace_back(std::string("pc.") + name, f);
+      if (const uint32_t hud = PropObj(pc, "myHUD")) {
+        int32_t v = 0;
+        if (const uint32_t c = PropObj(hud, "CashJackpotCounter"); c && PropInt(c, "CurrentScore", v))
+          ps.extra.emplace_back("cash", v);
+        if (const uint32_t c = PropObj(hud, "ScoreJackpotCounter"); c && PropInt(c, "CurrentScore", v))
+          ps.extra.emplace_back("score", v);
       }
-      if (const uint32_t pri = PropObj(pc, "PlayerReplicationInfo"))
-        for (const char* name : kPcExtra) {
-          float f = 0;
-          int32_t i = 0;
-          if (PropInt(pri, name, i)) ps.extra.emplace_back(std::string("pri.") + name, i);
-          else if (PropFloat(pri, name, f)) ps.extra.emplace_back(std::string("pri.") + name, f);
-        }
     }
     if (const uint32_t pawn = pc ? PropObj(pc, "Pawn") : 0) {
       ps.has_pawn = true;
@@ -700,9 +694,7 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
       for (const char* name : kPawnExtra) {
         float f = 0;
         int32_t i = 0;
-        if (Prop(pawn, name).ok() && std::strncmp(name, "b", 1) == 0 && std::isupper(uint8_t(name[1])))
-          ps.extra.emplace_back(std::string("pawn.") + name, PropBool(pawn, name) ? 1 : 0);
-        else if (PropInt(pawn, name, i)) ps.extra.emplace_back(std::string("pawn.") + name, i);
+        if (PropInt(pawn, name, i)) ps.extra.emplace_back(std::string("pawn.") + name, i);
         else if (PropFloat(pawn, name, f)) ps.extra.emplace_back(std::string("pawn.") + name, f);
       }
       if (const uint32_t weapon = PropObj(pawn, "Weapon")) {
