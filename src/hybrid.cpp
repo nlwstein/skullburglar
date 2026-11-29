@@ -474,6 +474,7 @@ void InitFromEnv() {
     if (g_suppress) g_suppress_mode = g_suppress;
     if (const int m = EnvInt("BOTS_HYBRID_AB_MODE", 0)) g_suppress_mode = m;
     g_state.fill = uint32_t(bots::HybridFill());
+    g_state.split_forced = bots::SplitForcesPre1Now() ? 1 : 0;
     g_camera_every = EnvInt("BOTS_HYBRID_CAMERA", 0);
     g_ab_seconds = EnvInt("BOTS_HYBRID_AB", 0);
     if (EnvInt("BOTS_HYBRID_DUAL", 0)) {

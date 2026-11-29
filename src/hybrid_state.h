@@ -214,6 +214,9 @@ struct HybridState {
   // 2 a world-space test grid drawn with the frame's camera, 3 the grid's lines over the game's scene, 4 the
   // static meshes of `scene` drawn by the external n1 renderer (BOTS_N1_* in hybrid_fill.cpp).
   std::atomic<uint32_t> fill{0};
+  // 1 when split-screen co-op forces the pre-1.0 renderer this run (split_renderer.h); set by the game side (hybrid.cpp)
+  // because the renderer library can't see the game's co-op settings. Only the "summary: graphics:" line reads it.
+  std::atomic<uint32_t> split_forced{0};
   std::atomic<uint32_t> published{0};  // seq of the newest camera
   // B-187: frames the game should draw its own scene for although the port suppresses it (mode 2), so the SpeedTree
   // capture hook sees the trees' draws. The renderer sets it when a tree asset has no geometry cache yet; Render()
