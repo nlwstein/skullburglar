@@ -407,6 +407,14 @@ mod refl_tests {
         let c = compile(&def, &[]);
         assert!(c.body.contains("dot(fi.nrm, fi.view)") && !c.body.contains("view_ts"), "{}", c.body);
     }
+    /// GitHub PR #61: CameraVector is the tangent-space view vector (z = N.V), the one the normal maps, the lamp-halo
+    /// fades and the rim masks it meets are written for; the world-space view is only for the world normal.
+    #[test]
+    fn camera_vector_is_the_tangent_space_view() {
+        let def = MatDef { nodes: vec![Node::CameraVec], diffuse: Some(0), ..Default::default() };
+        let c = compile(&def, &[]);
+        assert!(c.body.contains("vec4<f32>(fi.view_ts, 0.0)") && !c.body.contains("fi.view,"), "{}", c.body);
+    }
     /// B-345: VectorLength of a 2-vector (the white-room floor's uv - 0.5) is the length of its two components, as a
     /// scalar the next nodes broadcast.
     #[test]
