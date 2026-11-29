@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
       if (state == "locked" && s.cvar == "render_scale") s.locked = true, s.value = "2";
       if (state == "kbm-off" && s.cvar == "kbm") s.value = "false";
       if (state == "pre1" && s.cvar == "renderer") s.value = "pre1";
+      if (state == "split" && s.cvar == "split_screen") s.value = "true";
     }
     return list;
   }();

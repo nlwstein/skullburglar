@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../prompt_state.h"
+#include "../split_renderer.h"
 #include "settings.h"
 
 namespace bots::setup {
@@ -269,6 +270,26 @@ inline PromptDevice LauncherPromptDevice(LastInput last, PadKind pad, std::strin
   if (pad == PadKind::kPlayStation5) return PromptDevice::kPlayStation5;
   if (pad == PadKind::kXbox360) return PromptDevice::kXbox360;
   return PromptDevice::kXbox;
+}
+
+// ---- Split-screen and the renderer (split_renderer.h) ----
+
+// True when the launcher's settings turn split-screen on for the next game: the Split-screen setting is on and the
+// two-window setting (which overrides it) is off. The game then draws with the pre-1.0 renderer whatever the Renderer
+// setting says, which the launcher never changes. (A --pad launch option also turns split-screen off; the launcher
+// can't see it.)
+inline bool SplitScreenOn(const std::vector<Setting>& settings) {
+  bool split = false, coop = false;
+  for (const auto& s : settings) {
+    if (s.cvar == "split_screen") split = s.value == "true";
+    else if (s.cvar == "coop") coop = s.value == "true";
+  }
+  return split && !coop;
+}
+
+// The one-line notice under the settings, on the renderer card and next to Play; empty when split-screen is off.
+inline std::string SplitScreenNotice(const std::vector<Setting>& settings) {
+  return SplitScreenOn(settings) ? bots::kSplitScreenRendererNotice : "";
 }
 
 // ---- Key bindings ----

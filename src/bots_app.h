@@ -931,7 +931,7 @@ class BotsApp : public rex::ReXApp {
 #if !TARGET_OS_IPHONE && !defined(__ANDROID__)
     bots::diag::GameInfo g;
     g.game_dir = game_data_root();
-    g.renderer = bots::UseN1() ? "new (n1)" : (bots::kHasN1 ? "pre-1.0 (the old renderer)" : "pre-1.0 (this build has no new renderer)");
+    g.renderer = bots::UseN1() ? "new (n1)" : bots::SplitForcesPre1Now() ? "pre-1.0 (forced: split-screen)" : (bots::kHasN1 ? "pre-1.0 (the old renderer)" : "pre-1.0 (this build has no new renderer)");
     {
       std::string d;
       rex::ui::Window* w = window();
