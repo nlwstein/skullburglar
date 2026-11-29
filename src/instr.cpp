@@ -678,10 +678,10 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
       ps.cinematic = PropBool(pc, "bCinematicMode");
       ps.pauser = pauser && pauser == pc;
       if (const uint32_t hud = PropObj(pc, "myHUD")) {
-        int32_t v = 0;
-        if (const uint32_t c = PropObj(hud, "CashJackpotCounter"); c && PropInt(c, "CurrentScore", v))
+        float v = 0;  // CurrentScore is a float
+        if (const uint32_t c = PropObj(hud, "CashJackpotCounter"); c && PropFloat(c, "CurrentScore", v))
           ps.extra.emplace_back("hud_cash", v);
-        if (const uint32_t c = PropObj(hud, "ScoreJackpotCounter"); c && PropInt(c, "CurrentScore", v))
+        if (const uint32_t c = PropObj(hud, "ScoreJackpotCounter"); c && PropFloat(c, "CurrentScore", v))
           ps.extra.emplace_back("hud_score", v);
       }
       if (const uint32_t pri = PropObj(pc, "PlayerReplicationInfo")) {  // the game's own numbers (rules: cash is per player)
