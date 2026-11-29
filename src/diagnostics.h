@@ -382,6 +382,9 @@ void SetInputSummary(const std::string& line);
 // Reads the input settings as applied and logs the "summary: input:" line when it changed (src/input_summary.cpp);
 // cheap, so the game's input poll calls it every time (it checks about twice a second). Game thread.
 void NoteInput();
+// Whether bots.toml holds the launcher's Gyro preset saved values (the switch is On), read once at start for the line's
+// gyro_preset field.
+void SetGyroPresetSaved(bool saved);
 
 // The summary lines gathered so far (each "summary: key: value", the input line then the graphics line last), waiting briefly for the startup thread.
 std::vector<std::string> SummaryLines();

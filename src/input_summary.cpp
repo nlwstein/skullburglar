@@ -25,6 +25,8 @@ bool EnvSet(const char* name, double& value) {
   return true;
 }
 
+std::atomic<bool> g_gyro_preset_saved{false};
+
 InputApplied Gather() {
   using rex::cvar::GetFlagByName;
   using rex::cvar::Query;
@@ -61,10 +63,13 @@ InputApplied Gather() {
   if (double env = 0; EnvSet("BOTS_REST_DEADBAND", env) && env >= 0) i.kbm_rest_deadband_env = true, i.kbm_rest_deadband = env;  // mnk_input.cpp: env_rest >= 0 wins
   i.kbm_rest_deadband = std::clamp(i.kbm_rest_deadband, 0.0, 2.0);
   i.kbm_prompts = Query<bool>("kbm_prompts");
+  i.gyro_preset_saved = g_gyro_preset_saved.load(std::memory_order_relaxed);
   return i;
 }
 
 }  // namespace
+
+void SetGyroPresetSaved(bool saved) { g_gyro_preset_saved.store(saved, std::memory_order_relaxed); }
 
 void NoteInput() {
   static std::atomic<unsigned> calls{0};

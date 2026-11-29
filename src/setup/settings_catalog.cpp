@@ -122,6 +122,7 @@ std::vector<Setting> SettingsCatalog() {
                "as shipped; 0% turns it off.",
                {}});
   s.back().slider_min = 0, s.back().slider_max = 100, s.back().slider_linear = true, s.back().slider_format = "%.0f%%";
+  s.back().slider_step = 1;  // whole percents, as shown (a 2% or 0.5 step could not reach every shown value)
   // Page Game: Notifications
   add(LauncherPage::kGame, "Notifications", {"achievement_popups", "", "Achievement popups",
                "Can make the game stutter while one shows. Unlocks are recorded either way.", {}});
@@ -141,6 +142,7 @@ std::vector<Setting> SettingsCatalog() {
                "where you control the muzzle yourself. Separate from Screen shake.",
                {}});
   s.back().slider_min = 0, s.back().slider_max = 100, s.back().slider_linear = true, s.back().slider_format = "%.0f%%";
+  s.back().slider_step = 1;  // whole percents, as shown (a 2% or 0.5 step could not reach every shown value)
   // Page Controls: Controller
   add(LauncherPage::kControls, "Controller", {"pad_prompts", "", "Controller button prompts",
                "Which buttons the game shows. Automatic matches the controller you used last.",
@@ -152,6 +154,7 @@ std::vector<Setting> SettingsCatalog() {
                "you use it, still applies.",
                {}});
   s.back().slider_min = 0, s.back().slider_max = 20, s.back().slider_linear = true, s.back().slider_format = "%.0f%%";
+  s.back().slider_step = 1;  // whole percents, as shown (a 2% or 0.5 step could not reach every shown value)
   add(LauncherPage::kControls, "Controller", {"stick_acceleration", "", "Stick acceleration",
                "The game speeds up turning after you hold the stick fully over, and eases the camera in when you "
                "push it further, as on the Xbox 360. Turn off for constant turning speed that follows the stick at "
@@ -174,15 +177,16 @@ std::vector<Setting> SettingsCatalog() {
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm", "", "Keyboard and mouse", "Play with keyboard and mouse. A controller always works too.", {}});
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm_sensitivity", "", "Mouse sensitivity",
                "How fast the camera turns, when not aiming. 1 is the game's own speed, and one mouse count then turns the "
-               "view 0.33 degrees. A gyro (Steam Input gyro to mouse) wants a lower value, 0.1 to 0.25, so each count is "
-               "a finer step: set the gyro's dots per 360 to 65536 / (60 x this value). Ctrl-click to type a value.",
+               "view 0.33 degrees. Gyro players: start with Mouse and Aiming sensitivity 0.10 and Steam Input's Gyro To "
+               "Mouse Pixels Per 360 at 10923 (65536 / (60 x sensitivity)); each count is then a finer step. Ctrl-click "
+               "to type a value.",
                {}});
   s.back().slider_min = 0.05, s.back().slider_max = 4;
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm_aim_sensitivity", "", "Aiming sensitivity",
-               "How fast the camera turns while you hold Aim (the game already slows it as it zooms in). Ctrl-click "
-               "to type a value.",
+               "How fast the camera turns while you hold Aim (the game already slows it as it zooms in). Gyro players: "
+               "keep it equal to Mouse sensitivity (0.10 with Pixels Per 360 at 10923). Ctrl-click to type a value.",
                {}});
-  s.back().slider_min = 0.1, s.back().slider_max = 4;
+  s.back().slider_min = 0.05, s.back().slider_max = 4;
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm_invert_y", "", "Invert mouse up/down", "", {}});
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm_noise_gate", "", "Mouse noise gate (pixels)",
                "0 = off. If the camera drifts slowly while your mouse or gyro is still, try 1 or 2: motion shorter "
@@ -199,6 +203,7 @@ std::vector<Setting> SettingsCatalog() {
                "meaning when you change Mouse sensitivity. Ctrl-click to type a value.",
                {}});
   s.back().slider_min = 0, s.back().slider_max = 1, s.back().slider_linear = true, s.back().slider_format = "%.2f";
+  s.back().slider_step = 0.01;  // the default fiftieth (0.02) skipped 0.05, the value players are told to try
   add(LauncherPage::kControls, "Keyboard and mouse", {"kbm_prompts", "", "Keyboard and mouse button prompts",
                "Show keys instead of controller buttons in prompts while you play with keyboard and mouse.", {}});
   // Page Coop: Over your network

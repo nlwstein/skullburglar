@@ -6,7 +6,10 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <algorithm>
 #include <set>
+#include <string>
+#include <vector>
 
 using namespace bots::setup;
 
@@ -129,6 +132,64 @@ int main() {
   assert(up > 1.0 && up < 1.2 && Near(up * 100, std::round(up * 100)));
   assert(StepSlider(sens, 0.1, -1) >= 0.1);
   assert(!SliderIsLog(Slider("kbm_noise_gate", 0, 4, false)));
+  // Every value the help text or the release notes tell a player to use must be selectable on its slider, by the keys
+  // (starting from the setting's default or from either end, a small or a big step at a time) and by the mouse, and
+  // every linear slider's step must be a whole number of its displayed units (a 0.5 step under "%.0f%%" repeats a value).
+  {
+    struct Told { const char* cvar; double value; };
+    const Told told[] = {
+        {"kbm_sensitivity", 0.05}, {"kbm_sensitivity", 0.1}, {"kbm_sensitivity", 0.25}, {"kbm_sensitivity", 1.0},
+        {"kbm_aim_sensitivity", 0.05}, {"kbm_aim_sensitivity", 0.1}, {"kbm_aim_sensitivity", 0.25}, {"kbm_aim_sensitivity", 1.0},
+        {"kbm_noise_gate", 1}, {"kbm_noise_gate", 2},
+        {"kbm_rest_deadband", 0.05}, {"kbm_rest_deadband", 0.3}, {"kbm_rest_deadband", 0.5}, {"kbm_rest_deadband", 0.6},
+        {"weapon_kick", 0}, {"weapon_kick", 25}, {"weapon_kick", 50}, {"weapon_kick", 100},
+        {"screen_shake", 0}, {"screen_shake", 25}, {"right_stick_deadzone", 0}, {"right_stick_deadzone", 15}, {"right_stick_deadzone", 20},
+        {"stick_look_speed", 1.5}, {"stick_look_speed", 3}, {"fov_offset", 10}, {"movie_volume", 100}};
+    auto reachable = [&](const Setting& s, double want) {
+      std::set<long> seen;  // values in thousandths
+      std::vector<double> todo{s.slider_min, s.slider_max, std::clamp(1.0, s.slider_min, s.slider_max)};
+      for (double v : todo) seen.insert(std::lround(v * 1000));
+      while (!todo.empty()) {
+        const double v = todo.back();
+        todo.pop_back();
+        for (int st : {-5, -1, 1, 5}) {
+          const double n = StepSlider(s, v, st);
+          if (seen.insert(std::lround(n * 1000)).second) todo.push_back(n);
+        }
+      }
+      return seen.count(std::lround(want * 1000)) > 0;
+    };
+    for (const auto& t : told) {
+      const Setting* found = nullptr;
+      for (const auto& s : catalog) if (s.cvar == t.cvar) found = &s;
+      assert(found && found->slider_max > 0 && "a told value names a slider that is not in the catalog");
+      const bool keys = reachable(*found, t.value);
+      // The mouse snaps to the slider's grid: the told value must come back unchanged (to the displayed digits).
+      const double snapped = SnapSlider(*found, t.value);
+      const bool mouse = DisplaySliderValue(*found, snapped) == DisplaySliderValue(*found, t.value);
+      if (!keys || !mouse) std::fprintf(stderr, "%s = %g: keys %d, mouse %d\n", t.cvar, t.value, keys, mouse);
+      assert(keys && mouse);
+    }
+    for (const auto& s : catalog) {
+      if (s.slider_max <= 0 || SliderIsLog(s)) continue;
+      int decimals = 0;
+      const auto dot = s.slider_format.find('.');
+      if (dot != std::string::npos) decimals = s.slider_format[dot + 1] - '0';
+      const double unit = std::pow(10.0, -decimals);
+      const double step = SliderStep(s);
+      const double k = step / unit;
+      if (std::fabs(k - std::round(k)) > 1e-6 || k < 1 - 1e-6)
+        std::fprintf(stderr, "%s: step %g is not a whole number of displayed units (%g)\n", s.cvar.c_str(), step, unit);
+      assert(std::fabs(k - std::round(k)) < 1e-6 && k >= 1 - 1e-6);
+    }
+    // The two sensitivity sliders share a floor, so Aiming can match Mouse at the lowest setting.
+    double lo_mouse = -1, lo_aim = -2;
+    for (const auto& s : catalog) {
+      if (s.cvar == "kbm_sensitivity") lo_mouse = s.slider_min;
+      if (s.cvar == "kbm_aim_sensitivity") lo_aim = s.slider_min;
+    }
+    assert(lo_mouse == lo_aim);
+  }
   // Track position and back.
   assert(Near(SliderFraction(fov, 20), 0.5));
   assert(Near(SliderFromFraction(sens, 1.0), 4.0));
