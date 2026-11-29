@@ -1,6 +1,7 @@
-# The Gyro preset (B-396) by keyboard and controller. It is opt-in: opening the page, moving about it and changing a
-# setting change nothing, and the defaults are the ones 1.21.0 shipped. Choosing the preset sets Mouse and Aiming
-# sensitivity to 0.10 only; Undo puts the previous values back.
+# The Gyro preset switch (B-396) by keyboard, controller and mouse. It is Off by default: opening the page, moving about it and
+# changing a setting change nothing, and the defaults are the ones 1.21.0 shipped. Turning it On saves the sensitivities and sets
+# Mouse and Aiming sensitivity to 0.10; Off puts the saved values back (also after the launcher is closed and opened again); editing
+# a sensitivity while it is On reads Off and discards the saved values.
 page:controls
 shot:gp-controls-fresh
 expect:kbm_sensitivity=1.00
@@ -9,66 +10,99 @@ expect:kbm_noise_gate=0.00
 expect:kbm_noise_gate_strict=false
 expect:kbm_rest_deadband=0.00
 expect:kbm=true
-# Walking over the row does not apply it.
+expect:gyro_preset=off
+# Walking over the row switches nothing.
 focus:kbm_aim_sensitivity
 key:Down
 shot:gp-row
 expect:kbm_sensitivity=1.00
+expect:gyro_preset=off
 expect-action:none
-# Keyboard: Enter on the row applies it.
+# Keyboard: Enter turns it On (the row is the one under the sliders), Enter again turns it Off.
 key:Enter
-expect-action:gyro-preset
+expect-action:gyro-on
+expect:gyro_preset=on
 expect:kbm_sensitivity=0.10
 expect:kbm_aim_sensitivity=0.10
 expect:kbm_noise_gate=0.00
 expect:kbm_rest_deadband=0.00
-shot:gp-applied
-# The panel's number follows a change of sensitivity.
-focus:kbm_sensitivity
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-key:Right
-focus:kbm_aim_sensitivity
-key:Down
-shot:gp-sens-changed
-# Undo (keyboard): the row below the panel.
-focus:kbm_aim_sensitivity
-key:Down
-key:Down
+shot:gp-on
 key:Enter
-expect-action:gyro-undo
+expect-action:gyro-off
+expect:gyro_preset=off
 expect:kbm_sensitivity=1.00
 expect:kbm_aim_sensitivity=1.00
-shot:gp-undone
-# Controller: Right twice moves Mouse sensitivity off its default (1.19); A applies the preset, A on Undo brings back 1.19,
-# not the default.
+shot:gp-off
+# Left and Right on the row also set it: Right is On, Left is Off.
+key:Right
+expect-action:gyro-on
+expect:gyro_preset=on
+key:Left
+expect-action:gyro-off
+expect:gyro_preset=off
+expect:kbm_sensitivity=1.00
+# On, then close and open the launcher: still On with the same values; Off then restores the saved ones.
+key:Enter
+expect:gyro_preset=on
+restart:
+page:controls
+focus:gyro_preset
+expect:gyro_preset=on
+expect:kbm_sensitivity=0.10
+shot:gp-after-restart
+key:Enter
+expect-action:gyro-off
+expect:gyro_preset=off
+expect:kbm_sensitivity=1.00
+expect:kbm_aim_sensitivity=1.00
+# Editing a sensitivity while it is On: it reads Off ("custom") and the saved values are gone, so nothing is restored.
+key:Enter
+expect:gyro_preset=on
 focus:kbm_sensitivity
-pad:Right
-pad:Right
-focus:kbm_aim_sensitivity
-pad:Down
-pad:A
-expect-action:gyro-preset
+key:Right
+key:Right
+key:Right
+expect-action:gyro-custom
+expect:gyro_preset=off
+expect:kbm_aim_sensitivity=0.10
+shot:gp-custom
+focus:gyro_preset
+key:Enter
+expect:gyro_preset=on
 expect:kbm_sensitivity=0.10
-pad:Down
+key:Enter
+expect:gyro_preset=off
+expect:kbm_sensitivity=0.13
+# Y puts the row back to its default (Off).
+key:Enter
+expect:gyro_preset=on
+pad:Y
+expect:gyro_preset=off
+expect:kbm_sensitivity=0.13
+# Controller: Right twice moves Mouse sensitivity off its default (1.19); A turns it On, A again brings back 1.19.
+focus:kbm_sensitivity
+key:Delete
+pad:Right
+pad:Right
+focus:gyro_preset
 pad:A
-expect-action:gyro-undo
+expect-action:gyro-on
+expect:gyro_preset=on
+expect:kbm_sensitivity=0.10
+pad:A
+expect-action:gyro-off
 expect:kbm_sensitivity=1.19
-# Leaving the page ends Undo and keeps the values.
-pad:A
-pad:RB
-pad:LB
-expect-page:controls
+# Mouse (the switch at the right of its row).
+focus:gyro_preset
+shot:gp-mouse-before
+click:0.605,0.678
+expect-action:gyro-on
+expect:gyro_preset=on
 expect:kbm_sensitivity=0.10
+expect:kbm_aim_sensitivity=0.10
+shot:gp-mouse-on
+focus:gyro_preset
+click:0.605,0.678
+expect-action:gyro-off
+expect:gyro_preset=off
+expect:kbm_sensitivity=1.19

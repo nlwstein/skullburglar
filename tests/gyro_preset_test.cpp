@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 
 #include "setup/gyro_preset.h"
@@ -34,7 +35,7 @@ static std::string SourceDefault(const std::string& source, const std::string& n
 }
 
 int main() {
-  // The preset sets Mouse and Aiming sensitivity to 0.10 and nothing else.
+  // Switching On sets Mouse and Aiming sensitivity to 0.10 and nothing else.
   {
     const auto v = gyro::PresetValues();
     CHECK(v.size() == 2);
@@ -62,28 +63,95 @@ int main() {
     CHECK(gyro::JoyShockLine("0.10").find("IN_GAME_SENS = 0.10") != std::string::npos);
   }
 
-  // Apply and Undo: Undo restores exactly what the player had; applying again keeps the first snapshot; Close (leaving
-  // the page) keeps the values and drops Undo.
-  {
-    Setting mouse, aim;
-    mouse.cvar = "kbm_sensitivity", aim.cvar = "kbm_aim_sensitivity";
-    mouse.value = "1.00", aim.value = "0.75";
+  // The switch. A stand-in for bots.toml (a key -> text map) shows the saved values survive a save and a load.
+  using Store = std::map<std::string, std::string>;
+  auto save = [](Store& file, const gyro::Preset& p) {  // what the launcher writes (empty = key removed)
+    file.erase(gyro::kSavedMouseKey), file.erase(gyro::kSavedAimKey);
+    if (p.saved()) file[gyro::kSavedMouseKey] = p.saved_mouse(), file[gyro::kSavedAimKey] = p.saved_aim();
+  };
+  auto load = [](const Store& file) {  // what the launcher reads at start
     gyro::Preset p;
-    CHECK(!p.open());
-    CHECK(p.Undo(mouse, aim).empty() && mouse.value == "1.00");  // nothing to undo before the player chose it
-    const std::string log = p.Apply(mouse, aim);
-    CHECK(p.open() && mouse.value == "0.10" && aim.value == "0.10");
-    CHECK(log == "gyro preset applied (Mouse 1.00 -> 0.10, Aiming 0.75 -> 0.10)");
-    mouse.value = "0.25";  // the player changes sensitivity afterwards
-    CHECK(gyro::SteamLine(mouse.value).find("= 4369") != std::string::npos);
-    p.Apply(mouse, aim);  // choosing it again: the snapshot is still the original
-    CHECK(p.prev_mouse() == "1.00" && p.prev_aim() == "0.75");
-    CHECK(p.Undo(mouse, aim) == "gyro preset undone (Mouse 1.00, Aiming 0.75)");
-    CHECK(!p.open() && mouse.value == "1.00" && aim.value == "0.75");
-    p.Apply(mouse, aim);
-    p.Close();
-    CHECK(!p.open() && mouse.value == "0.10");
-    CHECK(p.Undo(mouse, aim).empty() && mouse.value == "0.10");
+    auto get = [&](const char* k) { auto it = file.find(k); return it == file.end() ? std::string() : it->second; };
+    p.Load(get(gyro::kSavedMouseKey), get(gyro::kSavedAimKey));
+    return p;
+  };
+  auto settings = [](const char* mouse, const char* aim) {
+    Setting m, a;
+    m.cvar = "kbm_sensitivity", a.cvar = "kbm_aim_sensitivity", m.value = mouse, a.value = aim;
+    return std::make_pair(m, a);
+  };
+
+  // Fresh config: Off, nothing saved, nothing touched (Sync and TurnOff do nothing).
+  {
+    auto [mouse, aim] = settings("1.00", "1.00");
+    gyro::Preset p;
+    CHECK(!p.saved() && !p.On(mouse, aim));
+    CHECK(p.Sync(mouse, aim).empty() && p.TurnOff(mouse, aim).empty());
+    CHECK(mouse.value == "1.00" && aim.value == "1.00");
+    gyro::Preset empty = load(Store{});
+    CHECK(!empty.saved());
+    Store half{{gyro::kSavedMouseKey, "0.5"}};  // one key alone is not a saved state
+    CHECK(!load(half).saved());
+    // A player who typed 0.10 by hand: Off (nothing was saved), and Sync leaves it alone.
+    auto [m2, a2] = settings("0.10", "0.10");
+    CHECK(!p.On(m2, a2) && p.Sync(m2, a2).empty());
+  }
+
+  // On then Off restores the exact values, also across a config save and load (a restart of the launcher or the game).
+  {
+    auto [mouse, aim] = settings("1.19", "0.75");
+    Store file;
+    gyro::Preset p;
+    const std::string log = p.TurnOn(mouse, aim);
+    CHECK(log == "gyro preset on (Mouse 1.19 -> 0.10, Aiming 0.75 -> 0.10)");
+    CHECK(p.On(mouse, aim) && mouse.value == "0.10" && aim.value == "0.10");
+    save(file, p);
+    CHECK(file.size() == 2 && file[gyro::kSavedMouseKey] == "1.19" && file[gyro::kSavedAimKey] == "0.75");
+    gyro::Preset restarted = load(file);  // restart: the sensitivities are 0.10 in bots.toml too
+    CHECK(restarted.On(mouse, aim) && restarted.Sync(mouse, aim).empty());
+    CHECK(gyro::SteamLine(mouse.value).find("= 10923") != std::string::npos);
+    CHECK(restarted.TurnOff(mouse, aim) == "gyro preset off (Mouse 1.19, Aiming 0.75 restored)");
+    CHECK(!restarted.On(mouse, aim) && mouse.value == "1.19" && aim.value == "0.75");
+    save(file, restarted);
+    CHECK(file.empty());  // cleared
+    CHECK(!load(file).saved());
+    CHECK(restarted.TurnOff(mouse, aim).empty() && mouse.value == "1.19");  // Off again: nothing to do
+  }
+
+  // Idempotent: On twice keeps the first snapshot (it does not save the preset's own 0.10 over the player's values).
+  {
+    auto [mouse, aim] = settings("1.00", "0.50");
+    gyro::Preset p;
+    p.TurnOn(mouse, aim);
+    CHECK(p.TurnOn(mouse, aim).empty());
+    CHECK(p.saved_mouse() == "1.00" && p.saved_aim() == "0.50");
+    p.TurnOff(mouse, aim);
+    CHECK(mouse.value == "1.00" && aim.value == "0.50");
+    p.TurnOff(mouse, aim);  // and Off twice
+    CHECK(mouse.value == "1.00" && aim.value == "0.50");
+  }
+
+  // Editing either sensitivity while On reads Off ("custom"): the saved values are discarded and the edit is kept.
+  {
+    for (int which = 0; which < 2; ++which) {
+      auto [mouse, aim] = settings("1.00", "1.00");
+      gyro::Preset p;
+      p.TurnOn(mouse, aim);
+      (which ? aim : mouse).value = "0.25";
+      CHECK(!p.On(mouse, aim));  // reads Off at once
+      const std::string log = p.Sync(mouse, aim);
+      CHECK(!log.empty() && !p.saved());
+      CHECK((which ? aim : mouse).value == "0.25" && (which ? mouse : aim).value == "0.10");  // nothing restored over the edit
+      CHECK(p.TurnOff(mouse, aim).empty() && (which ? aim : mouse).value == "0.25");
+      // Editing back to exactly 0.10 afterwards does not bring the switch back On.
+      (which ? aim : mouse).value = "0.10";
+      CHECK(!p.On(mouse, aim));
+    }
+    // An edit made while the launcher was closed (bots.toml edited by hand) is custom too.
+    auto [mouse, aim] = settings("0.20", "0.10");
+    Store file{{gyro::kSavedMouseKey, "1.00"}, {gyro::kSavedAimKey, "1.00"}};
+    gyro::Preset p = load(file);
+    CHECK(!p.On(mouse, aim) && !p.Sync(mouse, aim).empty() && !p.saved());
   }
 
   // Opt-in only: the defaults are the ones 1.21.0 shipped, and the catalog reaches no preset value by itself.

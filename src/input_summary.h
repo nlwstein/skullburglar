@@ -55,6 +55,7 @@ struct InputApplied {
   bool kbm_rest_deadband_env = false;  // BOTS_REST_DEADBAND is set (>= 0) and wins
   double kbm_rest_deadband = 0;        // degrees applied (0..2)
   bool kbm_prompts = true;
+  bool gyro_preset_saved = false;  // bots.toml holds the Gyro preset's saved values (it was switched on in the launcher)
 };
 
 inline std::string WeaponKickInputText(const InputApplied& i) {
@@ -111,16 +112,18 @@ inline std::string RestDeadbandText(const InputApplied& i) {
   return t;
 }
 
-// Derived, not a setting: are Mouse and Aiming sensitivity the launcher's Gyro preset values (an opt-in action there)? A
-// player who typed 0.10 by hand matches too; the launcher's own log line "setup: gyro preset applied" says it was chosen.
+// Derived, not a setting: is the launcher's Gyro preset switch On? It is On when bots.toml holds the values saved when it was
+// switched on (`gyro_preset_saved`) and Mouse and Aiming sensitivity are still the preset's; a player who typed 0.10 by hand
+// reads off. The launcher's own log line "setup: gyro preset on" says when it was switched.
+inline bool GyroPresetOn(const InputApplied& i) {
+  return i.gyro_preset_saved && std::fabs(i.kbm_sensitivity - setup::gyro::kPresetSensitivity) < 0.005 &&
+         std::fabs(i.kbm_aim_sensitivity - setup::gyro::kPresetSensitivity) < 0.005;
+}
 inline std::string GyroPresetText(const InputApplied& i) {
-  const bool match = std::fabs(i.kbm_sensitivity - setup::gyro::kPresetSensitivity) < 0.005 &&
-                     std::fabs(i.kbm_aim_sensitivity - setup::gyro::kPresetSensitivity) < 0.005;
-  if (match)
-    return "yes (Mouse and Aiming sensitivity are the preset's 0.10; Steam Input's Pixels Per 360 is " +
+  if (GyroPresetOn(i))
+    return "on (Mouse and Aiming sensitivity are the preset's 0.10; Steam Input's Pixels Per 360 is " +
            std::to_string(setup::gyro::PixelsPer360(i.kbm_sensitivity)) + ")";
-  return "no (Mouse sensitivity is " + Num(i.kbm_sensitivity) + "x, so Steam Input's Pixels Per 360 would be " +
-         std::to_string(setup::gyro::PixelsPer360(i.kbm_sensitivity)) + ")";
+  return "off";
 }
 
 inline std::string KbmText(const InputApplied& i) { return i.kbm ? "on" : "off (a controller still works)"; }

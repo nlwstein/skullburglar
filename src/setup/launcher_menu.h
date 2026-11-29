@@ -60,9 +60,11 @@ enum class LauncherAction {
   kPortableYes,     // keep everything next to the game on this drive
   kPortableNo,      // use the normal folders; never ask again
   kPortableLater,   // Esc / B: close the offer for this run, ask again next start
-  // Controls: the opt-in gyro preset (B-396). The menu has already changed the values; the window only logs it.
-  kGyroPreset,      // Mouse and Aiming sensitivity set to the gyro starting point (the previous values are kept for Undo)
-  kGyroUndo,        // the previous values put back
+  // Controls: the opt-in gyro preset switch (B-396). The menu has already changed the values; the window logs it and
+  // keeps bots.toml's saved values in step (gyro().saved_mouse() / saved_aim(); empty = remove the keys).
+  kGyroOn,          // switched On: Mouse and Aiming sensitivity set to the gyro starting point, the previous values saved
+  kGyroOff,         // switched Off: the saved values put back and forgotten
+  kGyroCustom,      // a sensitivity was edited while On: it reads Off, the saved values are discarded
 };
 
 // What the window knows that the menu shows. Filled every frame.
@@ -174,8 +176,12 @@ class LauncherMenu {
   LastInput last_input() const { return last_input_; }
   const LauncherLayoutReport& report() const { return report_; }
 
-  // What the last Gyro preset / Undo did, for the log ("gyro preset applied (Mouse 1.00 -> 0.10, ...)").
+  // What the last Gyro preset change did, for the log ("gyro preset on (Mouse 1.00 -> 0.10, ...)").
   const std::string& gyro_log() const { return gyro_log_; }
+  // The preset's saved values: the window loads them from bots.toml at start (SetGyroSaved) and writes them back on the
+  // kGyro* actions.
+  void SetGyroSaved(const std::string& mouse, const std::string& aim) { gyro_.Load(mouse, aim); }
+  const gyro::Preset& gyro() const { return gyro_; }
 
   // Test hooks (BOTS_SETUP_SCRIPT, the preview tool).
   void GoTo(LauncherPage page);
@@ -273,10 +279,10 @@ class LauncherMenu {
   LauncherAction action_ = LauncherAction::kNone;
   LauncherLayoutReport report_;
 
-  // The gyro preset (gyro_preset.h): the values the player had before it (Undo puts them back) and whether its panel is
-  // open. Both end when the player leaves Controls; nothing is applied unless the player chooses the action.
+  // The gyro preset switch (gyro_preset.h): the values the player had before it was switched On. They live in bots.toml, so
+  // Off works after a restart too. Nothing is applied unless the player switches it On.
   gyro::Preset gyro_;
-  bool gyro_scroll_ = false;  // the panel just opened: scroll it into view
+  bool gyro_scroll_ = false;  // just switched On: scroll the panel into view
   std::string gyro_log_;
 
   // The focused row's help (filled while the rows draw, shown in the help panel).

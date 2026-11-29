@@ -152,6 +152,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
         pad_(std::make_unique<PadNav>()) {
     Instance() = this;
     saved_ = settings_;
+    menu_.SetGyroSaved(ConfigString(config_path_, gyro::kSavedMouseKey), ConfigString(config_path_, gyro::kSavedAimKey));
     installed_ = IsGameDir(game_dir_);
     if (installed_) old_game_dir_ = game_dir_;
     if (const std::string iso = bots::PathUtf8(bots::EnvPath("BOTS_SETUP_ISO")); !iso.empty()) SetIsoPath(iso);
@@ -166,6 +167,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
       std::string err = ResetSettings(settings_, config_path_, &changed);
       REXLOG_INFO("setup: BOTS_SETUP_RESET: {} settings changed{}{}", changed, err.empty() ? "" : ", error: ", err);
       if (err.empty()) saved_ = settings_;
+      if (err.empty()) menu_.SetGyroSaved("", ""), PersistGyroSaved();  // the preset's saved values go with the settings
     }
     const char* autorun = std::getenv("BOTS_SETUP_AUTO");
     auto_ = autorun && std::strcmp(autorun, "1") == 0;
@@ -479,9 +481,15 @@ class SetupDialog : public rex::ui::ImGuiDialog {
           REXLOG_INFO("setup: portable offer: decide next time (nothing remembered)");
         }
         return;
-      case LauncherAction::kGyroPreset:
-      case LauncherAction::kGyroUndo:
+      case LauncherAction::kGyroOn:
+      case LauncherAction::kGyroOff:
+      case LauncherAction::kGyroCustom:
         REXLOG_INFO("setup: {}", menu_.gyro_log());  // the player's own choice; nothing applies it otherwise
+        // On: the saved values go to bots.toml first, then the new sensitivities; Off: the restored sensitivities are
+        // written first, then the saved values are removed, so an interruption never loses what the player had.
+        if (action == LauncherAction::kGyroOn) PersistGyroSaved();
+        AutosaveTick(true);
+        if (action != LauncherAction::kGyroOn) PersistGyroSaved();
         return;
       case LauncherAction::kOpenLogFolder: {
         const std::filesystem::path folder = LogFolder();
@@ -523,6 +531,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
       case LauncherAction::kResetAll: {
         int changed = 0;
         const std::string err = ResetSettings(settings_, config_path_, &changed);
+        if (err.empty()) menu_.SetGyroSaved("", ""), PersistGyroSaved();  // the preset's saved values go with the settings
         if (err.empty()) NoteSaved();  // the reset wrote the file: nothing pending
         else NoteSaveFailed(err);
         if (!err.empty()) error_ = err, error_is_cancel_ = false;
@@ -1291,6 +1300,14 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     const std::string err = SaveChangedSettings(settings_, &saved_, config_path_);
     if (err.empty()) NoteSaved();
     else NoteSaveFailed(err);
+  }
+
+  // Writes the Gyro preset's saved values (empty = removes the keys) to bots.toml, next to the other settings.
+  void PersistGyroSaved() {
+    for (const auto& [key, value] : {std::pair{gyro::kSavedMouseKey, menu_.gyro().saved_mouse()},
+                                     std::pair{gyro::kSavedAimKey, menu_.gyro().saved_aim()}})
+      if (const std::string err = SetConfigString(config_path_, key, value); !err.empty())
+        REXLOG_WARN("setup: gyro preset: can't write {}: {}", key, err);
   }
 
   void StartExtract() {

@@ -33,6 +33,8 @@
 //   padkind:<xbox|x360|ps4|ps5>  the kind of controller connected (for its glyphs)
 //   frames:<n>              draw n more frames
 //   expect:<cvar>=<value>   log PASS or FAIL: the setting's value (the shot run's own copy) is that
+//   restart:                a fresh menu, as after closing and opening the launcher (settings and the Gyro preset's saved values stay)
+//   expect:gyro_preset=on|off  the Gyro preset switch as the Controls row shows it
 //   expect-page:<name>      log PASS or FAIL: the page shown
 //   expect-action:<action>  log PASS or FAIL: the last action the menu asked for (play, quit, install, move-saves, ...)
 //   reset-confirm, move-confirm  open the Reset to defaults / Move the saves confirmation

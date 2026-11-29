@@ -1,9 +1,9 @@
-// The launcher's "Gyro preset" (B-396): an opt-in action in Controls that sets Mouse and Aiming sensitivity to the
+// The launcher's "Gyro preset" (B-396): an opt-in switch in Controls that sets Mouse and Aiming sensitivity to the
 // starting point gyro players are told to use, and shows the Steam Input number that matches. Pure logic, no ImGui and no
 // SDK, so tests/gyro_preset_test.cpp builds it alone.
 //
-// Nothing here runs on its own: no default changes, no detection, no first-launch prompt. The menu calls it only when the
-// player chooses the action, and it keeps what the player had so Undo puts it back.
+// Nothing here runs on its own: no default changes, no detection, no first-launch prompt. It is a switch in Controls,
+// Off by default; On keeps what the player had (in bots.toml) so Off puts it back, also after a restart.
 //
 // What the preset sets, and why only that: gyro4 measured one mouse count at sensitivity 1 as 0.33 degrees, 5-15x what
 // other games use, so a gyro (which Steam Input turns into mouse counts) moves in visible ticks. 0.10 makes each count
@@ -59,37 +59,61 @@ inline std::string JoyShockLine(const std::string& mouse_sensitivity) {
   return std::string("JoyShockMapper: IN_GAME_SENS = ") + v + " (then calibrate REAL_WORLD_CALIBRATION with its flick-stick turn)";
 }
 
-// What the player had before the preset, so Undo can put it back. The menu keeps one of these; it is closed when the
-// player leaves the page (the values stay as they are then).
+// bots.toml keys that hold what the player had before the preset was switched on (text, exactly as the launcher showed it).
+// They exist only while the preset is On; switching it Off, or editing either sensitivity, removes them.
+inline constexpr const char* kSavedMouseKey = "gyro_preset_saved_kbm_sensitivity";
+inline constexpr const char* kSavedAimKey = "gyro_preset_saved_kbm_aim_sensitivity";
+
+// The Gyro preset switch. It is On exactly when the saved values exist (bots.toml) AND Mouse and Aiming sensitivity are
+// still the preset's: editing either one while On makes it "custom", which reads Off and drops the saved values (the player
+// chose something else; restoring over that would undo their choice). Off restores exactly the saved text and clears it.
+// Nothing here runs on its own; a fresh config has no saved values, so it is Off and nothing is touched.
 class Preset {
  public:
-  bool open() const { return open_; }
-  void Close() { open_ = false; }
-  const std::string& prev_mouse() const { return prev_mouse_; }
-  const std::string& prev_aim() const { return prev_aim_; }
+  // Called once at start with what bots.toml holds (empty strings when the keys are absent).
+  void Load(const std::string& saved_mouse, const std::string& saved_aim) {
+    saved_ = !saved_mouse.empty() && !saved_aim.empty();
+    saved_mouse_ = saved_ ? saved_mouse : std::string();
+    saved_aim_ = saved_ ? saved_aim : std::string();
+  }
+  bool saved() const { return saved_; }
+  const std::string& saved_mouse() const { return saved_mouse_; }
+  const std::string& saved_aim() const { return saved_aim_; }
 
-  // Applies the preset to the two sensitivity settings. Choosing it again keeps the first snapshot, so Undo goes back to what
-  // the player had, not to the preset. Returns the log line.
-  std::string Apply(Setting& mouse, Setting& aim) {
-    if (!open_) prev_mouse_ = mouse.value, prev_aim_ = aim.value;
-    open_ = true;
+  // The state as the row shows it.
+  bool On(const Setting& mouse, const Setting& aim) const { return saved_ && MatchesPreset(mouse.value, aim.value); }
+
+  // Edit while On (or a reset that moved the values): the saved values are dropped. Call every frame the row is drawn.
+  // Returns the log line, empty when nothing changed.
+  std::string Sync(const Setting& mouse, const Setting& aim) {
+    if (!saved_ || MatchesPreset(mouse.value, aim.value)) return {};
+    Clear();
+    return "gyro preset off: sensitivity was changed (Mouse " + mouse.value + ", Aiming " + aim.value + "), saved values discarded";
+  }
+
+  // Switches On: keeps what the player has now and sets the preset's values. Already On is a no-op (the first snapshot stays).
+  std::string TurnOn(Setting& mouse, Setting& aim) {
+    if (On(mouse, aim)) return {};
+    saved_ = true, saved_mouse_ = mouse.value, saved_aim_ = aim.value;
     mouse.value = PresetValues()[0].second;
     aim.value = PresetValues()[1].second;
-    return "gyro preset applied (Mouse " + prev_mouse_ + " -> " + mouse.value + ", Aiming " + prev_aim_ + " -> " + aim.value + ")";
+    return "gyro preset on (Mouse " + saved_mouse_ + " -> " + mouse.value + ", Aiming " + saved_aim_ + " -> " + aim.value + ")";
   }
 
-  // Puts the snapshot back and closes. Returns the log line (empty if nothing was applied).
-  std::string Undo(Setting& mouse, Setting& aim) {
-    if (!open_) return {};
-    mouse.value = prev_mouse_;
-    aim.value = prev_aim_;
-    open_ = false;
-    return "gyro preset undone (Mouse " + mouse.value + ", Aiming " + aim.value + ")";
+  // Switches Off: puts the saved values back and forgets them. Already Off is a no-op.
+  std::string TurnOff(Setting& mouse, Setting& aim) {
+    if (!saved_) return {};
+    mouse.value = saved_mouse_;
+    aim.value = saved_aim_;
+    Clear();
+    return "gyro preset off (Mouse " + mouse.value + ", Aiming " + aim.value + " restored)";
   }
+
+  void Clear() { saved_ = false, saved_mouse_.clear(), saved_aim_.clear(); }
 
  private:
-  bool open_ = false;
-  std::string prev_mouse_, prev_aim_;
+  bool saved_ = false;
+  std::string saved_mouse_, saved_aim_;
 };
 
 }  // namespace bots::setup::gyro

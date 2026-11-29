@@ -135,7 +135,6 @@ void LauncherMenu::GoTo(LauncherPage page) {
   page_ = page;
   scroll_to_focus_ = true;
   dragging_row_ = -1;
-  gyro_.Close();  // leaving Controls ends the preset's panel and its Undo; the values stay as they are
   if (page == LauncherPage::kMain) return;
   // The main menu keeps the entry that opened the page selected, so Back returns to it.
   const auto entries = MainEntries();
@@ -379,7 +378,9 @@ LauncherAction LauncherMenu::Draw(std::vector<Setting>& settings, const Launcher
   portable_offer_open_ = st.portable_offer_open;
   // FocusSetting: open the setting's page; its row is selected while the page draws.
   if (!focus_cvar_.empty()) {
-    if (std::none_of(settings.begin(), settings.end(), [&](const Setting& s) { return s.cvar == focus_cvar_; }))
+    if (focus_cvar_ == "gyro_preset") {  // not a catalog setting: a row on Controls
+      if (page_ != LauncherPage::kControls) GoTo(LauncherPage::kControls);
+    } else if (std::none_of(settings.begin(), settings.end(), [&](const Setting& s) { return s.cvar == focus_cvar_; }))
       focus_cvar_.clear();  // not in this build
     for (size_t i = 0; i < settings.size(); ++i)
       if (settings[i].cvar == focus_cvar_ && settings[i].page != page_) GoTo(settings[i].page);
@@ -1190,8 +1191,9 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
   }
 }
 
-// The Gyro preset action, right under the sensitivity sliders, and (once chosen) the panel with the Steam Input number
-// and an Undo row. The panel's number follows Mouse sensitivity as it is now, so it stays right if the player changes it.
+// The Gyro preset switch, right under the sensitivity sliders, and (while On) the panel with the Steam Input number. Off by
+// default. The row is drawn as an ordinary On/Off setting; the saved values behind it are gyro::Preset's. The number
+// follows Mouse sensitivity as it is now.
 void LauncherMenu::DrawGyroPreset(std::vector<Setting>& settings, Intent& in, float width, bool kbm_off) {
   Setting *mouse = nullptr, *aim = nullptr;
   for (auto& s : settings) {
@@ -1199,41 +1201,36 @@ void LauncherMenu::DrawGyroPreset(std::vector<Setting>& settings, Intent& in, fl
     if (s.cvar == "kbm_aim_sensitivity") aim = &s;
   }
   if (!mouse || !aim) return;
-  const bool locked = mouse->locked || aim->locked;
-  const bool enabled = !kbm_off && !locked;
-  const int preset_row = row_index_;
-  const std::string help =
-      "A starting point for gyro aiming. Sets Mouse sensitivity and Aiming sensitivity to 0.10, then shows the matching "
-      "Steam Input number (Gyro To Mouse > Pixels Per 360). Nothing changes until you choose it, no other setting is "
-      "touched, and Undo puts your values back until you leave this page.";
-  if (ActionRow("##gyropreset", "Gyro preset", gyro_.open() ? "Applied" : "", help, in, width, enabled)) {
-    gyro_log_ = gyro_.Apply(*mouse, *aim);
-    action_ = LauncherAction::kGyroPreset;
-    gyro_scroll_ = true;  // the panel opens below the row: bring all of it into view
-  }
-  if (locked) Note("A launch option sets the sensitivity, so the preset can't change it here.", color::kTextDim, width);
+  if (const std::string l = gyro_.Sync(*mouse, *aim); !l.empty()) gyro_log_ = l, action_ = LauncherAction::kGyroCustom;
+  const bool on = gyro_.On(*mouse, *aim);
+  Setting row;
+  row.cvar = "gyro_preset";
+  row.label = "Gyro preset";
+  row.help =
+      "Off by default. On is a starting point for gyro aiming: it sets Mouse sensitivity and Aiming sensitivity to 0.10, "
+      "keeps the values you had, and shows the matching Steam Input number (Gyro To Mouse > Pixels Per 360). Off puts your "
+      "values back exactly, any time, also after restarting. If you change either sensitivity while this is On, it reads "
+      "Off (custom) and the saved values are discarded.";
+  row.default_value = "false";
+  row.value = on ? "true" : "false";
+  row.locked = mouse->locked || aim->locked;
+  if (focus_cvar_ == row.cvar) focus_target_ = row_index_, focus_cvar_.clear();
+  SettingRow(row, settings, in, width, kbm_off, "Turn on Keyboard and mouse to use the gyro preset.");
+  if (row.locked) Note("A launch option sets the sensitivity, so the preset can't change it here.", color::kTextDim, width);
   else if (kbm_off) Note("Turn on Keyboard and mouse to use the gyro preset.", color::kTextDim, width);
-  if (!gyro_.open()) return;
+  if (!row.locked && !kbm_off && (row.value == "true") != on) {
+    gyro_log_ = on ? gyro_.TurnOff(*mouse, *aim) : gyro_.TurnOn(*mouse, *aim);
+    action_ = on ? LauncherAction::kGyroOff : LauncherAction::kGyroOn;
+    if (!on) gyro_scroll_ = true;
+  }
+  if (!gyro_.On(*mouse, *aim)) return;
   Note("To match in your gyro setup, set:", color::kTextDim, width);
   Note(gyro::SteamLine(mouse->value), color::kGold, width, FontRole::kLabel);
   Note(gyro::JoyShockLine(mouse->value), color::kText, width, FontRole::kSmall);
-  if (!ValuesEqual(mouse->value, aim->value))
-    Note("Aiming sensitivity (" + aim->value + ") is not the same as Mouse sensitivity (" + mouse->value +
-             "). Steam has one number, so keep them equal.",
-         color::kWarn, width);
-  Note("If the view still ticks while the controller lies still, try Gyro rest deadband 0.40 below.", color::kTextDim,
-       width, FontRole::kSmall);
-  char prev[96];
-  std::snprintf(prev, sizeof(prev), "Mouse %s, Aiming %s", gyro_.prev_mouse().c_str(), gyro_.prev_aim().c_str());
-  if (ActionRow("##gyroundo", "Undo gyro preset", prev,
-                "Puts Mouse sensitivity and Aiming sensitivity back to what they were before you chose the preset. Available "
-                "until you leave this page.",
-                in, width)) {
-    gyro_log_ = gyro_.Undo(*mouse, *aim);
-    focus_[int(page_)] = preset_row;  // the Undo row is gone: back on the preset
-    action_ = LauncherAction::kGyroUndo;
-  }
-  if (gyro_scroll_) ImGui::SetScrollHereY(1.0f), gyro_scroll_ = false;  // the cursor is at the bottom of the Undo row
+  Note("If the view still ticks while the controller lies still, try Gyro rest deadband 0.40 below. Switch this Off to "
+       "get your own sensitivity back.",
+       color::kTextDim, width, FontRole::kSmall);
+  if (gyro_scroll_) ImGui::SetScrollHereY(1.0f), gyro_scroll_ = false;  // the panel just opened: bring all of it into view
 }
 
 void LauncherMenu::IsoPathRow(const LauncherStatus& st, Intent& in, float width) {

@@ -70,6 +70,7 @@
 #include "setup/app_paths.h"
 #include "setup/update_check.h"
 #include "setup/settings.h"
+#include "setup/gyro_preset.h"
 #include "setup/config_migrate.h"
 #include "setup/setup_dialog.h"
 #include "fps_counter.h"
@@ -769,6 +770,9 @@ class BotsApp : public rex::ReXApp {
   }
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
+    // The Gyro preset switch is On when the launcher saved the previous sensitivities (for "summary: input:").
+    bots::diag::SetGyroPresetSaved(!bots::setup::ConfigString(config_path_, bots::setup::gyro::kSavedMouseKey).empty() &&
+                                   !bots::setup::ConfigString(config_path_, bots::setup::gyro::kSavedAimKey).empty());
     bots::ApplyCoopDefaults();  // --coop: before the window, input and profile read their cvars
     // The menus' Quit option (game_hooks.cpp) runs on a guest thread. Quit the way closing the window does
     // (ReXApp::OnClosing terminates the title and exits); QuitFromUIThread alone leaves the guest threads running.
