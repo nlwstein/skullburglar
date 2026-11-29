@@ -242,7 +242,8 @@ pub fn compile_addr(
                 let k = p([*ratio, *plane, 0.0, 0.0]);
                 (format!("vec4<f32>({}.xy + ({}.x - mp.c[{k}].y) * mp.c[{k}].x * fi.view_ts.xy, 0.0, 0.0)", v(*coord), v(*height)), 2)
             }
-            Node::CameraVec => ("vec4<f32>(fi.view, 0.0)".into(), 3),
+            // SharedMaterial's CameraVector() emits Parameters.TangentCameraVector.
+            Node::CameraVec => ("vec4<f32>(fi.view_ts, 0.0)".into(), 3),
             Node::LightVec => ("vec4<f32>(fi.light_ts, 0.0)".into(), 3),
             Node::ReflVec => {
                 let nts = def.normal.map(|j| format!("normalize(n{j}.xyz)")).unwrap_or("vec3<f32>(0.0, 0.0, 1.0)".into());
@@ -405,6 +406,14 @@ mod refl_tests {
         def.nodes[1] = Node::Fresnel { exp: 6.0, n: None };
         let c = compile(&def, &[]);
         assert!(c.body.contains("dot(fi.nrm, fi.view)") && !c.body.contains("view_ts"), "{}", c.body);
+    }
+    /// GitHub PR #61: CameraVector is the tangent-space view vector (z = N.V), the one the normal maps, the lamp-halo
+    /// fades and the rim masks it meets are written for; the world-space view is only for the world normal.
+    #[test]
+    fn camera_vector_is_the_tangent_space_view() {
+        let def = MatDef { nodes: vec![Node::CameraVec], diffuse: Some(0), ..Default::default() };
+        let c = compile(&def, &[]);
+        assert!(c.body.contains("vec4<f32>(fi.view_ts, 0.0)") && !c.body.contains("fi.view,"), "{}", c.body);
     }
     /// B-345: VectorLength of a 2-vector (the white-room floor's uv - 0.5) is the length of its two components, as a
     /// scalar the next nodes broadcast.
