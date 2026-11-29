@@ -661,8 +661,9 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
   const uint32_t n = count.ok() ? std::min<uint32_t>(U32(engine + count.offset + 4), 4) : 0;
   if (n < 2) return;
   const uint32_t pauser = world_info ? PropObj(world_info, "Pauser") : 0;
-  // Confirmed on a real two-player run: cash and score are what the HUD's jackpot counters show (CurrentScore), the
-  // downed state is the pawn's DownCount / NeedsRevivedReminderCount / RespawnTimer (PRI.Score is not the HUD score).
+  // Confirmed on a real two-player run: cash and score are PRI.CashAmount (int) and PRI.Score (float); the HUD shows them
+  // through its jackpot counters (CurrentScore: hud_cash, hud_score, which lets a test compare what is drawn with what is
+  // held); the downed state is the pawn's DownCount / NeedsRevivedReminderCount / RespawnTimer.
   static const char* kPawnExtra[] = {"DownCount", "MaxDownCount", "NeedsRevivedReminderCount", "RespawnTimer",
                                      "MinimumHealthTime"};
   for (uint32_t u = 0; u < n; ++u) {
@@ -679,9 +680,15 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
       if (const uint32_t hud = PropObj(pc, "myHUD")) {
         int32_t v = 0;
         if (const uint32_t c = PropObj(hud, "CashJackpotCounter"); c && PropInt(c, "CurrentScore", v))
-          ps.extra.emplace_back("cash", v);
+          ps.extra.emplace_back("hud_cash", v);
         if (const uint32_t c = PropObj(hud, "ScoreJackpotCounter"); c && PropInt(c, "CurrentScore", v))
-          ps.extra.emplace_back("score", v);
+          ps.extra.emplace_back("hud_score", v);
+      }
+      if (const uint32_t pri = PropObj(pc, "PlayerReplicationInfo")) {  // the game's own numbers (rules: cash is per player)
+        int32_t cash = 0;
+        float score = 0;
+        if (PropInt(pri, "CashAmount", cash)) ps.extra.emplace_back("cash", cash);
+        if (PropFloat(pri, "Score", score)) ps.extra.emplace_back("score", score);
       }
     }
     if (const uint32_t pawn = pc ? PropObj(pc, "Pawn") : 0) {
