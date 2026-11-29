@@ -2597,6 +2597,7 @@ void Tick(uint8_t* base) {
 //                             changed for good
 //   splitcams                 each local player's view target, cinematic flags, camera fade and POV
 //   poke <hex addr> <hex word> write one guest word (logs the old value)
+//   setprop <hex object> <Property> <value>   write a float / int / bool property by name (logs it)
 //   splitpp share|own         player 2's LocalPlayer.PlayerPostProcess: player 1's chain, or back to its own
 //   gfxcapture                record the next frame's D3D calls (gfx/capture.cpp; launch with BOTS_GFX_CAPTURE=1e9)
 //   traceeasel [n]            the next n (40) easel post-renders (C1UI_Easel / SfUI_Easel canvases: button bar prompts)
@@ -2788,6 +2789,30 @@ bool Command(uint8_t* base, const std::string& cmd) {
     }
     REXLOG_INFO("poke {:08X}: {:08X} -> {:08X}", addr, LoadU32(base, addr), value);
     StoreU32(base, addr, value);
+    return true;
+  }
+  // "setprop <hex object> <Property> <value>": write a float / int / bool property by name (test aid: finds
+  // the offset and the bool's bit from the class, so no offsets to look up).
+  if (cmd.rfind("setprop ", 0) == 0) {
+    char name[96] = {}, value[64] = {};
+    unsigned addr = 0;
+    if (std::sscanf(cmd.c_str() + 8, "%x %95s %63s", &addr, name, value) == 3 && debug::Readable(addr)) {
+      const uint32_t prop = split_screen::FindFunction(base, addr, name);
+      const std::string kind = prop ? split_screen::ClassName(base, prop) : "";
+      const uint32_t off = prop ? LoadU32(base, prop + 0x64) : 0;
+      if (kind == "FloatProperty") StoreU32(base, addr + off, std::bit_cast<uint32_t>(float(std::atof(value))));
+      else if (kind == "IntProperty") StoreU32(base, addr + off, uint32_t(std::atoi(value)));
+      else if (kind == "BoolProperty") {
+        const uint32_t mask = LoadU32(base, prop + 0x84), word = LoadU32(base, addr + off);
+        StoreU32(base, addr + off, std::atoi(value) ? (word | mask) : (word & ~mask));
+      } else {
+        REXLOG_INFO("setprop: {:08X} {} is not a float, int or bool property ({})", addr, name, kind);
+        return true;
+      }
+      REXLOG_INFO("setprop {:08X} {} = {} ({})", addr, name, value, kind);
+    } else {
+      REXLOG_INFO("setprop: usage setprop <hex object> <Property> <value>");
+    }
     return true;
   }
   if (cmd == "splitcams") {
