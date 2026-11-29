@@ -118,7 +118,8 @@ typedef struct N1SkelInstance {
  * `count` of them from float `row_offset` of the rows array: [location 3, old_location 3, size 3, rotation, colour 4,
  * relative_time, payload...] in UE3 units, as FBaseParticle stores them. Payload: for sub-UV sprites the frame data
  * [ImageH, ImageV, Interp, Image2H, Image2V] (5 floats; a host that can't locate it may pass all the module data after
- * the base particle and n1 searches it), for mesh particles their rotation (3 floats). */
+ * the base particle and n1 searches it), for mesh emitters with MeshRotationActive the Euler angles in degrees
+ * (3 floats). */
 typedef struct N1Emitter {
   uint32_t kind;       /* 0 sprite, 1 mesh */
   uint32_t material;   /* n1_pmaterial handle */

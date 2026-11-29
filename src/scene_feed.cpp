@@ -29,9 +29,10 @@
 //   emitters (particle primitives only; one per FParticleEmitterInstance): {index, type (sprite, mesh, beam, trail or
 //   other, from the LOD level's TypeDataModule class), type_class, vtable, emitter (ParticleEmitter path), material,
 //   screen_alignment (EParticleScreenAlignment), local_space, sub_images [h, v], sub_uv_method, mesh, mesh_alignment,
-//   override_material (mesh emitters only), sub_uv_offset (byte offset of a particle's [ImageH, ImageV, Interp,
-//   Image2H, Image2V], sub-UV emitters), location[3], active, max, stride, particles [[location 3, old_location 3,
-//   size 3, rotation (radians), color 4 (linear RGBA), relative_time (0..1 of the lifetime), payload words...]]}.
+//   override_material (mesh emitters only), mesh_rotation_offset (byte offset from the start of a mesh particle,
+//   0 when mesh rotation is inactive), sub_uv_offset (byte offset of a particle's [ImageH, ImageV, Interp, Image2H,
+//   Image2V], sub-UV emitters), location[3], active, max, stride, particles [[location 3, old_location 3, size 3,
+//   rotation (radians), color 4 (linear RGBA), relative_time (0..1 of the lifetime), payload words...]]}.
 //   A sprite particle's quad is centred on location (or old_location, depending on the material's motion blur);
 //   a mesh particle's transform is translation(location) with the mesh emitter's rotation and size.
 //   lights (every attached LightComponent: world lights and the ones DynamicLightEnvironments make for characters
@@ -894,6 +895,16 @@ uint32_t SubUVFrameOffset(uint32_t inst, uint32_t stride) {
   return o >= 0x80 && !(o & 3) && o + 4 + 5 * 4 <= stride ? o + 4 : 0;
 }
 
+// FParticleMeshEmitterInstance::GetDynamicData copies MeshRotationActive and MeshRotationOffset.
+// RequiredBytes puts the Euler vector after the other payloads.
+constexpr uint32_t kEmitMeshRotationActive = 0x140, kEmitMeshRotationOffset = 0x144;
+
+uint32_t MeshRotationOffset(uint32_t inst, uint32_t stride) {
+  if (stride < 0x80 + 3 * 4 || !U32(inst + kEmitMeshRotationActive)) return 0;
+  const uint32_t o = U32(inst + kEmitMeshRotationOffset);
+  return o >= 0x80 && !(o & 3) && o <= stride - 3 * 4 ? o : 0;
+}
+
 // EParticleAxisLock of an LOD level's OrientationAxisLock module (the engine keeps the last enabled one it finds in
 // Modules), 0 (EPAL_NONE) without one. Locked sprites lie in a fixed plane (EPAL_X..EPAL_NEGATIVE_Z: flat glows and
 // scorch cards) or turn only about an axis (EPAL_ROTATE_*), instead of facing the camera.
@@ -952,8 +963,10 @@ void Emitters(std::string& s, uint32_t component) {
     if (IsObject(type_data) && std::string_view(type) == "mesh") {
       s += ",\"mesh\":";
       Str(s, Path(PropU32(type_data, "Mesh")));
-      fmt::format_to(std::back_inserter(s), ",\"mesh_alignment\":{},\"override_material\":{}",
-                     PropByte(type_data, "MeshAlignment"), PropBool(type_data, "bOverrideMaterial"));
+      fmt::format_to(std::back_inserter(s),
+                     ",\"mesh_alignment\":{},\"override_material\":{},\"mesh_rotation_offset\":{}",
+                     PropByte(type_data, "MeshAlignment"), PropBool(type_data, "bOverrideMaterial"),
+                     stride <= 0x1000 ? MeshRotationOffset(inst, stride) : 0);
     }
     s += ",\"location\":";
     Floats(s, inst + kEmitLocation, 3);
@@ -3050,14 +3063,23 @@ void LiveParticles(LiveState& st, HybridScene& out, const Camera& cam, bool max_
           std::memset(e.transform, 0, sizeof(e.transform));
         continue;
       }
-      // Payload floats: the sub-UV frame data [ImageH, ImageV, Interp, Image2H, Image2V] for sub-UV animation (all
-      // of the payload if the instance's offset looks wrong; the renderer then searches it), the rotation for mesh
-      // particles, none otherwise. The renderer's search alone picked a later window (the next frame, unblended) in
-      // most sub-UV emitters.
-      const bool subuv = (le.sub_h > 1 || le.sub_v > 1) && le.sub_method != 0;
-      const uint32_t sub_at = subuv && le.kind == 0 ? SubUVFrameOffset(inst, stride) : 0;
-      const uint32_t payload_at = sub_at ? sub_at : 0x80;
-      const uint32_t payload = sub_at ? 5 : subuv ? (stride - 0x80) / 4 : (le.kind == 1 ? 3 : 0);
+      uint32_t payload_at = 0x80, payload = 0;
+      if (le.kind == 1) {
+        // Base has Particle.Rotation for emitters without a mesh rotation payload.
+        if (const uint32_t offset = MeshRotationOffset(inst, stride)) {
+          payload_at = offset;
+          payload = 3;
+        }
+      } else if ((le.sub_h > 1 || le.sub_v > 1) && le.sub_method != 0) {
+        // Sub-UV frame data [ImageH, ImageV, Interp, Image2H, Image2V], or the whole payload if the instance's offset
+        // looks wrong. The renderer's search alone picked a later window (the next frame, unblended) in most emitters.
+        if (const uint32_t offset = SubUVFrameOffset(inst, stride)) {
+          payload_at = offset;
+          payload = 5;
+        } else {
+          payload = (stride - 0x80) / 4;
+        }
+      }
       const uint32_t row_floats = 15 + payload;
       HybridScene::Emitter& e = out.emitters.emplace_back();
       e.kind = uint32_t(le.kind), e.align = le.align, e.sub_h = le.sub_h, e.sub_v = le.sub_v;
