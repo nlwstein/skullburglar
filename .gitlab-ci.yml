@@ -21,13 +21,50 @@
 # rustup, installing it (user-local) if absent and adding the iOS target or, for tvOS, the rust-src component
 # (tools/rust_env.sh).
 #
+# Releases: only feat, fix and perf commits (and breaking changes) make a release; docs, chore, ci, test, build, style and
+# refactor commits don't (tools/ci/semantic-release.toml, python-semantic-release's default levels). A push to main that
+# changes nothing but documentation (docs/, release-notes/, .github/, LICENSE, README, BUILDING, CLAUDE, CONTRIBUTING) runs
+# no pipeline at all: workflow:rules below lets main through only when .code_paths changed. Everything else (any other
+# file, a new top-level path included, which tests/ci_paths_test.py makes `checks` flag) runs as before, as do branches,
+# release/* branches and manual or scheduled runs (changes: is always true for those). Nothing later depends on a
+# pipeline per main commit: `plan` reads the last tag and the commit log from git, and the release notes come from the
+# commits (or release-notes/<VERSION>.json) at release time.
+#
 # Run a pipeline on main with BUILD=1 to build (and upload as skullburglar/<last>-dev.<sha>) without releasing.
+
+# Paths whose change makes a push to main run a pipeline (everything except the docs listed above; ANALYTICS.md is
+# compiled into the launcher, so it counts as code). tests/ci_paths_test.py checks that every tracked file is covered here
+# or is documentation.
+.code_paths: &code_paths
+  - .gitignore
+  - .gitlab-ci.yml
+  - .githooks/**/*
+  - ANALYTICS.md
+  - assets/**/*
+  - bots_manifest.toml
+  - CMakeLists.txt
+  - CMakePresets.json
+  - config/**/*
+  - default.xex.sha1
+  - docker/**/*
+  - generated/**/*
+  - n1/**/*
+  - packaging/**/*
+  - patches/**/*
+  - pipelines.sha1
+  - src/**/*
+  - tests/**/*
+  - tools/**/*
 
 workflow:
   auto_cancel:
     on_new_commit: interruptible
   rules:
     - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: *code_paths
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: never
     - if: $CI_COMMIT_BRANCH
 
@@ -83,6 +120,7 @@ checks:
     - python3 tests/ed25519_vectors.py
     - python3 tests/update_signing_test.py
     - python3 tests/release_archive_test.py
+    - python3 tests/ci_paths_test.py
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src -c src/setup/update_install.cpp -o $d/i.o
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/path_utf8_test.cpp -o $d/t && $d/t
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/save_backup_test.cpp -o $d/t && $d/t
