@@ -24,7 +24,8 @@
 # What builds: on main, `plan` runs tools/ci/build_gate.py over the push's commits and sets BUILD_PUSH=false when every one has
 # a type in NO_BUILD_TYPES (docs-only), and the codegen, build and release jobs then end at once. Another type, a breaking
 # change or a non-conventional subject builds as before. What releases is unchanged: semantic-release releases only feat, fix,
-# perf and breaking commits (tools/ci/semantic-release.toml). Branch pipelines have no BUILD_PUSH and are unaffected.
+# perf and breaking commits (tools/ci/semantic-release.toml). A docs-only push still builds when an earlier release is pending
+# (next != last, e.g. a fix whose release failed), so it can't be stranded. Branch pipelines have no BUILD_PUSH and are unaffected.
 #
 # Run a pipeline on main with BUILD=1 to build (and upload as skullburglar/<last>-dev.<sha>) without releasing.
 
@@ -171,7 +172,7 @@ plan:
       fi
     - |
       gate=$(python3 tools/ci/build_gate.py "${CI_COMMIT_BEFORE_SHA:-}" "$CI_COMMIT_SHA")
-      if [ "$gate" = skip ] && [ "${BUILD:-}" != 1 ]; then echo "BUILD_PUSH=false" >> plan.env; else echo "BUILD_PUSH=true" >> plan.env; fi
+      if [ "$gate" = skip ] && [ "$next" = "$last" ] && [ "${BUILD:-}" != 1 ]; then echo "BUILD_PUSH=false" >> plan.env; else echo "BUILD_PUSH=true" >> plan.env; fi
   artifacts:
     reports:
       dotenv: plan.env
