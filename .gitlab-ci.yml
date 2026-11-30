@@ -157,7 +157,7 @@ plan:
       if [ "$release" = true ] || [ "${BUILD:-}" = 1 ]; then
         printf 'include:\n  - local: tools/ci/pipeline.yml\nvariables:\n  VERSION: "%s"\n  LAST: "%s"\n  RELEASE: "%s"\n' "$v" "$last" "$release" > child.yml
       else
-        printf 'nothing:\n  image: alpine:3\n  script: [echo "No releasable commits (feat, fix, perf): nothing to build."]\n' > child.yml
+        printf 'nothing:\n  image: alpine:3\n  script:\n    - echo "No releasable commits (feat, fix, perf), so nothing to build."\n' > child.yml
       fi
     - cat child.yml
   artifacts:
