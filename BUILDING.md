@@ -273,6 +273,8 @@ pipeline warm-up (`pipelines/class3.refs`, `pipelines/class7.refs`). Their SHA-1
 the executable's is in `default.xex.sha1`, so new refs ship through a commit here. The other jobs run on every push and
 need no game data.
 
+**What builds and releases.** Only `feat` (minor), `fix` and `perf` (patch) commits, and breaking changes (major), make a release. On `main`, CI's `plan` job skips the codegen, build and release jobs when every commit in the push has a type in `NO_BUILD_TYPES` (`.gitlab-ci.yml`; `docs`), so a docs-only merge builds nothing. Any other type, a breaking change or a subject that isn't conventional builds as before. Put a change a player should see under `feat`/`fix`/`perf`, not `docs`.
+
 When the project sets them as CI variables, the release also reaches players: `UPDATE_URL` (the address of the releases
 JSON) is built into the launcher, which then checks for newer versions (`src/setup/update_check.h`; the `check_updates`
 setting turns it off; the check sends only the version, the platform and the `renderer` setting, `new` or `pre1`, never an identifier; ANALYTICS.md lists them, is compiled into the launcher's "What the update check sends" page and is tested against the address in `tests/analytics_doc_test.cpp`), and `DOWNLOADS_BUCKET` plus `DOWNLOADS_PAGE` make the release job copy the player packages to

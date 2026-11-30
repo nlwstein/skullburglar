@@ -21,6 +21,12 @@
 # rustup, installing it (user-local) if absent and adding the iOS target or, for tvOS, the rust-src component
 # (tools/rust_env.sh).
 #
+# What builds: on main, `plan` runs tools/ci/build_gate.py over the push's commits and sets BUILD_PUSH=false when every one has
+# a type in NO_BUILD_TYPES (docs-only), and the codegen, build and release jobs then end at once. Another type, a breaking
+# change or a non-conventional subject builds as before. What releases is unchanged: semantic-release releases only feat, fix,
+# perf and breaking commits (tools/ci/semantic-release.toml). A docs-only push still builds when an earlier release is pending
+# (next != last, e.g. a fix whose release failed), so it can't be stranded. Branch pipelines have no BUILD_PUSH and are unaffected.
+#
 # Run a pipeline on main with BUILD=1 to build (and upload as skullburglar/<last>-dev.<sha>) without releasing.
 
 workflow:
@@ -36,6 +42,8 @@ stages: [check, plan, codegen, build, release]
 variables:
   ASSETS_PROJECT: $CI_PROJECT_NAMESPACE/skullburglar-assets
   PSR: semantic-release -c tools/ci/semantic-release.toml
+  # Commit types that don't build on main when a push has nothing else (space separated). `style` is a candidate.
+  NO_BUILD_TYPES: "docs"
 
 n1-tests:
   stage: check
@@ -83,6 +91,7 @@ checks:
     - python3 tests/ed25519_vectors.py
     - python3 tests/update_signing_test.py
     - python3 tests/release_archive_test.py
+    - python3 tests/build_gate_test.py
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src -c src/setup/update_install.cpp -o $d/i.o
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/path_utf8_test.cpp -o $d/t && $d/t
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/save_backup_test.cpp -o $d/t && $d/t
@@ -123,7 +132,7 @@ checks:
     - >-
       for f in tools/ci/*.sh tools/rust_env.sh tools/ios/build.sh tools/android/build.sh packaging/linux/AppRun;
       do sh -n "$f"; done
-    - python3 -m py_compile tools/ci/gitlab_release.py tools/ci/publish_downloads.py tools/ci/check_signing_key.py tools/ci/update_signing.py tools/ci/release_archive.py
+    - python3 -m py_compile tools/ci/build_gate.py tools/ci/gitlab_release.py tools/ci/publish_downloads.py tools/ci/check_signing_key.py tools/ci/update_signing.py tools/ci/release_archive.py
     - SUBMODULES=0 tools/ci/sdk.sh "$(mktemp -d)/sdk"
 
 .main:
@@ -161,6 +170,9 @@ plan:
         echo "No releasable commits since ${last:+v}${last:-the start}."
         printf 'VERSION=%s\nLAST=%s\nRELEASE=false\n' "${last:-0.0.0}-dev.$CI_COMMIT_SHORT_SHA" "$last" > plan.env
       fi
+    - |
+      gate=$(python3 tools/ci/build_gate.py "${CI_COMMIT_BEFORE_SHA:-}" "$CI_COMMIT_SHA")
+      if [ "$gate" = skip ] && [ "$next" = "$last" ] && [ "${BUILD:-}" != 1 ]; then echo "BUILD_PUSH=false" >> plan.env; else echo "BUILD_PUSH=true" >> plan.env; fi
   artifacts:
     reports:
       dotenv: plan.env
@@ -186,6 +198,7 @@ codegen:
     - if: $CI_COMMIT_BRANCH =~ /(^|\/)(apple|ios|tvos|android)/
     - if: $CI_COMMIT_BRANCH =~ /^release\//
   script:
+    - '[ "${BUILD_PUSH:-true}" = true ] || { echo "docs-only push: skipped"; exit 0; }'
     - |
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && [ "$RELEASE" != true ] && [ "${BUILD:-}" != 1 ]; then
         echo "Nothing to release: no codegen needed."
@@ -213,6 +226,7 @@ codegen:
   interruptible: true
   timeout: 4h
   script:
+    - '[ "${BUILD_PUSH:-true}" = true ] || { echo "docs-only push: skipped"; exit 0; }'
     - |
       if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
         export VERSION=0.0.0-branch.$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-branch
@@ -257,6 +271,7 @@ build:macos:
   interruptible: true
   timeout: 4h
   script:
+    - '[ "${BUILD_PUSH:-true}" = true ] || { echo "docs-only push: skipped"; exit 0; }'
     - |
       if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
         export VERSION=0.0.0-branch.$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-branch
@@ -290,6 +305,7 @@ build:macos:
     - if: $CI_COMMIT_BRANCH =~ /(^|\/)(apple|ios|tvos)/
     - if: $CI_COMMIT_BRANCH =~ /^release\//
   script:
+    - '[ "${BUILD_PUSH:-true}" = true ] || { echo "docs-only push: skipped"; exit 0; }'
     - |
       if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
         VERSION=apple-$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-apple tools/ci/gitlab_build.sh "$PLATFORM"
@@ -331,6 +347,7 @@ build:android:
     - if: $CI_COMMIT_BRANCH =~ /(^|\/)android/
     - if: $CI_COMMIT_BRANCH =~ /^release\//
   script:
+    - '[ "${BUILD_PUSH:-true}" = true ] || { echo "docs-only push: skipped"; exit 0; }'
     - |
       if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
         export VERSION=android-$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-android
@@ -357,6 +374,7 @@ release:
   needs: [plan, build:linux, build:windows, build:macos, build:ios, build:tvos, build:android]
   resource_group: release
   script:
+    - '[ "${BUILD_PUSH:-true}" = true ] || { echo "docs-only push: skipped"; exit 0; }'
     - |
       if [ "$RELEASE" != true ]; then
         echo "Nothing to release."
