@@ -240,7 +240,8 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
     fi.vcol = i.vcol;
     fi.view = V;
     fi.nrm = N;
-    fi.wpos = i.wpos;
+    // WorldPosition uses UE3's z-up axes. xy ground projections use both horizontal axes.
+    fi.wpos = i.wpos.xzy;
     fi.view_w = 1.0 / i.pos.w;
     // B-327: PixelDepth is the planar view depth (UE3's ScreenPosition.w); vol_n.w = 0 gives the distance to the eye.
     fi.depth = select(length(g.cam_pos.xyz - i.wpos), fi.view_w, g.vol_n.w > 0.5);
