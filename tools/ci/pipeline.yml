@@ -1,6 +1,7 @@
 # The build and release jobs (a child pipeline of .gitlab-ci.yml). On main, `plan` generates the child pipeline with VERSION,
-# LAST and RELEASE set, and only when there is something to build (see the header there); on release/* and the mobile branches
-# the parent triggers this file as it is.
+# LAST and RELEASE set (and BUILD=1 when it was set), unless the push is docs only; on release/* and the mobile branches the
+# parent triggers this file as it is. Unchanged from when these jobs lived in the parent: they still do nothing on main
+# unless RELEASE is true or BUILD=1.
 stages: [codegen, build, release]
 
 include:
@@ -42,6 +43,11 @@ codegen:
     - if: $CI_COMMIT_BRANCH =~ /(^|\/)(apple|ios|tvos|android)/
     - if: $CI_COMMIT_BRANCH =~ /^release\//
   script:
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && [ "$RELEASE" != true ] && [ "${BUILD:-}" != 1 ]; then
+        echo "Nothing to release: no codegen needed."
+        exit 0
+      fi
     - tools/ci/ci_image.sh linux-steamrt skullburglar-ci-linux
     - JOB=$(docker ps -q --filter "label=com.gitlab.gitlab-runner.job.id=$CI_JOB_ID" --filter "label=com.gitlab.gitlab-runner.type=build")
     - test -n "$JOB"
@@ -65,6 +71,9 @@ codegen:
     - |
       if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
         export VERSION=0.0.0-branch.$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-branch
+      elif [ "$RELEASE" != true ] && [ "${BUILD:-}" != 1 ]; then
+        echo "Nothing to release: not building."
+        exit 0
       fi
       PACKAGE=${PACKAGE:-skullburglar}
     - tools/ci/ci_image.sh "$IMAGE" "skullburglar-ci-$PLATFORM"
@@ -104,6 +113,9 @@ build:macos:
     - |
       if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
         export VERSION=0.0.0-branch.$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-branch
+      elif [ "$RELEASE" != true ] && [ "${BUILD:-}" != 1 ]; then
+        echo "Nothing to release: not building."
+        exit 0
       fi
     - tools/ci/gitlab_build.sh macos
 
@@ -132,8 +144,10 @@ build:macos:
     - |
       if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
         VERSION=apple-$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-apple tools/ci/gitlab_build.sh "$PLATFORM"
-      else
+      elif [ "$RELEASE" = true ] || [ "${BUILD:-}" = 1 ]; then
         tools/ci/gitlab_build.sh "$PLATFORM"
+      else
+        echo "Nothing to release: not building."
       fi
 
 build:ios:
@@ -169,6 +183,9 @@ build:android:
     - |
       if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
         export VERSION=android-$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-android
+      elif [ "$RELEASE" != true ] && [ "${BUILD:-}" != 1 ]; then
+        echo "Nothing to release: not building."
+        exit 0
       fi
       export PACKAGE=${PACKAGE:-skullburglar}
     - tools/ci/ci_image.sh android skullburglar-ci-android

@@ -21,10 +21,11 @@
 # rustup, installing it (user-local) if absent and adding the iOS target or, for tvOS, the rust-src component
 # (tools/rust_env.sh).
 #
-# What releases: only feat (minor), fix and perf (patch) and breaking (major) commits; docs, chore, ci, test, build, style and
-# refactor never do (python-semantic-release's levels, tools/ci/semantic-release.toml). On main, `plan` rolls up the commits
-# since the last tag and writes the build-and-release child pipeline (tools/ci/pipeline.yml) only when one of them releases,
-# else a no-op one, so a docs-only merge starts no builds and leaves no job waiting for a runner.
+# What builds: on main, `plan` looks at the commits in the push (tools/ci/build_gate.py) and starts the build-and-release child
+# pipeline (tools/ci/pipeline.yml) unless every one of them has a type in NO_BUILD_TYPES (below), so a docs-only merge starts
+# no build job and leaves none waiting for a runner. Any other type, a non-conventional subject or a breaking change builds
+# as before. What releases is unchanged: python-semantic-release makes a release only for feat, fix, perf and breaking
+# commits (tools/ci/semantic-release.toml), and the jobs do nothing on main without one (or BUILD=1).
 #
 # Run a pipeline on main with BUILD=1 to build (and upload as skullburglar/<last>-dev.<sha>) without releasing.
 
@@ -44,6 +45,8 @@ include:
 variables:
   ASSETS_PROJECT: $CI_PROJECT_NAMESPACE/skullburglar-assets
   PSR: semantic-release -c tools/ci/semantic-release.toml
+  # Commit types that don't start the main build pipeline when a push has nothing else (space separated). `style` is a candidate.
+  NO_BUILD_TYPES: "docs"
 
 n1-tests:
   stage: check
@@ -90,6 +93,7 @@ checks:
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/analytics_doc_test.cpp src/setup/update_logic.cpp src/setup/ed25519.cpp -o $d/t && $d/t
     - python3 tests/ed25519_vectors.py
     - python3 tests/update_signing_test.py
+    - python3 tests/build_gate_test.py
     - python3 tests/release_archive_test.py
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src -c src/setup/update_install.cpp -o $d/i.o
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/path_utf8_test.cpp -o $d/t && $d/t
@@ -131,7 +135,7 @@ checks:
     - >-
       for f in tools/ci/*.sh tools/rust_env.sh tools/ios/build.sh tools/android/build.sh packaging/linux/AppRun;
       do sh -n "$f"; done
-    - python3 -m py_compile tools/ci/gitlab_release.py tools/ci/publish_downloads.py tools/ci/check_signing_key.py tools/ci/update_signing.py tools/ci/release_archive.py
+    - python3 -m py_compile tools/ci/build_gate.py tools/ci/gitlab_release.py tools/ci/publish_downloads.py tools/ci/check_signing_key.py tools/ci/update_signing.py tools/ci/release_archive.py
     - SUBMODULES=0 tools/ci/sdk.sh "$(mktemp -d)/sdk"
 
 .main:
@@ -153,11 +157,12 @@ plan:
         echo "No releasable commits since ${last:+v}${last:-the start}."
         v="${last:-0.0.0}-dev.$CI_COMMIT_SHORT_SHA"; release=false
       fi
+    - gate=$(python3 tools/ci/build_gate.py "${CI_COMMIT_BEFORE_SHA:-}" "$CI_COMMIT_SHA")
     - |
-      if [ "$release" = true ] || [ "${BUILD:-}" = 1 ]; then
-        printf 'include:\n  - local: tools/ci/pipeline.yml\nvariables:\n  VERSION: "%s"\n  LAST: "%s"\n  RELEASE: "%s"\n' "$v" "$last" "$release" > child.yml
+      if [ "$gate" = build ] || [ "${BUILD:-}" = 1 ]; then
+        printf 'include:\n  - local: tools/ci/pipeline.yml\nvariables:\n  VERSION: "%s"\n  LAST: "%s"\n  RELEASE: "%s"\n  BUILD: "%s"\n' "$v" "$last" "$release" "${BUILD:-}" > child.yml
       else
-        printf 'nothing:\n  image: alpine:3\n  script:\n    - echo "No releasable commits (feat, fix, perf), so nothing to build."\n' > child.yml
+        printf 'nothing:\n  image: alpine:3\n  script:\n    - echo "Only %s commits in this push: nothing to build."\n' "$NO_BUILD_TYPES" > child.yml
       fi
     - cat child.yml
   artifacts:
