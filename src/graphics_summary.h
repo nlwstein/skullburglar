@@ -19,6 +19,8 @@
 #include <utility>
 #include <vector>
 
+#include "split_renderer.h"
+
 namespace bots::diag {
 
 // Everything the line says. Plain values; the caller fills them from the live state. "Setting" is what the player asked
@@ -28,6 +30,7 @@ struct GraphicsApplied {
   std::string renderer_setting = "new";  // the `renderer` setting
   bool n1_built = true;                  // this build has the new renderer
   bool n1_active = true;                 // the new renderer is the one drawing
+  bool split_forced = false;             // split-screen co-op is on and forces the pre-1.0 renderer (split_renderer.h)
   // Render resolution.
   std::string render_scale_setting = "auto";  // the `render_scale` setting as written ("auto", "1.5", ...)
   std::string render_scale_env;               // BOTS_GFX_RENDER_SCALE when set (it wins over the setting)
@@ -91,6 +94,7 @@ inline const char* AaName(uint32_t mode) { return mode == 1 ? "fxaa" : mode == 2
 // The renderer that is in effect, and why when it is not the one the player picked.
 inline std::string RendererText(const GraphicsApplied& g) {
   if (g.n1_active) return "new (n1)";
+  if (g.split_forced) return bots::kSplitForcedRendererText;
   if (!g.n1_built) return "pre-1.0 (this build has no new renderer; setting is " + g.renderer_setting + ")";
   return g.renderer_setting == "pre1" ? "pre-1.0 (setting)" : "pre-1.0 (the new renderer could not be used; setting is " + g.renderer_setting + ")";
 }

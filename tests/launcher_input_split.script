@@ -1,0 +1,45 @@
+# Split-screen co-op forces the pre-1.0 renderer for the session (1.22.1): the launcher says so on the Split-screen row
+# (and on the Renderer row and the main menu's renderer card) while the setting is on, and the saved Renderer choice stays.
+# Turning the setting on and off works the same by keyboard, controller and mouse. The notice itself is text (the shots show it);
+# tests/launcher_logic_test.cpp checks its rule.
+page:coop
+focus:split_screen
+shot:split-off
+expect:split_screen=false
+expect:renderer=new
+# Keyboard
+key:Enter
+expect:split_screen=true
+expect:renderer=new
+shot:split-on-keyboard
+key:Enter
+expect:split_screen=false
+# Controller
+pad:A
+expect:split_screen=true
+expect:renderer=new
+shot:split-on-controller
+pad:A
+expect:split_screen=false
+# Mouse: the switch on the row
+click:0.6,0.47
+expect:split_screen=true
+expect:renderer=new
+shot:split-on-mouse
+click:0.6,0.47
+expect:split_screen=false
+# On again: the Renderer row and the main menu carry the notice; the Renderer setting is untouched
+key:Enter
+expect:split_screen=true
+page:graphics
+focus:renderer
+shot:split-renderer-row
+expect:renderer=new
+page:main
+shot:split-main
+# The two-window setting overrides split-screen, so the notice goes
+page:coop
+focus:coop
+key:Enter
+expect:coop=true
+shot:split-overridden

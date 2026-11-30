@@ -106,6 +106,20 @@ int main() {
     g.n1_built = false, g.renderer_setting = "new";
     CHECK_HAS(RendererText(g), "this build has no new renderer");
 
+    // Split-screen forces the pre-1.0 renderer: the line says so, whatever the setting is.
+    g = GraphicsApplied{};
+    g.n1_active = false, g.split_forced = true, g.renderer_setting = "new";
+    CHECK(RendererText(g) == "pre1 (forced: split-screen)");
+    CHECK(FormatGraphicsSummary(g).find("renderer=pre1 (forced: split-screen); ") != std::string::npos);
+    g.renderer_setting = "pre1";
+    CHECK(RendererText(g) == "pre1 (forced: split-screen)");
+    // The new renderer on (split-screen off) never says forced; an unforced pre-1.0 says what it did before.
+    g.n1_active = true;
+    CHECK(RendererText(g) == "new (n1)");
+    g = GraphicsApplied{};
+    g.n1_active = false, g.renderer_setting = "pre1";
+    CHECK(RendererText(g) == "pre-1.0 (setting)");
+
     g = GraphicsApplied{};
     g.ambient_occlusion_setting = true, g.n1_reported = true, g.n1_ao_failed = true;
     CHECK_HAS(AmbientOcclusionText(g), "off (setup failed");

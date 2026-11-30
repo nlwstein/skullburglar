@@ -12,6 +12,9 @@
 
 #include <rex/cvar.h>
 
+#include "coop.h"
+#include "split_renderer.h"
+
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
@@ -34,11 +37,17 @@ inline constexpr const char* kDefaultRenderer = "pre1";
 inline constexpr const char* kDefaultRenderer = "new";
 #endif
 
-// True when the player's settings select the new renderer in this build.
+// True when this session's split-screen forces the pre-1.0 renderer (split_renderer.h): split-screen co-op is on
+// (--split_screen, the launcher's Split-screen setting) and BOTS_SPLIT_PRE1=0 has not lifted the safeguard. The saved
+// `renderer` setting is left alone.
+inline bool SplitForcesPre1Now() {
+  return SplitForcesPre1(SplitScreen(), SplitPre1SafeguardOn(std::getenv("BOTS_SPLIT_PRE1")));
+}
+
+// True when the player's settings select the new renderer in this build (and split-screen is not forcing pre-1.0).
 inline bool UseN1() {
-  if (!kHasN1) return false;
-  if (rex::cvar::GetFlagByName("gpu_plugin") != "native") return false;
-  return rex::cvar::GetFlagByName("renderer") != "pre1";
+  return ChooseN1(kHasN1, rex::cvar::GetFlagByName("gpu_plugin") == "native", rex::cvar::GetFlagByName("renderer"),
+                  SplitForcesPre1Now());
 }
 
 // The hybrid fill mode this run uses: BOTS_HYBRID_FILL if set (test launchers), else 4 (n1) for the new renderer.
