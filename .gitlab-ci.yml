@@ -162,7 +162,7 @@ plan:
       if [ "$gate" = build ] || [ "${BUILD:-}" = 1 ]; then
         printf 'include:\n  - local: tools/ci/pipeline.yml\nvariables:\n  VERSION: "%s"\n  LAST: "%s"\n  RELEASE: "%s"\n  BUILD: "%s"\n' "$v" "$last" "$release" "${BUILD:-}" > child.yml
       else
-        printf 'nothing:\n  image: alpine:3\n  script:\n    - echo "Only %s commits in this push: nothing to build."\n' "$NO_BUILD_TYPES" > child.yml
+        printf 'nothing:\n  image: alpine:3\n  script:\n    - echo "Only %s commits in this push, so nothing to build."\n' "$NO_BUILD_TYPES" > child.yml
       fi
     - cat child.yml
   artifacts:
