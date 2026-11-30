@@ -1,0 +1,9 @@
+# Shared by .gitlab-ci.yml (plan) and tools/ci/pipeline.yml (release): jobs that run python-semantic-release.
+.psr:
+  image: python:3.12
+  variables:
+    GIT_DEPTH: 0
+  before_script:
+    - pip install -q --root-user-action=ignore python-semantic-release==10.6.2
+    # semantic-release reads the branch name; CI checks out a detached HEAD.
+    - git checkout -q -B "$CI_COMMIT_BRANCH"

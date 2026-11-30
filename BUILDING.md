@@ -273,12 +273,7 @@ pipeline warm-up (`pipelines/class3.refs`, `pipelines/class7.refs`). Their SHA-1
 the executable's is in `default.xex.sha1`, so new refs ship through a commit here. The other jobs run on every push and
 need no game data.
 
-**What releases.** Only `feat` (minor), `fix` and `perf` (patch) commits, and breaking changes (major), make a release.
-`docs`, `chore`, `ci`, `test`, `build`, `style` and `refactor` commits never do: a `main` that gained only those makes no
-tag and builds nothing. A push to `main` that changes only documentation (`docs/`, `release-notes/`, `.github/`,
-`LICENSE`, `README.md`, `BUILDING.md`, `CLAUDE.md`, `CONTRIBUTING.md`) doesn't even start a pipeline; the file list
-(`.code_paths`) and the rule are in `.gitlab-ci.yml`, and `tests/ci_paths_test.py` fails on a tracked file that is in
-neither group. Put a change a player should see under `feat`/`fix`/`perf`, not `docs`.
+**What releases.** Only `feat` (minor), `fix` and `perf` (patch) commits, and breaking changes (major), make a release; `docs`, `chore`, `ci`, `test`, `build`, `style` and `refactor` never do. On `main`, CI's `plan` job rolls up the commits since the last tag and starts the build-and-release child pipeline (`tools/ci/pipeline.yml`) only when one of them releases, so a docs-only merge starts no builds. Put a change a player should see under `feat`/`fix`/`perf`, not `docs`.
 
 When the project sets them as CI variables, the release also reaches players: `UPDATE_URL` (the address of the releases
 JSON) is built into the launcher, which then checks for newer versions (`src/setup/update_check.h`; the `check_updates`

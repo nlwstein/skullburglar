@@ -21,40 +21,12 @@
 # rustup, installing it (user-local) if absent and adding the iOS target or, for tvOS, the rust-src component
 # (tools/rust_env.sh).
 #
-# Releases: only feat, fix and perf commits (and breaking changes) make a release; docs, chore, ci, test, build, style and
-# refactor commits don't (tools/ci/semantic-release.toml, python-semantic-release's default levels). A push to main that
-# changes nothing but documentation (docs/, release-notes/, .github/, LICENSE, README, BUILDING, CLAUDE, CONTRIBUTING) runs
-# no pipeline at all: workflow:rules below lets main through only when .code_paths changed. Everything else (any other
-# file, a new top-level path included, which tests/ci_paths_test.py makes `checks` flag) runs as before, as do branches,
-# release/* branches and manual or scheduled runs (changes: is always true for those). Nothing later depends on a
-# pipeline per main commit: `plan` reads the last tag and the commit log from git, and the release notes come from the
-# commits (or release-notes/<VERSION>.json) at release time.
+# What releases: only feat (minor), fix and perf (patch) and breaking (major) commits; docs, chore, ci, test, build, style and
+# refactor never do (python-semantic-release's levels, tools/ci/semantic-release.toml). On main, `plan` rolls up the commits
+# since the last tag and writes the build-and-release child pipeline (tools/ci/pipeline.yml) only when one of them releases,
+# else a no-op one, so a docs-only merge starts no builds and leaves no job waiting for a runner.
 #
 # Run a pipeline on main with BUILD=1 to build (and upload as skullburglar/<last>-dev.<sha>) without releasing.
-
-# Paths whose change makes a push to main run a pipeline (everything except the docs listed above; ANALYTICS.md is
-# compiled into the launcher, so it counts as code). tests/ci_paths_test.py checks that every tracked file is covered here
-# or is documentation.
-.code_paths: &code_paths
-  - .gitignore
-  - .gitlab-ci.yml
-  - .githooks/**/*
-  - ANALYTICS.md
-  - assets/**/*
-  - bots_manifest.toml
-  - CMakeLists.txt
-  - CMakePresets.json
-  - config/**/*
-  - default.xex.sha1
-  - docker/**/*
-  - generated/**/*
-  - n1/**/*
-  - packaging/**/*
-  - patches/**/*
-  - pipelines.sha1
-  - src/**/*
-  - tests/**/*
-  - tools/**/*
 
 workflow:
   auto_cancel:
@@ -62,13 +34,12 @@ workflow:
   rules:
     - if: $CI_COMMIT_TAG
       when: never
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes: *code_paths
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      when: never
     - if: $CI_COMMIT_BRANCH
 
-stages: [check, plan, codegen, build, release]
+stages: [check, plan, build]
+
+include:
+  - local: tools/ci/psr.yml
 
 variables:
   ASSETS_PROJECT: $CI_PROJECT_NAMESPACE/skullburglar-assets
@@ -120,7 +91,6 @@ checks:
     - python3 tests/ed25519_vectors.py
     - python3 tests/update_signing_test.py
     - python3 tests/release_archive_test.py
-    - python3 tests/ci_paths_test.py
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src -c src/setup/update_install.cpp -o $d/i.o
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/path_utf8_test.cpp -o $d/t && $d/t
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/save_backup_test.cpp -o $d/t && $d/t
@@ -168,22 +138,6 @@ checks:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
-# The desktop builds also run on release/* branches (a release MR's full build before merging): they build into
-# skullburglar-branch/0.0.0-branch.<sha>. So do the experimental mobile builds (below).
-.desktop:
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_BRANCH =~ /^release\//
-
-.psr:
-  image: python:3.12
-  variables:
-    GIT_DEPTH: 0
-  before_script:
-    - pip install -q --root-user-action=ignore python-semantic-release==10.6.2
-    # semantic-release reads the branch name; CI checks out a detached HEAD.
-    - git checkout -q -B "$CI_COMMIT_BRANCH"
-
 plan:
   stage: plan
   extends: [.main, .psr]
@@ -194,228 +148,39 @@ plan:
     - |
       if [ "$next" != "$last" ]; then
         echo "Next release: v$next"
-        printf 'VERSION=%s\nLAST=%s\nRELEASE=true\n' "$next" "$last" > plan.env
+        v="$next"; release=true
       else
         echo "No releasable commits since ${last:+v}${last:-the start}."
-        printf 'VERSION=%s\nLAST=%s\nRELEASE=false\n' "${last:-0.0.0}-dev.$CI_COMMIT_SHORT_SHA" "$last" > plan.env
+        v="${last:-0.0.0}-dev.$CI_COMMIT_SHORT_SHA"; release=false
       fi
-  artifacts:
-    reports:
-      dotenv: plan.env
-
-# Codegen output for this tree's key (tools/ci/codegen_key.sh), stored once in the assets project so every build restores
-# it instead of running codegen (~35 minutes): the iOS, tvOS and Android builds can't run the recompiler at all. Stored
-# already: this job ends in about a minute. Not stored: it runs codegen and uploads the result (tools/ci/codegen_publish.sh),
-# then every build below takes it from the registry. A failure here stops all builds, so a missing codegen output can't
-# pass quietly. resource_group: pipelines with the same missing key wait for one another, so the second finds it stored
-# instead of uploading a duplicate. Not interruptible: a newer push would throw away up to half an hour of work that the
-# next pipeline needs anyway.
-codegen:
-  stage: codegen
-  needs:
-    - job: plan
-      optional: true
-  image: docker:29-cli
-  interruptible: false
-  resource_group: codegen
-  timeout: 3h
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_BRANCH =~ /(^|\/)(apple|ios|tvos|android)/
-    - if: $CI_COMMIT_BRANCH =~ /^release\//
-  script:
     - |
-      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && [ "$RELEASE" != true ] && [ "${BUILD:-}" != 1 ]; then
-        echo "Nothing to release: no codegen needed."
-        exit 0
-      fi
-    - tools/ci/ci_image.sh linux-steamrt skullburglar-ci-linux
-    - JOB=$(docker ps -q --filter "label=com.gitlab.gitlab-runner.job.id=$CI_JOB_ID" --filter "label=com.gitlab.gitlab-runner.type=build")
-    - test -n "$JOB"
-    - >-
-      docker run --rm --name "skullburglar-ci-$CI_JOB_ID" --volumes-from "$JOB" -w "$CI_PROJECT_DIR"
-      -e CI_JOB_TOKEN -e CI_SERVER_HOST -e CI_API_V4_URL -e CI_PROJECT_ID -e ASSETS_PROJECT -e CODEGEN_PACKAGE
-      -e CCACHE_DIR=/ccache -v "skullburglar-ccache-linux:/ccache"
-      skullburglar-ci-linux tools/ci/codegen_publish.sh
-  after_script:
-    - docker rm -f "skullburglar-ci-$CI_JOB_ID" >/dev/null 2>&1 || true
-
-.build:
-  stage: build
-  extends: .desktop
-  needs:
-    - job: plan
-      optional: true
-    - codegen
-  image: docker:29-cli
-  interruptible: true
-  timeout: 4h
-  script:
-    - |
-      if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
-        export VERSION=0.0.0-branch.$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-branch
-      elif [ "$RELEASE" != true ] && [ "${BUILD:-}" != 1 ]; then
-        echo "Nothing to release: not building."
-        exit 0
-      fi
-      PACKAGE=${PACKAGE:-skullburglar}
-    - tools/ci/ci_image.sh "$IMAGE" "skullburglar-ci-$PLATFORM"
-    # This job's container, whose volumes (the checkout) the build container shares.
-    - JOB=$(docker ps -q --filter "label=com.gitlab.gitlab-runner.job.id=$CI_JOB_ID" --filter "label=com.gitlab.gitlab-runner.type=build")
-    - test -n "$JOB"
-    - >-
-      docker run --rm --name "skullburglar-ci-$CI_JOB_ID" --volumes-from "$JOB" -w "$CI_PROJECT_DIR"
-      -e CI_JOB_TOKEN -e CI_SERVER_HOST -e CI_API_V4_URL -e CI_PROJECT_ID -e VERSION -e PACKAGE -e ASSETS_PROJECT -e CODEGEN_PACKAGE -e UPDATE_URL
-      -e CCACHE_DIR=/ccache -v "skullburglar-ccache-$PLATFORM:/ccache"
-      "skullburglar-ci-$PLATFORM" tools/ci/gitlab_build.sh "$PLATFORM"
-  after_script:
-    # A cancelled job leaves its build container running otherwise.
-    - docker rm -f "skullburglar-ci-$CI_JOB_ID" >/dev/null 2>&1 || true
-
-build:linux:
-  extends: .build
-  variables:
-    PLATFORM: linux
-    IMAGE: linux-steamrt
-
-build:windows:
-  extends: .build
-  variables:
-    PLATFORM: windows
-    IMAGE: win-cross
-
-build:macos:
-  stage: build
-  extends: .desktop
-  needs:
-    - job: plan
-      optional: true
-    - codegen
-  tags: [macos]
-  interruptible: true
-  timeout: 4h
-  script:
-    - |
-      if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
-        export VERSION=0.0.0-branch.$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-branch
-      elif [ "$RELEASE" != true ] && [ "${BUILD:-}" != 1 ]; then
-        echo "Nothing to release: not building."
-        exit 0
-      fi
-    - tools/ci/gitlab_build.sh macos
-
-# iOS and tvOS (experimental, tools/ios/build.sh): unsigned IPAs, signed when they're installed. On main they build with
-# the others when there's a release (or BUILD=1) and go in it as skullburglar-<VERSION>-<ios|tvos>.ipa; they may fail
-# without holding up the release, which then leaves them out. On branches named for them (apple, ios, tvos), and on
-# release/* branches with the desktop builds, they build on every push into skullburglar-apple/apple-<sha>.
-# They need a Mac runner with Xcode and its iOS and tvOS platforms (the command line tools have no iOS SDKs), tagged
-# `xcode` as well as `macos`. DEVELOPER_DIR picks the full Xcode for these jobs only, so the runner's selected developer
-# directory can stay on the command line tools the macOS build uses.
-.apple:
-  stage: build
-  tags: [macos, xcode]
-  variables:
-    DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
-  needs:
-    - job: plan
-      optional: true
-    - codegen
-  interruptible: true
-  allow_failure: true
-  timeout: 4h
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_BRANCH =~ /(^|\/)(apple|ios|tvos)/
-    - if: $CI_COMMIT_BRANCH =~ /^release\//
-  script:
-    - |
-      if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
-        VERSION=apple-$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-apple tools/ci/gitlab_build.sh "$PLATFORM"
-      elif [ "$RELEASE" = true ] || [ "${BUILD:-}" = 1 ]; then
-        tools/ci/gitlab_build.sh "$PLATFORM"
+      if [ "$release" = true ] || [ "${BUILD:-}" = 1 ]; then
+        printf 'include:\n  - local: tools/ci/pipeline.yml\nvariables:\n  VERSION: "%s"\n  LAST: "%s"\n  RELEASE: "%s"\n' "$v" "$last" "$release" > child.yml
       else
-        echo "Nothing to release: not building."
+        printf 'nothing:\n  image: alpine:3\n  script: [echo "No releasable commits (feat, fix, perf): nothing to build."]\n' > child.yml
       fi
+    - cat child.yml
+  artifacts:
+    paths: [child.yml]
 
-build:ios:
-  extends: .apple
-  variables:
-    PLATFORM: ios
-
-build:tvos:
-  extends: .apple
-  variables:
-    PLATFORM: tvos
-
-# Android (experimental, tools/android/build.sh): an arm64 APK. On main it builds with the others when there's a release
-# (or BUILD=1) and goes in it as skullburglar-<VERSION>-android.apk, signed with the ANDROID_KEYSTORE file variable; like
-# iOS it may fail without holding up the release, which then leaves it out. On branches named for it (android), and on
-# release/* branches, it builds on every push into skullburglar-android/android-<sha>, debug-signed. Runs on the Docker
-# runner like the Linux and Windows builds (image docker/android).
-build:android:
+# main: the child pipeline plan wrote. Release and mobile branches: the full build and release file as it is.
+pipeline:main:
   stage: build
-  needs:
-    - job: plan
-      optional: true
-    - codegen
-  image: docker:29-cli
-  interruptible: true
-  allow_failure: true
-  timeout: 4h
-  variables:
-    PLATFORM: android
+  needs: [plan]
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_BRANCH =~ /(^|\/)android/
-    - if: $CI_COMMIT_BRANCH =~ /^release\//
-  script:
-    - |
-      if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
-        export VERSION=android-$CI_COMMIT_SHORT_SHA PACKAGE=skullburglar-android
-      elif [ "$RELEASE" != true ] && [ "${BUILD:-}" != 1 ]; then
-        echo "Nothing to release: not building."
-        exit 0
-      fi
-      export PACKAGE=${PACKAGE:-skullburglar}
-    - tools/ci/ci_image.sh android skullburglar-ci-android
-    - JOB=$(docker ps -q --filter "label=com.gitlab.gitlab-runner.job.id=$CI_JOB_ID" --filter "label=com.gitlab.gitlab-runner.type=build")
-    - test -n "$JOB"
-    - >-
-      docker run --rm --name "skullburglar-ci-$CI_JOB_ID" --volumes-from "$JOB" -w "$CI_PROJECT_DIR"
-      -e CI_JOB_TOKEN -e CI_SERVER_HOST -e CI_API_V4_URL -e CI_PROJECT_ID -e VERSION -e PACKAGE -e ASSETS_PROJECT -e CODEGEN_PACKAGE
-      -e ANDROID_KEYSTORE -e ANDROID_KEYSTORE_PASS
-      -e CCACHE_DIR=/ccache -v "skullburglar-ccache-android:/ccache"
-      skullburglar-ci-android tools/ci/gitlab_build.sh android
-  after_script:
-    - docker rm -f "skullburglar-ci-$CI_JOB_ID" >/dev/null 2>&1 || true
+  trigger:
+    strategy: depend
+    include:
+      - artifact: child.yml
+        job: plan
 
-release:
-  stage: release
-  extends: [.main, .psr]
-  needs: [plan, build:linux, build:windows, build:macos, build:ios, build:tvos, build:android]
-  resource_group: release
-  script:
-    - |
-      if [ "$RELEASE" != true ]; then
-        echo "Nothing to release."
-        exit 0
-      fi
-    - next=$($PSR version --print)
-    - |
-      if [ "$next" != "$VERSION" ]; then
-        echo "Built as $VERSION, but the next release is now $next (a release was made meanwhile)."
-        exit 1
-      fi
-    # Before anything is tagged: a missing or mismatched signing key, or an unusable archive token, must not leave a
-    # release without its downloads.
-    - |
-      if [ -n "${DOWNLOADS_BUCKET:-}" ]; then
-        python3 tools/ci/check_signing_key.py
-        python3 tools/ci/release_archive.py check
-      fi
-    - python3 tools/ci/gitlab_release.py
-    - |
-      if [ -n "${DOWNLOADS_BUCKET:-}" ]; then
-        pip install -q --root-user-action=ignore "boto3>=1.35"
-        python3 tools/ci/publish_downloads.py
-      fi
+pipeline:branch:
+  stage: build
+  rules:
+    - if: $CI_COMMIT_BRANCH =~ /^release\//
+    - if: $CI_COMMIT_BRANCH =~ /(^|\/)(apple|ios|tvos|android)/
+  trigger:
+    strategy: depend
+    include:
+      - local: tools/ci/pipeline.yml
