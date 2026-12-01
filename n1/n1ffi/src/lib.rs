@@ -186,6 +186,7 @@ pub struct N1Target {
     pub clear: u32,
     pub clear_color: [f32; 4],
     pub ambient_occlusion_strength: f32,
+    pub high_character_shadows: u32,
 }
 
 /// One primitive this frame: handles from `n1_mesh` / `n1_light` (or N1_NONE), and a range in the frame's material
@@ -1748,6 +1749,7 @@ pub unsafe extern "C" fn n1_record(
             },
             clear: (t.clear != 0).then_some(t.clear_color),
             ambient_occlusion_strength: t.ambient_occlusion_strength,
+            high_character_shadows: t.high_character_shadows != 0,
         };
         i.env_map.clear();
         for p in &i.env_paths {

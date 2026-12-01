@@ -48,6 +48,7 @@ struct GraphicsApplied {
   double weapon_kick_setting = 100;   // the `weapon_kick` setting (percent; Controls page, shown here with the picture settings)
   bool ambient_occlusion_setting = false;
   double ambient_occlusion_strength = 3.0;
+  bool high_character_shadows = false;
   // What the new renderer reports it applied (valid only when n1_reported).
   bool n1_reported = false;
   uint32_t n1_aa_mode = 0;  // 0 off, 1 FXAA, 2 SMAA
@@ -198,6 +199,7 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"sharpening", SharpeningText(g)},
       {"ambient_occlusion", AmbientOcclusionText(g)},
       {"ambient_occlusion_strength", Num(g.ambient_occlusion_strength)},
+      {"high_character_shadows", OnOff(g.high_character_shadows && g.n1_active)},
       {"framerate_limit", FramerateText(g)},
       {"present_vsync", PresentText(g)},
       {"fps_counter", OnOff(g.fps_counter)},

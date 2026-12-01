@@ -230,6 +230,7 @@ pub struct Target {
     pub rect: vk::Rect2D,
     pub clear: Option<[f32; 4]>,
     pub ambient_occlusion_strength: f32,
+    pub high_character_shadows: bool,
 }
 
 /// Static vertex as the matdef shader reads it (60 bytes).
@@ -2598,8 +2599,9 @@ impl Renderer {
         let end_bones = bones_at + skin.bones.len().max(1) as u64 * 64;
         let (rw, rh) = (target.rect.extent.width.max(1), target.rect.extent.height.max(1));
         // B-189: this frame's shadows, after the bones.
-        self.select_shadows(&swz_vp(view_proj), rw, rh);
-        self.shadow_receivers();
+        let skin_base = self.gpu_insts.len() - skin.insts.len();
+        self.select_shadows(&swz_vp(view_proj), rw, rh, target.high_character_shadows, skin_base);
+        self.shadow_receivers(skin_base);
         self.laps.lap("shadows_select");
         let shadows_at = align(end_bones);
         let shadows_end = shadows_at + self.shadows.frame.len().max(1) as u64 * std::mem::size_of::<shadow::GpuShadow>() as u64;

@@ -62,6 +62,51 @@ struct Shadow { vp: mat4x4<f32>, pos: vec4<f32>, col: vec4<f32>, par: vec4<f32>,
 @group(0) @binding(8) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(9) var shadow_cmp: sampler_comparison;
 
+const SHADOW_RING = array<vec2<f32>, 8>(
+    vec2<f32>(1.0, 0.0), vec2<f32>(0.70711, 0.70711),
+    vec2<f32>(0.0, 1.0), vec2<f32>(-0.70711, 0.70711),
+    vec2<f32>(-1.0, 0.0), vec2<f32>(-0.70711, -0.70711),
+    vec2<f32>(0.0, -1.0), vec2<f32>(0.70711, -0.70711),
+);
+
+// Golden angle disk samples in shadow texels. Kept fixed as the camera moves.
+// https://www.4rknova.com/blog/2017/01/01/vogel
+const SHADOW_DISK = array<vec2<f32>, 32>(
+    vec2<f32>(0.12500, 0.00000), vec2<f32>(-0.15965, 0.14625),
+    vec2<f32>(0.02444, -0.27844), vec2<f32>(0.20122, 0.26246),
+    vec2<f32>(-0.36927, -0.06532), vec2<f32>(0.34980, -0.22252),
+    vec2<f32>(-0.11700, 0.43524), vec2<f32>(-0.22314, -0.42963),
+    vec2<f32>(0.48412, 0.17680), vec2<f32>(-0.50364, 0.20790),
+    vec2<f32>(0.24279, -0.51882), vec2<f32>(0.17941, 0.57200),
+    vec2<f32>(-0.54076, -0.31338), vec2<f32>(0.63437, -0.13946),
+    vec2<f32>(-0.38715, 0.55068), vec2<f32>(-0.08944, -0.69020),
+    vec2<f32>(0.54907, 0.46276), vec2<f32>(-0.73888, 0.03055),
+    vec2<f32>(0.53896, -0.53633), vec2<f32>(-0.03606, 0.77979),
+    vec2<f32>(-0.51282, -0.61453), vec2<f32>(0.81236, 0.10930),
+    vec2<f32>(-0.68831, 0.47891), vec2<f32>(0.18809, -0.83606),
+    vec2<f32>(0.43503, 0.75919), vec2<f32>(-0.85045, -0.27132),
+    vec2<f32>(0.82610, -0.38168), vec2<f32>(-0.35789, 0.85516),
+    vec2<f32>(-0.31941, -0.88803), vec2<f32>(0.84991, 0.44669),
+    vec2<f32>(-0.94403, 0.24884), vec2<f32>(0.53660, -0.83453),
+);
+
+fn character_shadow_pcf(uv: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, texel: f32, layer: i32, depth: f32) -> f32 {
+    let radius = 3.0 * texel;
+    var edge = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        edge += textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + radius * SHADOW_RING[i], lo, hi), layer, depth);
+    }
+    // High branching PCF: refined mixed coverage.
+    // Checks the center too since a thin caster can fit inside the ring.
+    edge = (edge + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv, lo, hi), layer, depth)) / 9.0;
+    if (edge <= 0.0 || edge >= 1.0) { return edge; }
+    var coverage = 0.0;
+    for (var i = 0u; i < 32u; i++) {
+        coverage += textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + radius * SHADOW_DISK[i], lo, hi), layer, depth);
+    }
+    return mix(edge, coverage / 32.0, 0.7);
+}
+
 fn shadow_mod(ii: u32, wpos: vec3<f32>, n: vec3<f32>, fp: vec2<f32>) -> vec3<f32> {
     var m = vec3<f32>(1.0);
     let cnt = u32(g.tune2.w);
@@ -102,11 +147,16 @@ fn shadow_mod(ii: u32, wpos: vec3<f32>, n: vec3<f32>, fp: vec2<f32>) -> vec3<f32
         let layer = i32(misc.x);
         let lo = vec2<f32>(0.5 * rt);
         let hi = vec2<f32>(sc - 0.5 * rt);
-        var lit = textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(-rt, -rt), lo, hi), layer, r);
-        lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(rt, -rt), lo, hi), layer, r);
-        lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(-rt, rt), lo, hi), layer, r);
-        lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(rt, rt), lo, hi), layer, r);
-        lit = lit * 0.25;
+        var lit: f32;
+        if ((bits & (1u << (k + 16u))) != 0u) {
+            lit = character_shadow_pcf(uv, lo, hi, rt, layer, r);
+        } else {
+            lit = textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(-rt, -rt), lo, hi), layer, r);
+            lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(rt, -rt), lo, hi), layer, r);
+            lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(-rt, rt), lo, hi), layer, r);
+            lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(rt, rt), lo, hi), layer, r);
+            lit = lit * 0.25;
+        }
         let mm = vec3<f32>(1.0) - dark;
         m = m * mix(mm, vec3<f32>(1.0), pow(lit, col.w));
     }
