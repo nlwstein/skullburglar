@@ -122,6 +122,8 @@ std::vector<Setting> SettingsCatalog() {
   add(LauncherPage::kGame, "Effects", {"motion_blur", "", "Motion blur",
                "The smear when the camera turns or things move fast. Off keeps every other effect.",
                {}});
+  add(LauncherPage::kGame, "Effects", {"bloom", "", "Bloom",
+               "Glow around bright parts of the scene. Requires the new renderer.", {}});
   add(LauncherPage::kGame, "Effects", {"screen_shake", "", "Screen shake",
                "How much the camera shakes from explosions, gunfire and hits, as a share of the game's own. 100% is "
                "as shipped; 0% turns it off.",

@@ -37,8 +37,9 @@ int main() {
     std::set<std::string> launcher;
     for (const auto& s : bots::setup::SettingsCatalog()) {
       using bots::setup::LauncherPage;
-      // The Graphics and HDR pages, plus the one graphics setting that sits on the Game page (Effects).
-      if (s.page == LauncherPage::kGraphics || s.page == LauncherPage::kHdr || s.cvar == "motion_blur" || s.cvar == "weapon_kick") launcher.insert(s.cvar);
+      // The Graphics and HDR pages, plus rendering settings on the Game and Controls pages.
+      if (s.page == LauncherPage::kGraphics || s.page == LauncherPage::kHdr || s.cvar == "motion_blur" ||
+          s.cvar == "bloom" || s.cvar == "weapon_kick") launcher.insert(s.cvar);
     }
     CHECK(launcher.size() >= 20);  // the catalog really was read
     for (const std::string& key : launcher) {

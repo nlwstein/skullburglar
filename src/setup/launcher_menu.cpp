@@ -1136,7 +1136,7 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
     const bool pre1 = value("renderer") == "pre1";
     const bool n1_only = (s.cvar == "anti_aliasing" || s.cvar == "anisotropic_filtering" || s.cvar == "sharpening" ||
                           s.cvar == "ambient_occlusion" || s.cvar == "ambient_occlusion_strength" ||
-                          s.cvar == "high_character_shadows" || s.cvar == "pause_blur") &&
+                          s.cvar == "high_character_shadows" || s.cvar == "bloom" || s.cvar == "pause_blur") &&
                          pre1;
     const bool pre1_only = s.cvar == "pre1_occlusion" && !pre1;
     const char* why = kbm_dependent ? "Turn on Keyboard and mouse to change this."

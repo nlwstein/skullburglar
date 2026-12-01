@@ -92,6 +92,7 @@ typedef struct N1Target {
   float ambient_occlusion_strength; /* optional host SSAO strength; 0 disables it */
   uint32_t high_character_shadows;
   uint32_t anisotropic_filtering;
+  uint32_t bloom;
 } N1Target;
 
 typedef struct N1Instance {

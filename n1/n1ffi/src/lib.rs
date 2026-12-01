@@ -189,6 +189,7 @@ pub struct N1Target {
     pub ambient_occlusion_strength: f32,
     pub high_character_shadows: u32,
     pub anisotropic_filtering: u32,
+    pub bloom: u32,
 }
 
 /// One primitive this frame: handles from `n1_mesh` / `n1_light` (or N1_NONE), and a range in the frame's material
@@ -1753,6 +1754,7 @@ pub unsafe extern "C" fn n1_record(
             ambient_occlusion_strength: t.ambient_occlusion_strength,
             high_character_shadows: t.high_character_shadows != 0,
             anisotropic_filtering: t.anisotropic_filtering,
+            bloom: t.bloom != 0,
         };
         i.env_map.clear();
         for p in &i.env_paths {

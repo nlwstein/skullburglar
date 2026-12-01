@@ -387,6 +387,7 @@ pub struct PostBlock<'a> {
     pub offset: [f32; 2],
     /// B-240: the screen fade (pre-gamma scale, post-gamma overlay); composite and copy only.
     pub fade: [[f32; 3]; 2],
+    pub bloom: bool,
 }
 
 impl PostParams {
@@ -413,9 +414,15 @@ impl PostParams {
     }
 
     /// True when the DOF / bloom passes change the picture.
-    pub fn blurs(&self) -> bool {
+    pub fn blurs(&self, bloom: bool) -> bool {
         let u = &self.uber;
-        self.dof && (u.bloom_scale > 0.0 || u.max_near > 0.0 || u.max_far > 0.0)
+        self.dof && ((bloom && u.bloom_scale > 0.0) || u.max_near > 0.0 || u.max_far > 0.0)
+    }
+
+    pub fn bloom_kernel_mix(&self, bloom: bool) -> f32 {
+        let u = &self.uber;
+        // SfUber uses its single-filter shader when the two kernels match.
+        if bloom && u.different_bloom_kernel && u.bloom_kernel != u.blur_kernel { self.bloom_mix } else { 0.0 }
     }
 
     /// `key=value,...` (`BOTS_N1_POSTP`): gamma, bloom, thr, near, far, focus, radius, falloff, blur, bloomk, mix,
@@ -459,13 +466,11 @@ impl PostParams {
             sky_clamp: 2.0,
         });
         let mut o = [[0.0f32; 4]; POST_VECS];
-        o[0] = [u.bloom_scale, u.bloom_threshold, b.texel[0], b.texel[1]];
+        o[0] = [if b.bloom { u.bloom_scale } else { 0.0 }, u.bloom_threshold, b.texel[0], b.texel[1]];
         o[1] = [u.focus_distance, 1.0 / u.focus_radius.max(1.0), u.falloff, b.offset[0]];
         o[2] = [u.max_near, u.max_far, b.near, b.offset[1]];
         o[3] = [b.dir[0], b.dir[1], b.unorm as u32 as f32, b.taps.len().min(POST_TAPS) as f32];
-        // SfUber uses its single-filter shader when the two kernels match.
-        let mix = if u.different_bloom_kernel && u.bloom_kernel != u.blur_kernel { self.bloom_mix } else { 0.0 };
-        o[4] = [mix, 1.0 / self.gamma.max(0.1), self.blurs() as u32 as f32, 0.0];
+        o[4] = [self.bloom_kernel_mix(b.bloom), 1.0 / self.gamma.max(0.1), self.blurs(b.bloom) as u32 as f32, 0.0];
         o[5] = [g.fg_desaturate, g.fg_contrast, g.bk_brightness, g.bk_desaturate];
         o[6] = [g.bk_contrast, g.blend, g.blend_offset, g.sky_clamp];
         o[7] = [g.fg_tint[0], g.fg_tint[1], g.fg_tint[2], 0.0];
@@ -1035,10 +1040,26 @@ mod post_tests {
         let mut p = PostParams::default();
         p.uber.different_bloom_kernel = true;
         let b = PostBlock { texel: [1.0; 2], dir: [0.0; 2], taps: &[], unorm: true, near: 5.0,
-                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]] };
+                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], bloom: true };
         assert_eq!(p.block(&b)[4][0], p.bloom_mix);
         p.uber.bloom_kernel = p.uber.blur_kernel;
         assert_eq!(p.block(&b)[4][0], 0.0);
+    }
+
+    #[test]
+    fn disabling_bloom_keeps_depth_blur() {
+        let mut p = PostParams { dof: true, ..PostParams::default() };
+        p.uber.different_bloom_kernel = true;
+        p.uber.bloom_scale = 1.0;
+        let b = PostBlock { texel: [1.0; 2], dir: [0.0; 2], taps: &[], unorm: true, near: 5.0,
+                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], bloom: false };
+        assert!(!p.blurs(false));
+        p.uber.max_far = 0.5;
+        let out = p.block(&b);
+        assert_eq!(out[0][0], 0.0);
+        assert_eq!(out[2][1], 0.5);
+        assert_eq!(out[4][0], 0.0);
+        assert_eq!(out[4][2], 1.0);
     }
 
     /// The blur covers the same part of the screen at every render width (the standard deviation in screen fractions

@@ -233,6 +233,7 @@ pub struct Target {
     pub ambient_occlusion_strength: f32,
     pub high_character_shadows: bool,
     pub anisotropic_filtering: u32,
+    pub bloom: bool,
 }
 
 /// Static vertex as the matdef shader reads it (60 bytes).
@@ -2651,11 +2652,10 @@ impl Renderer {
         let post_on = self.knobs.post;
         let pp = &self.lighting.post;
         let grade_on = post_on && pp.grade.is_some();
-        let blur_on = post_on && pp.blurs();
+        let blur_on = post_on && pp.blurs(target.bloom);
         // SfUber redirects the resolve to B, but both steps still read A. The
         // vertical pass overwrites the horizontal one, so only run the final pass.
-        let bloom_blur_on = blur_on && pp.uber.different_bloom_kernel
-            && pp.uber.bloom_kernel != pp.uber.blur_kernel && pp.bloom_mix != 0.0;
+        let bloom_blur_on = blur_on && pp.bloom_kernel_mix(target.bloom) != 0.0;
         let (bw, bh) = ((rw / 4).max(1), (rh / 4).max(1));
         let qt = [1.0 / bw as f32, 1.0 / bh as f32];
         let ft = [1.0 / rw as f32, 1.0 / rh as f32];
@@ -2676,6 +2676,7 @@ impl Renderer {
                 near: self.near,
                 offset,
                 fade: self.fade,
+                bloom: target.bloom,
             })
         };
         // B-266: post materials after the composite (which then writes linear into a full-res target).
