@@ -39,7 +39,7 @@ int main() {
       using bots::setup::LauncherPage;
       // The Graphics and HDR pages, plus rendering settings on the Game and Controls pages.
       if (s.page == LauncherPage::kGraphics || s.page == LauncherPage::kHdr || s.cvar == "motion_blur" ||
-          s.cvar == "bloom" || s.cvar == "weapon_kick") launcher.insert(s.cvar);
+          s.cvar == "bloom" || s.cvar == "depth_of_field" || s.cvar == "weapon_kick") launcher.insert(s.cvar);
     }
     CHECK(launcher.size() >= 20);  // the catalog really was read
     for (const std::string& key : launcher) {

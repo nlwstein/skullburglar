@@ -51,6 +51,7 @@ struct GraphicsApplied {
   double ambient_occlusion_strength = 3.0;
   bool high_character_shadows = false;
   bool bloom = true;
+  bool depth_of_field = true;
   // What the new renderer reports it applied (valid only when n1_reported).
   bool n1_reported = false;
   uint32_t n1_aa_mode = 0;  // 0 off, 1 FXAA, 2 SMAA
@@ -204,6 +205,7 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"ambient_occlusion_strength", Num(g.ambient_occlusion_strength)},
       {"high_character_shadows", OnOff(g.high_character_shadows && g.n1_active)},
       {"bloom", g.n1_active ? OnOff(g.bloom) : "original"},
+      {"depth_of_field", g.n1_active ? OnOff(g.depth_of_field) : "original"},
       {"framerate_limit", FramerateText(g)},
       {"present_vsync", PresentText(g)},
       {"fps_counter", OnOff(g.fps_counter)},

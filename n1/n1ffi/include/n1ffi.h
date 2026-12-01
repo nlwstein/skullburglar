@@ -93,6 +93,7 @@ typedef struct N1Target {
   uint32_t high_character_shadows;
   uint32_t anisotropic_filtering;
   uint32_t bloom;
+  uint32_t depth_of_field;
 } N1Target;
 
 typedef struct N1Instance {

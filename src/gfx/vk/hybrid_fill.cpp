@@ -903,6 +903,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   t.high_character_shadows = rex::cvar::Query<bool>("high_character_shadows");
   t.anisotropic_filtering = uint32_t(rex::cvar::Query<int32_t>("anisotropic_filtering"));
   t.bloom = rex::cvar::Query<bool>("bloom");
+  t.depth_of_field = rex::cvar::Query<bool>("depth_of_field");
   t.view = target.view;
   t.layout = VK_IMAGE_LAYOUT_GENERAL;
   t.width = target.width, t.height = target.height;
@@ -1596,6 +1597,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.ambient_occlusion_strength = std::clamp(Query<double>("ambient_occlusion_strength"), 0.0, 6.0);
   g.high_character_shadows = Query<bool>("high_character_shadows");
   g.bloom = Query<bool>("bloom");
+  g.depth_of_field = Query<bool>("depth_of_field");
   g.framerate_limit = Query<uint32_t>("framerate_limit");
   g.present_vsync = Query<bool>("present_vsync");
   for (const char* cvar : {"vulkan_allow_present_mode_immediate", "vulkan_allow_present_mode_mailbox",

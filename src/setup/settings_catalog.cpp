@@ -124,6 +124,8 @@ std::vector<Setting> SettingsCatalog() {
                {}});
   add(LauncherPage::kGame, "Effects", {"bloom", "", "Bloom",
                "Glow around bright parts of the scene. Requires the new renderer.", {}});
+  add(LauncherPage::kGame, "Effects", {"depth_of_field", "", "Depth of field",
+               "Blurs parts of the scene outside the game's focus distance. Requires the new renderer.", {}});
   add(LauncherPage::kGame, "Effects", {"screen_shake", "", "Screen shake",
                "How much the camera shakes from explosions, gunfire and hits, as a share of the game's own. 100% is "
                "as shipped; 0% turns it off.",

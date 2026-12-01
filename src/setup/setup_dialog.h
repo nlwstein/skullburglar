@@ -1431,7 +1431,7 @@ class DisplayDialog : public rex::ui::ImGuiDialog {
     std::erase_if(settings_, [](const Setting& s) {
       return !s.cvar.starts_with("vulkan_hdr") && s.cvar != "fov_offset" && s.cvar != "motion_blur" &&
              s.cvar != "ambient_occlusion" && s.cvar != "ambient_occlusion_strength" && s.cvar != "high_character_shadows" &&
-             s.cvar != "anisotropic_filtering" && s.cvar != "bloom";
+             s.cvar != "anisotropic_filtering" && s.cvar != "bloom" && s.cvar != "depth_of_field";
     });
     original_settings_ = settings_;
   }
