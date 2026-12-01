@@ -41,6 +41,7 @@ struct GraphicsApplied {
   double fov_offset_setting = 0;
   // Image quality (the new renderer's filters).
   std::string anti_aliasing_setting = "smaa";
+  double anisotropic_filtering = 4;
   double sharpening_setting = 0;
   std::string msaa_setting = "off";   // the `msaa` setting now
   std::string msaa_started = "off";   // the `msaa` setting when the renderer started (it applies at start only)
@@ -195,6 +196,7 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"aspect_ratio", AspectText(g)},
       {"fov_offset", "+" + Num(g.fov_offset_setting) + " degrees"},
       {"anti_aliasing", AntiAliasingText(g)},
+      {"anisotropic_filtering", !g.n1_active ? "original" : g.anisotropic_filtering > 1 ? Num(g.anisotropic_filtering) + "x" : "off"},
       {"msaa", MsaaText(g)},
       {"sharpening", SharpeningText(g)},
       {"ambient_occlusion", AmbientOcclusionText(g)},

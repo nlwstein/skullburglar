@@ -901,6 +901,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
                                     ? float(std::clamp(rex::cvar::Query<double>("ambient_occlusion_strength"), 0.0, 6.0))
                                     : 0.0f;
   t.high_character_shadows = rex::cvar::Query<bool>("high_character_shadows");
+  t.anisotropic_filtering = uint32_t(rex::cvar::Query<int32_t>("anisotropic_filtering"));
   t.view = target.view;
   t.layout = VK_IMAGE_LAYOUT_GENERAL;
   t.width = target.width, t.height = target.height;
@@ -1584,6 +1585,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.aspect_setting = GetFlagByName("aspect_ratio");
   g.fov_offset_setting = std::clamp(Query<double>("fov_offset"), 0.0, 40.0);
   g.anti_aliasing_setting = GetFlagByName("anti_aliasing");
+  g.anisotropic_filtering = Query<int32_t>("anisotropic_filtering");
   g.sharpening_setting = Query<double>("sharpening");
   g.msaa_setting = GetFlagByName("msaa");
   g.msaa_started = msaa_started_.empty() ? g.msaa_setting : msaa_started_;
@@ -1621,6 +1623,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
     if (n1_applied(host->r, &applied) == 0 && applied.valid) {
       g.n1_reported = true;
       g.n1_aa_mode = applied.aa_mode;
+      g.anisotropic_filtering = applied.anisotropic_filtering;
       g.n1_sharpen = double(applied.sharpen);
       g.n1_ao_active = applied.ao_active != 0;
       g.n1_ao_failed = applied.ao_failed != 0;

@@ -19,7 +19,7 @@ use crate::plan::fnv;
 use crate::shaders;
 use matdef::codegen::Compiled;
 use matdef::shader::ShaderFlags;
-use scenefmt::particles::{matprog, shader};
+use scenefmt::particles::matprog;
 
 /// Variables that name a path, a log or a thread count, never a shader.
 fn neutral(name: &str) -> bool {
@@ -106,7 +106,7 @@ pub fn particle_probe_texts() -> Vec<String> {
                 dest,
                 unknown: Vec::new(),
             };
-            out.push(shader::module_source(&c, mesh));
+            out.push(shaders::particle_source(&c, mesh));
         }
     }
     out

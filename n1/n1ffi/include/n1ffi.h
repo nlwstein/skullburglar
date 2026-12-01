@@ -70,6 +70,7 @@ typedef struct N1Applied {
   uint32_t ao_failed;   /* 1: AO was asked for and its setup failed for this session */
   uint32_t pause_blur;  /* the pause backdrop blurs (setting on and BOTS_N1_PAUSE_FX not 0) */
   uint32_t render_w, render_h; /* the last frame's view rectangle: the render resolution */
+  float anisotropic_filtering; /* 0 for trilinear */
 } N1Applied;
 int32_t n1_applied(const N1Renderer* r, N1Applied* out); /* 0, or -1 for a NULL argument */
 
@@ -90,6 +91,7 @@ typedef struct N1Target {
   float clear_color[4];
   float ambient_occlusion_strength; /* optional host SSAO strength; 0 disables it */
   uint32_t high_character_shadows;
+  uint32_t anisotropic_filtering;
 } N1Target;
 
 typedef struct N1Instance {

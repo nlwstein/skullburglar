@@ -44,6 +44,9 @@ std::vector<Setting> SettingsCatalog() {
                "Smooths jagged edges on the 3D scene; the HUD and text are not touched. SMAA is the cleanest; FXAA is "
                "the cheapest and a little softer. Requires the new renderer.",
                {{"off", "Off"}, {"fxaa", "FXAA (fast)"}, {"smaa", "SMAA (cleaner)"}}});
+  add(LauncherPage::kGraphics, "Image quality", {"anisotropic_filtering", "", "Anisotropic filtering",
+               "Keeps textures sharp at grazing angles. The game's setting is 4x. Requires the new renderer.",
+               {{"0", "Off"}, {"2", "2x"}, {"4", "4x (original)"}, {"8", "8x"}, {"16", "16x"}}});
   add(LauncherPage::kGraphics, "Image quality", {"sharpening", "", "Sharpening",
                "Brings back the crispness that anti-aliasing and a lower resolution take away. 0 is off. Edges that "
                "are already sharp change little. Requires the new renderer.", {}});

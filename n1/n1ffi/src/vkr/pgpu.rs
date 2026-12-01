@@ -76,6 +76,7 @@ impl PGpu {
                 b(1, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 // B-273: the scene colour copy (DestColor materials).
                 b(2, vk::DescriptorType::SAMPLED_IMAGE, fr),
+                b(3, vk::DescriptorType::SAMPLER, fr),
             ];
             let g_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&g),
@@ -90,7 +91,6 @@ impl PGpu {
                 b(5, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(6, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(7, vk::DescriptorType::SAMPLED_IMAGE, fr),
-                b(8, vk::DescriptorType::SAMPLER, fr),
             ];
             let m_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&m),
@@ -168,12 +168,7 @@ impl Renderer {
                     }]
                 })
                 .collect();
-            let smp = [vk::DescriptorImageInfo {
-                sampler: self.sampler,
-                image_view: vk::ImageView::null(),
-                image_layout: vk::ImageLayout::UNDEFINED,
-            }];
-            let mut writes: Vec<vk::WriteDescriptorSet> = infos
+            let writes: Vec<vk::WriteDescriptorSet> = infos
                 .iter()
                 .enumerate()
                 .map(|(k, i)| {
@@ -184,13 +179,6 @@ impl Renderer {
                         .image_info(i)
                 })
                 .collect();
-            writes.push(
-                vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .dst_binding(8)
-                    .descriptor_type(vk::DescriptorType::SAMPLER)
-                    .image_info(&smp),
-            );
             self.device.update_descriptor_sets(&writes, &[]);
             self.pg.mats.push(PMat {
                 sprite,
@@ -308,6 +296,7 @@ impl Renderer {
         eye: [f32; 3],
         vw: u32,
         vh: u32,
+        sampler: vk::Sampler,
     ) -> Result<()> {
         let sprite_bytes = (pf.sprites.len() * 4) as u64;
         let mesh_at = align(P_BASE + sprite_bytes);
@@ -356,6 +345,7 @@ impl Renderer {
             image_view: self.destc.as_ref().unwrap().view,
             image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         }];
+        let smp = [vk::DescriptorImageInfo { sampler, ..Default::default() }];
         let writes = [
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
@@ -372,6 +362,11 @@ impl Renderer {
                 .dst_binding(2)
                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                 .image_info(&dc),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(3)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .image_info(&smp),
         ];
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
         Ok(())

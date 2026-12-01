@@ -5,9 +5,9 @@
 //! Set layout (the matdef source declares material = group 1, lightmap = group 2; they are swapped here so the
 //! fixed-layout lightmap set comes before the per-ntex material set and stays bound across pipeline layouts):
 //! - set 0: globals, instances, light words, dynamic lights, per-instance light ids, light environments, bones,
-//!   B-189 shadows (7), shadow depth maps (8) and their comparison sampler (9)
+//!   shadows (7..9), scene depth (10), material sampler (11)
 //! - set 1: lightmap coefficient textures 0..2 + sampler (binding 3)
-//! - set 2: material sampler (0), parameters (1), textures (2..)
+//! - set 2: material parameters (1), textures (2..)
 
 use anyhow::{Result, anyhow};
 use matdef::codegen::Compiled;
@@ -212,11 +212,17 @@ pub fn scene_source(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> Strin
 pub fn scene_source_ab(c: &Compiled, f: ShaderFlags, sample_shading: bool, ab: bool) -> String {
     let mut s = crate::ab::scene_text_with(&assemble(c, f, sample_shading), ab)
         .replace(matdef::shader::SHADOW_STUB, SHADOW_WGSL)
+        .replace("@group(1) @binding(0) var smp: sampler;", "@group(0) @binding(11) var smp: sampler;")
         .replace("@group(1)", "@group(9)")
         .replace("@group(2)", "@group(1)")
         .replace("@group(9)", "@group(2)");
     s.push_str(&SKIN_WGSL.replace("{{SKIN_TANGENT}}", if skin_tangent_enabled() { "true" } else { "false" }));
     s
+}
+
+pub fn particle_source(c: &scenefmt::particles::matprog::Compiled, mesh: bool) -> String {
+    scenefmt::particles::shader::module_source(c, mesh)
+        .replace("@group(1) @binding(8) var samp: sampler;", "@group(0) @binding(3) var samp: sampler;")
 }
 
 /// W4: the game's post chain (grade, DOF + bloom, gamma 2.2) and the gamma-only copy for the low-end path.
@@ -423,7 +429,7 @@ mod tests {
     /// sprite and the mesh variant, and the B-229 sRGB-view variant still compiles.
     #[test]
     fn particle_pwl_raw_compiles() {
-        use scenefmt::particles::{matprog, shader};
+        use scenefmt::particles::matprog;
         let mat = serde_json::json!({
             "props": {"BlendMode": "BLEND_Translucent", "EmissiveColor": {"Expression": {"obj": 1}}},
             "expressions": {"1": {"class": "MaterialExpressionParticleSubUV", "props": {"Texture": {"path": "Pkg.Fire"}}}}
@@ -431,7 +437,7 @@ mod tests {
         for raw in [true, false] {
             let c = matprog::compile_with(&mat, &|_| matprog::TexInfo { unpack: None, pwl: true, raw, clamp: 0 });
             for mesh in [false, true] {
-                let src = shader::module_source(&c, mesh);
+                let src = particle_source(&c, mesh);
                 assert_eq!(src.contains("xe_pwl_raw(textureSample"), raw);
                 spirv(&src).unwrap();
             }

@@ -42,6 +42,7 @@ REXCVAR_DEFINE_STRING(render_scale, "auto", "bots",
                       "Render resolution as a multiple of the back buffer (auto, 3, 2.25, 2, 1.5, 1.25, 1, 0.75, "
                       "0.667, 0.5); auto is 2/3 on Intel GPUs, else 1");
 REXCVAR_DEFINE_STRING(msaa, "off", "bots/Display", "New renderer multisampling: off, 2x, 4x, 2x-sgssaa or 4x-sgssaa");
+REXCVAR_DEFINE_INT32(anisotropic_filtering, 4, "bots/Display", "Anisotropic filtering for the new renderer: 0, 2, 4, 8 or 16");
 REXCVAR_DEFINE_STRING(anti_aliasing, "smaa", "bots",
                       "Smooths jagged edges in the new renderer (off, fxaa, smaa). Read by the renderer every frame; "
                       "the pre-1.0 renderer ignores it");

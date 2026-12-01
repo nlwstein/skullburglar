@@ -151,6 +151,7 @@ pub struct N1Applied {
     /// The size of the last frame's view rectangle: the render resolution.
     pub render_w: u32,
     pub render_h: u32,
+    pub anisotropic_filtering: f32,
 }
 
 /// Fills `out` with the settings as the last `n1_record` applied them. Returns 0, or -1 when `r` or `out` is null.
@@ -187,6 +188,7 @@ pub struct N1Target {
     pub clear_color: [f32; 4],
     pub ambient_occlusion_strength: f32,
     pub high_character_shadows: u32,
+    pub anisotropic_filtering: u32,
 }
 
 /// One primitive this frame: handles from `n1_mesh` / `n1_light` (or N1_NONE), and a range in the frame's material
@@ -1750,6 +1752,7 @@ pub unsafe extern "C" fn n1_record(
             clear: (t.clear != 0).then_some(t.clear_color),
             ambient_occlusion_strength: t.ambient_occlusion_strength,
             high_character_shadows: t.high_character_shadows != 0,
+            anisotropic_filtering: t.anisotropic_filtering,
         };
         i.env_map.clear();
         for p in &i.env_paths {

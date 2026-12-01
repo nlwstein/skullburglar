@@ -200,6 +200,7 @@ struct Slot {
 /// `Coalesced.ini`). Its texture groups (`TEXTUREGROUP_*`) set no `MinMagFilter`/`MipFilter` of their own, so every
 /// group takes the engine default (anisotropic) and the same cap; no group is filtered differently.
 const GAME_MAX_ANISO: f32 = 4.0;
+const ANISO_OPTIONS: [u32; 5] = [0, 2, 4, 8, 16];
 
 /// Anisotropy for the material sampler: `BOTS_N1_ANISO` (`0`/`1` off, `2`..`16` the cap) or, unset or not a number,
 /// the game's own `GAME_MAX_ANISO`; limited to what the device offers. 0.0 means plain trilinear.
@@ -231,6 +232,7 @@ pub struct Target {
     pub clear: Option<[f32; 4]>,
     pub ambient_occlusion_strength: f32,
     pub high_character_shadows: bool,
+    pub anisotropic_filtering: u32,
 }
 
 /// Static vertex as the matdef shader reads it (60 bytes).
@@ -530,7 +532,7 @@ pub struct Renderer {
     /// B-267: a wall clock for post materials that animate while the game is paused (the death screen).
     post_real0: std::time::Instant,
     pub pipe_pending: u32,
-    sampler: vk::Sampler,
+    material_samplers: [(f32, vk::Sampler); ANISO_OPTIONS.len()],
     lm_sampler: vk::Sampler,
     post_sampler: vk::Sampler,
     pools: Vec<vk::DescriptorPool>,
@@ -771,6 +773,7 @@ impl Renderer {
             set0.push(b(9, vk::DescriptorType::SAMPLER, fr));
             // B-327: the scene depth, for materials with a soft edge (read in the read-only-depth pass).
             set0.push(b(10, vk::DescriptorType::SAMPLED_IMAGE, fr));
+            set0.push(b(11, vk::DescriptorType::SAMPLER, fr));
             let set0_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&set0),
                 None,
@@ -816,17 +819,9 @@ impl Renderer {
             // The material sampler filters anisotropically like the Pre-1.0 renderer, which takes the level from the
             // game's fetch constants (`GAME_MAX_ANISO`); without it, ground seen at a grazing angle picks a blurry mip
             // and smears along the view direction (GitHub #45, #24). Lightmap and post samplers stay trilinear.
-            let aniso = aniso_level(
-                std::env::var("BOTS_N1_ANISO").ok().as_deref(),
-                instance.get_physical_device_features(ctx.physical_device).sampler_anisotropy == vk::TRUE,
-                instance.get_physical_device_properties(ctx.physical_device).limits.max_sampler_anisotropy,
-            );
-            n1log!(
-                log::INFO,
-                "summary: n1: texture filtering: {} (device maximum {}x)",
-                if aniso > 1.0 { format!("anisotropic {aniso}x") } else { "trilinear (no anisotropy)".to_string() },
-                instance.get_physical_device_properties(ctx.physical_device).limits.max_sampler_anisotropy
-            );
+            let aniso_override = std::env::var("BOTS_N1_ANISO").ok().filter(|v| v.trim().parse::<f32>().is_ok_and(f32::is_finite));
+            let aniso_supported = instance.get_physical_device_features(ctx.physical_device).sampler_anisotropy == vk::TRUE;
+            let device_max_aniso = instance.get_physical_device_properties(ctx.physical_device).limits.max_sampler_anisotropy;
             let mk_sampler = |addr, aniso: f32| {
                 let mut info = vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
@@ -841,7 +836,13 @@ impl Renderer {
                 }
                 device.create_sampler(&info, None)
             };
-            let sampler = mk_sampler(vk::SamplerAddressMode::REPEAT, aniso)?;
+            // Bind the chosen sampler in each frame's set. Materials can stay bound while frames are in flight.
+            let mut material_samplers = [(0.0, vk::Sampler::null()); ANISO_OPTIONS.len()];
+            for (slot, option) in material_samplers.iter_mut().zip(ANISO_OPTIONS) {
+                let requested = option.to_string();
+                let aniso = aniso_level(aniso_override.as_deref().or(Some(&requested)), aniso_supported, device_max_aniso);
+                *slot = (aniso, mk_sampler(vk::SamplerAddressMode::REPEAT, aniso)?);
+            }
             let lm_sampler = mk_sampler(vk::SamplerAddressMode::CLAMP_TO_EDGE, 0.0)?;
             let post_sampler = mk_sampler(vk::SamplerAddressMode::CLAMP_TO_EDGE, 0.0)?;
             // B-332: one entry point per module on Adreno (`shaders::split_entries`); BOTS_N1_SPLIT_ENTRIES=1/0 forces it.
@@ -934,7 +935,7 @@ impl Renderer {
                 post_mats_last: Vec::new(),
                 post_real0: std::time::Instant::now(),
                 pipe_pending: 0,
-                sampler,
+                material_samplers,
                 lm_sampler,
                 post_sampler,
                 pools: Vec::new(),
@@ -1628,11 +1629,6 @@ impl Renderer {
                 (self.materials.len() as u32 - 1, set, b)
             }
         };
-        let si = [vk::DescriptorImageInfo {
-            sampler: self.sampler,
-            image_view: vk::ImageView::null(),
-            image_layout: vk::ImageLayout::UNDEFINED,
-        }];
         let bi = [vk::DescriptorBufferInfo {
             buffer: pbuf,
             offset: 0,
@@ -1657,11 +1653,6 @@ impl Renderer {
             })
             .collect();
         let mut writes = vec![
-            vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(0)
-                .descriptor_type(vk::DescriptorType::SAMPLER)
-                .image_info(&si),
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
                 .dst_binding(1)
@@ -2643,6 +2634,8 @@ impl Renderer {
             let prepared = self.prepare_ao(si, ao_at, rw, rh, target.ambient_occlusion_strength, &globals);
             self.ao_gate.resolve(prepared)
         };
+        let aniso_index = ANISO_OPTIONS.iter().position(|&level| level == target.anisotropic_filtering).unwrap_or(2);
+        let (anisotropic_filtering, material_sampler) = self.material_samplers[aniso_index];
         self.applied = crate::N1Applied {
             valid: 1,
             aa_mode: aa_plan.mode as u32,
@@ -2653,6 +2646,7 @@ impl Renderer {
             pause_blur: 0,
             render_w: rw,
             render_h: rh,
+            anisotropic_filtering,
         };
         let post_on = self.knobs.post;
         let pp = &self.lighting.post;
@@ -2942,6 +2936,7 @@ impl Renderer {
                 image_view: vk::ImageView::null(),
                 image_layout: vk::ImageLayout::UNDEFINED,
             }];
+            let msmp = [vk::DescriptorImageInfo { sampler: material_sampler, ..Default::default() }];
             let mut writes = writes;
             let dimg = [vk::DescriptorImageInfo {
                 sampler: vk::Sampler::null(),
@@ -2968,6 +2963,13 @@ impl Renderer {
                     .dst_binding(9)
                     .descriptor_type(vk::DescriptorType::SAMPLER)
                     .image_info(&ssmp),
+            );
+            writes.push(
+                vk::WriteDescriptorSet::default()
+                    .dst_set(s.set)
+                    .dst_binding(11)
+                    .descriptor_type(vk::DescriptorType::SAMPLER)
+                    .image_info(&msmp),
             );
             unsafe { self.device.update_descriptor_sets(&writes, &[]) };
         }
@@ -3052,7 +3054,7 @@ impl Renderer {
                     image_layout: vk::ImageLayout::UNDEFINED,
                 }];
                 let wrap = [vk::DescriptorImageInfo {
-                    sampler: self.sampler,
+                    sampler: material_sampler,
                     image_view: vk::ImageView::null(),
                     image_layout: vk::ImageLayout::UNDEFINED,
                 }];
@@ -3135,12 +3137,12 @@ impl Renderer {
         let late_pass = pg_sprites || self.draws.iter().any(|dr| dr.key.soft);
         let pg_meshes = pf.has_meshes();
         if pg_sprites || pg_meshes {
-            self.pg_stage(si, &pf, view_proj, eye, rw, rh)?;
+            self.pg_stage(si, &pf, view_proj, eye, rw, rh, material_sampler)?;
         }
         self.laps.lap("pg_stage");
         // Trees (B-187).
         let tf = std::mem::take(&mut self.tframe);
-        self.tg_stage(si, &tf, &globals, &pf)?;
+        self.tg_stage(si, &tf, &globals, &pf, material_sampler)?;
         self.laps.lap("tg_stage");
         // Pipelines are built by the startup step and the workers; this frame draws what is ready.
         self.pipe_pending = self.store.backlog() as u32;
@@ -4425,7 +4427,10 @@ impl Drop for Renderer {
                 self.device.destroy_descriptor_pool(p, None);
             }
             self.store.destroy();
-            for s in [self.sampler, self.lm_sampler, self.post_sampler] {
+            for (_, s) in self.material_samplers {
+                self.device.destroy_sampler(s, None);
+            }
+            for s in [self.lm_sampler, self.post_sampler] {
                 self.device.destroy_sampler(s, None);
             }
             self.device.destroy_pipeline_layout(self.post_pipe_layout, None);
