@@ -12,7 +12,7 @@ struct Instance {
     sc0: vec4<f32>,       // RGB scale per light coefficient (vertex light or lightmap)
     sc1: vec4<f32>,
     sc2: vec4<f32>,
-    lm_xf: vec4<f32>,     // lightmap uv = uv1 * xy + zw
+    lm_xf: vec4<f32>,     // lightmap uv scale and bias
 };
 
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -47,6 +47,7 @@ struct VOut {
     @location(6) {{SCENE_INTERPOLATION}}l1: vec3<f32>,
     @location(7) {{SCENE_INTERPOLATION}}l2: vec3<f32>,
     @location(8) @interpolate(flat) inst: u32,
+    @location(9) {{SCENE_INTERPOLATION}}uv2_lm: vec4<f32>,
 };
 
 // B-235: Xenos's piecewise-linear gamma-to-linear curve on a raw (UNORM) sample, for textures the original fetches with
@@ -99,6 +100,7 @@ fn light_at(idx: u32) -> vec3<f32> {
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan: vec4<f32>,
       @location(3) uv0: vec2<f32>, @location(4) uv1: vec2<f32>, @location(5) col: vec4<f32>,
+      @location(6) uv2_lm: vec4<f32>,
       @builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let inst = instances[ii];
     var o: VOut;
@@ -108,9 +110,8 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
     let m3 = mat3x3<f32>(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz);
     o.nrm = normalize(m3 * nrm);
     o.tan = vec4<f32>(normalize(m3 * tan.xyz), tan.w);
-    var uv1v = uv1;
-    if (inst.flags == 2u) { uv1v = uv1 * inst.lm_xf.xy + inst.lm_xf.zw; }
-    o.uv = vec4<f32>(uv0, uv1v);
+    o.uv = vec4<f32>(uv0, uv1);
+    o.uv2_lm = vec4<f32>(uv2_lm.xy, uv2_lm.zw * inst.lm_xf.xy + inst.lm_xf.zw);
     o.vcol = vcol_map(col);
     o.l0 = vec3<f32>(0.0); o.l1 = vec3<f32>(0.0); o.l2 = vec3<f32>(0.0);
     if (LM_ON && inst.flags == 1u) {
@@ -126,6 +127,7 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
 struct FragIn {
     uv0: vec2<f32>,
     uv1: vec2<f32>,
+    uv2: vec2<f32>,
     vcol: vec4<f32>,
     view: vec3<f32>,
     nrm: vec3<f32>,
@@ -237,6 +239,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
     var fi: FragIn;
     fi.uv0 = i.uv.xy;
     fi.uv1 = i.uv.zw;
+    fi.uv2 = i.uv2_lm.xy;
     fi.vcol = i.vcol;
     fi.view = V;
     fi.nrm = N;
@@ -279,9 +282,9 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
         irr = dir_light(i.l0, i.l1, i.l2, nts) * g.tune.z;
         sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0);
     } else if (inst.flags == 2u) {
-        let c0 = lm_sample(lm0, i.uv.zw) * inst.sc0.xyz;
-        let c1 = lm_sample(lm1, i.uv.zw) * inst.sc1.xyz;
-        let c2 = lm_sample(lm2, i.uv.zw) * inst.sc2.xyz;
+        let c0 = lm_sample(lm0, i.uv2_lm.zw) * inst.sc0.xyz;
+        let c1 = lm_sample(lm1, i.uv2_lm.zw) * inst.sc1.xyz;
+        let c2 = lm_sample(lm2, i.uv2_lm.zw) * inst.sc2.xyz;
         irr = dir_light(c0, c1, c2, nts) * g.tune.x;
         sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0);
     } else {

@@ -114,6 +114,8 @@ pub struct MeshDesc<'a> {
     pub normals: &'a [[f32; 3]],
     pub tangents: &'a [[f32; 4]],
     pub uv1: &'a [[f32; 2]],
+    pub uv2: &'a [[f32; 2]],
+    pub lm_uv: &'a [[f32; 2]],
     /// Bytes in file order (A, R, G, B).
     pub colors: &'a [[u8; 4]],
     pub indices: &'a [u32],

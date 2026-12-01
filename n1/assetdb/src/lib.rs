@@ -136,8 +136,12 @@ pub struct MeshAsset {
     pub tangents: Vec<[f32; 4]>,
     /// Vertex colours, bytes in file order (A, R, G, B); white when the mesh has none.
     pub colors: Vec<[u8; 4]>,
-    /// Second UV set (lightmap coordinates); zeros when absent.
+    /// Second material UV set (first is repeated for single sets).
     pub uv1: Vec<[f32; 2]>,
+    /// Third material UV set (repeat the last set if the mesh has fewer than three).
+    pub uv2: Vec<[f32; 2]>,
+    /// UV set selected by the mesh's LightMapCoordinateIndex.
+    pub lm_uv: Vec<[f32; 2]>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -164,7 +168,7 @@ pub enum ComponentLight {
     /// Per-vertex directional light: three FColor words per vertex (bytes A, R, G, B) and an RGB scale per word.
     Dir { words: Vec<u32>, scale: [[f32; 3]; 3] },
     /// 2D lightmap: three LightMapTexture2D exports (level package, export index), a scale per coefficient and the
-    /// UV1 transform (uv = uv1 * coord_scale + coord_bias).
+    /// Lightmap atlas transform (uv = lm_uv * coord_scale + coord_bias).
     Map {
         textures: [Option<(String, i32)>; 3],
         scale: [[f32; 3]; 3],
@@ -664,18 +668,22 @@ impl AssetDb {
         // floor of chapter 32215 has three sets and index 2: with set 1 its lightmap was sampled at the wrong places (hard black
         // wedges and shadows where the Pre-1.0 renderer is sunlit).
         let lm_set = lightmap_coord_set(&pkg, idx, l.uvs.len());
-        let mut uv1 = l.uvs.get(lm_set).cloned().unwrap_or_default();
-        uv1.resize(nv, [0.0, 0.0]);
+        let mut lm_uv = l.uvs.get(lm_set).cloned().unwrap_or_default();
+        lm_uv.resize(nv, [0.0, 0.0]);
+        // The local vertex factory repeats the last stream for any material coordinate the mesh doesn't have.
+        let [uvs, uv1, uv2] = std::array::from_fn(|set| {
+            let mut uv = l.uvs.get(set).or_else(|| l.uvs.last()).cloned().unwrap_or_default();
+            uv.resize(nv, [0.0, 0.0]);
+            uv
+        });
         let m = MeshAsset {
             name: path.to_string(),
             tangents: fit(l.tangents.clone()),
             colors,
             uv1,
-            uvs: l
-                .uvs
-                .first()
-                .cloned()
-                .unwrap_or_else(|| vec![[0.0, 0.0]; nv]),
+            uv2,
+            lm_uv,
+            uvs,
             positions: l.positions,
             normals: l.normals,
             indices: l.indices.iter().map(|&i| i as u32).collect(),
@@ -1397,7 +1405,7 @@ fn pick_coord_set(index: i32, sets: usize) -> usize {
     }
 }
 
-const MESH_MAGIC: u32 = 0x4853_4D33; // "3MSH" (B-398: uv1 is the mesh's lightmap coordinate set, not always set 1); "2MSH": + tangents, colours, uv1
+const MESH_MAGIC: u32 = 0x4853_4D35; // "5MSH": add material UV2
 const TEX_MAGIC: u32 = 0x5845_5432; // + normal, unpack
 const TEX_MAGIC2: u32 = 0x5845_5433; // same layout; small packed-mip textures decoded from the right place (B-292)
 const TEX_MAGIC3: u32 = 0x5845_5434; // + AddressX/AddressY after the unpack range (B-324)
@@ -1576,6 +1584,12 @@ fn encode_mesh(m: &MeshAsset) -> Vec<u8> {
     for i in 0..m.positions.len() {
         m.uv1.get(i).copied().unwrap_or([0.0; 2]).iter().for_each(|&v| w.f32(v));
     }
+    for i in 0..m.positions.len() {
+        m.lm_uv.get(i).copied().unwrap_or([0.0; 2]).iter().for_each(|&v| w.f32(v));
+    }
+    for i in 0..m.positions.len() {
+        m.uv2.get(i).copied().unwrap_or([0.0; 2]).iter().for_each(|&v| w.f32(v));
+    }
     w.0
 }
 
@@ -1611,11 +1625,15 @@ fn decode_mesh(name: &str, b: &[u8]) -> Result<MeshAsset> {
     let tangents = (0..nv).map(|_| Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?])).collect::<Result<Vec<_>>>()?;
     let colors = (0..nv).map(|_| Ok(<[u8; 4]>::try_from(r.take(4)?)?)).collect::<Result<Vec<_>>>()?;
     let uv1 = (0..nv).map(|_| Ok([r.f32()?, r.f32()?])).collect::<Result<Vec<_>>>()?;
+    let lm_uv = (0..nv).map(|_| Ok([r.f32()?, r.f32()?])).collect::<Result<Vec<_>>>()?;
+    let uv2 = (0..nv).map(|_| Ok([r.f32()?, r.f32()?])).collect::<Result<Vec<_>>>()?;
     Ok(MeshAsset {
         name: name.to_string(),
         tangents,
         colors,
         uv1,
+        uv2,
+        lm_uv,
         positions,
         normals,
         uvs,

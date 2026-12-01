@@ -911,6 +911,7 @@ impl Store {
                     attr(3, vk::Format::R32G32_SFLOAT, 40),
                     attr(4, vk::Format::R32G32_SFLOAT, 48),
                     attr(5, vk::Format::R8G8B8A8_UNORM, 56),
+                    attr(6, vk::Format::R32G32B32A32_SFLOAT, 60),
                 ]
             };
             let vi = vk::PipelineVertexInputStateCreateInfo::default()

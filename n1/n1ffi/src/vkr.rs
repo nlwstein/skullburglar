@@ -237,7 +237,7 @@ pub struct Target {
     pub depth_of_field: bool,
 }
 
-/// Static vertex as the matdef shader reads it (60 bytes).
+/// Static vertex as the matdef shader reads it (76 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
@@ -247,6 +247,8 @@ pub struct Vertex {
     pub uv0: [f32; 2],
     pub uv1: [f32; 2],
     pub col: [u8; 4],
+    pub uv2: [f32; 2],
+    pub lm_uv: [f32; 2],
 }
 
 /// matdef `Instance` (144 bytes).
@@ -4047,6 +4049,8 @@ impl Renderer {
                     uv0: m.uvs.get(i).copied().unwrap_or([0.0, 0.0]),
                     uv1: m.uv1.get(i).copied().unwrap_or([0.0, 0.0]),
                     col: m.colors.get(i).copied().unwrap_or([255; 4]),
+                    uv2: m.uv2.get(i).copied().unwrap_or([0.0, 0.0]),
+                    lm_uv: m.lm_uv.get(i).copied().unwrap_or([0.0, 0.0]),
                 }
             })
             .collect();
@@ -4298,6 +4302,8 @@ impl Backend for Renderer {
                     positions: &[[0.0; 3]],
                     uvs: &[],
                     uv1: &[],
+                    uv2: &[],
+                    lm_uv: &[],
                     normals: &[],
                     tangents: &[],
                     colors: &[],

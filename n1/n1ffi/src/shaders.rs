@@ -42,6 +42,7 @@ fn vs_skin(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2
         o.tan = vec4<f32>(normalize(cross(a, n)), 1.0);
     }
     o.uv = vec4<f32>(uv, uv);
+    o.uv2_lm = vec4<f32>(uv, 0.0, 0.0);
     o.vcol = vec4<f32>(1.0);
     o.l0 = vec3<f32>(0.0); o.l1 = vec3<f32>(0.0); o.l2 = vec3<f32>(0.0);
     o.inst = ii;

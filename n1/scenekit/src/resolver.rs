@@ -746,6 +746,8 @@ impl Resolver {
             normals: &m.normals,
             tangents: &m.tangents,
             uv1: &m.uv1,
+            uv2: &m.uv2,
+            lm_uv: &m.lm_uv,
             colors: &m.colors,
             indices: &m.indices,
             sections: &sections,
