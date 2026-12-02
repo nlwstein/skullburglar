@@ -308,17 +308,21 @@ impl Stream {
                 // Without dynamic cull state every combination is its own pipeline.
                 let culls: &[u8] = if s.dyn_cull { &[0] } else { &[0, 1, 2, 3] };
                 for &cull in culls {
-                    s.build_scene_pipe(
-                        SceneKey {
-                            shader,
-                            blend,
-                            depth_read_only: crate::store::scene_depth_read_only(e.plan.c.soft, blend),
-                            skin,
-                            cull,
-                            masks: false,
-                        },
-                        Origin::Startup,
-                    );
+                    // Static meshes also get the `fs` variant (cached static lights reach them): without it the first
+                    // visit to a lit material compiled it in play and drew that material unlit until it was ready.
+                    for &masks in static_light_variants(skin) {
+                        s.build_scene_pipe(
+                            SceneKey {
+                                shader,
+                                blend,
+                                depth_read_only: crate::store::scene_depth_read_only(e.plan.c.soft, blend),
+                                skin,
+                                cull,
+                                masks,
+                            },
+                            Origin::Startup,
+                        );
+                    }
                 }
             }
             prog.done.fetch_add(1, Relaxed);
@@ -448,6 +452,12 @@ mod tests {
         assert_eq!(done.load(Relaxed), 2, "both units counted, so wait_done returns");
         assert_eq!(missing.load(Relaxed), 1);
         assert!(!built);
+    }
+
+    #[test]
+    fn static_pipelines_are_built_with_and_without_the_cached_light_code() {
+        assert_eq!(static_light_variants(false), &[false, true]);
+        assert_eq!(static_light_variants(true), &[false]);
     }
 
     #[test]
@@ -641,6 +651,12 @@ fn enumerate_and_build(store: &Arc<Store>, db: &AssetDb, o: &Opts, prog: &Arc<Pr
     }
 }
 
+/// The fragment variants a scene pipeline is built in at startup: `fs_nomask` (false) always, and the `fs` variant with the
+/// cached static light code (true) for static meshes, the only draws that carry cached lights (skinned draws never do).
+fn static_light_variants(skin: bool) -> &'static [bool] {
+    if skin { &[false] } else { &[false, true] }
+}
+
 fn plan_clone(p: &plan::Plan) -> plan::Plan {
     plan::Plan { c: p.c.clone(), flags: p.flags, blend: p.blend, two_sided: p.two_sided, key: p.key }
 }
@@ -664,6 +680,11 @@ fn run(store: &Arc<Store>, jobs: Jobs, prog: &Arc<Progress>) -> u32 {
                         let culls: &[u8] = if dyn_cull { &[0] } else { &[0, 1, 2, 3] };
                         for &cull in culls {
                             s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, masks }, Origin::Startup);
+                            // The `fs` twin of every static pipeline (see `Stream::want_scene`); a pipeline that is
+                            // already built is not built twice.
+                            if !skin && !masks {
+                                s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, masks: true }, Origin::Startup);
+                            }
                         }
                     }
                     prog.done.fetch_add(1, Relaxed);
