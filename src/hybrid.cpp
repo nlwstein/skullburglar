@@ -54,6 +54,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <thread>
 
@@ -74,6 +75,9 @@
 extern "C" void __imp__sub_82BB3230(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_82BB3128(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_82BB1E78(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_82C6D220(PPCContext& __restrict ctx, uint8_t* base);  // FMeshLightingDrawingPolicyFactory::AddStaticMesh
+extern "C" void __imp__sub_82BCEB18(PPCContext& __restrict ctx, uint8_t* base);  // FStaticMesh::RemoveFromDrawLists
+extern "C" void __imp__sub_82BCE128(PPCContext& __restrict ctx, uint8_t* base);  // FLightPrimitiveInteraction destructor
 extern "C" void sub_82BAD738(PPCContext& __restrict ctx, uint8_t* base);  // FSceneRenderer::InitViews
 extern "C" void sub_82BB1958(PPCContext& __restrict ctx, uint8_t* base);  // per visible primitive: LastRenderTime
 extern "C" void sub_8231FA50(PPCContext& __restrict ctx, uint8_t* base);  // D3D: make ring space, returns ring ptr
@@ -117,6 +121,88 @@ void Store(uint8_t* base, uint32_t address, uint32_t value) {
   std::memcpy(Raw(base, address), &value, 4);
 }
 bool Readable(uint32_t a) { return a >= 0x40000000u && a < 0xFFFF0000u && !(a & 3); }
+
+// Retail AddStaticMesh (82c6d220) returns the DPG policy's ELightInteractionType. That is
+// after the guest has picked its receivers and excluded materials it can't light in this pass.
+constexpr uint32_t kUncachedLight = 4;
+constexpr uint32_t kMeshMinDistSq = 0xd0, kMeshPrimitive = 0xd8;  // read together in InitViews
+constexpr uint32_t kPrimitiveMeshes = 0x14;  // FPrimitiveSceneInfo::StaticMeshes, TIndirectArray
+constexpr uint32_t kInteractionLight = 0x0c, kInteractionPrimitive = 0x10;
+constexpr uint32_t kLightGuid = 0x14, kLightEnvironment = 0x118;
+
+struct UnmaskedMeshLight {
+  uint32_t scene, light;
+  HybridUnmaskedLight receiver;
+};
+
+// Registration and removal both run on UE3's render thread, before or between scene commands.
+std::unordered_map<uint32_t, std::vector<UnmaskedMeshLight>> g_unmasked_meshes;
+uint32_t g_unmasked_scene = 0;
+bool g_unmasked_dirty = false;
+
+void RememberUnmaskedLight(uint8_t* base, uint32_t scene, uint32_t mesh, uint32_t light) {
+  if (U32(base, light + kLightEnvironment) || F32(base, mesh + kMeshMinDistSq) != 0.0f) return;
+  const uint32_t primitive = U32(base, mesh + kMeshPrimitive);
+  if (!Readable(primitive)) return;
+  const uint32_t meshes = U32(base, primitive + kPrimitiveMeshes);
+  const uint32_t count = U32(base, primitive + kPrimitiveMeshes + 4);
+  // LOD0 starts at distance zero. The primitive's own array also excludes decal draw meshes.
+  if (!Readable(meshes)) return;
+  bool belongs = false;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (U32(base, meshes + 4 * i) == mesh) {
+      belongs = true;
+      break;
+    }
+  }
+  if (!belongs) return;
+  auto& links = g_unmasked_meshes[mesh];
+  if (std::any_of(links.begin(), links.end(), [light](const auto& link) { return link.light == light; })) return;
+  UnmaskedMeshLight& link = links.emplace_back();
+  link.scene = scene;
+  link.light = light;
+  link.receiver.receiver = primitive;
+  for (uint32_t i = 0; i < 4; ++i) link.receiver.guid[i] = U32(base, light + kLightGuid + 4 * i);
+  g_unmasked_dirty = true;
+}
+
+void ForgetLightInteraction(uint8_t* base, uint32_t interaction) {
+  const uint32_t light = U32(base, interaction + kInteractionLight);
+  const uint32_t primitive = U32(base, interaction + kInteractionPrimitive);
+  const uint32_t meshes = U32(base, primitive + kPrimitiveMeshes);
+  const uint32_t count = U32(base, primitive + kPrimitiveMeshes + 4);
+  if (!Readable(meshes)) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto it = g_unmasked_meshes.find(U32(base, meshes + 4 * i));
+    if (it == g_unmasked_meshes.end()) continue;
+    g_unmasked_dirty |= std::erase_if(it->second, [light](const auto& link) { return link.light == light; }) != 0;
+    if (it->second.empty()) g_unmasked_meshes.erase(it);
+  }
+}
+
+void PublishUnmaskedLights(uint8_t* base, uint32_t renderer) {
+  if (g_state.fill.load(std::memory_order_relaxed) != 4) return;
+  const uint32_t scene = U32(base, renderer);  // FSceneRenderer::Scene
+  if (!g_unmasked_dirty && scene == g_unmasked_scene) return;
+  g_unmasked_scene = scene;
+  g_unmasked_dirty = false;
+  std::vector<HybridUnmaskedLight> receivers;
+  for (const auto& [mesh, links] : g_unmasked_meshes) {
+    for (const auto& link : links) {
+      if (link.scene == scene) receivers.push_back(link.receiver);
+    }
+  }
+  // A component may register several sections with the same light.
+  std::sort(receivers.begin(), receivers.end(), [](const auto& a, const auto& b) {
+    return a.receiver == b.receiver ? a.guid < b.guid : a.receiver < b.receiver;
+  });
+  receivers.erase(std::unique(receivers.begin(), receivers.end()), receivers.end());
+  std::lock_guard lock(g_state.scene_mutex);
+  if (g_state.unmasked_lights != receivers) {
+    g_state.unmasked_lights.swap(receivers);
+    ++g_state.unmasked_light_revision;
+  }
+}
 
 int EnvInt(const char* name, int fallback) {
   const char* v = std::getenv(name);
@@ -705,8 +791,25 @@ extern "C" void sub_82D3E358(PPCContext& __restrict ctx, uint8_t* base) {
   BoundedQueryWait(ctx, base, limit_ms);
 }
 
+extern "C" void sub_82C6D220(PPCContext& __restrict ctx, uint8_t* base) {
+  const uint32_t scene = ctx.r3.u32, mesh = ctx.r4.u32, light = ctx.r5.u32;
+  __imp__sub_82C6D220(ctx, base);
+  if (ctx.r3.u32 == kUncachedLight) RememberUnmaskedLight(base, scene, mesh, light);
+}
+
+extern "C" void sub_82BCEB18(PPCContext& __restrict ctx, uint8_t* base) {
+  g_unmasked_dirty |= g_unmasked_meshes.erase(ctx.r3.u32) != 0;
+  __imp__sub_82BCEB18(ctx, base);
+}
+
+extern "C" void sub_82BCE128(PPCContext& __restrict ctx, uint8_t* base) {
+  if (!g_unmasked_meshes.empty()) ForgetLightInteraction(base, ctx.r3.u32);
+  __imp__sub_82BCE128(ctx, base);
+}
+
 // FSceneRenderer::Render(), render thread.
 extern "C" void sub_82BB1E78(PPCContext& __restrict ctx, uint8_t* base) {
+  const uint32_t renderer = ctx.r3.u32;
   // Leaving mode 2: its InitViews calls took queries for primitives that no drawing then issued, so the first real
   // frames' InitViews would wait on them forever too. Answer queries for two real frames, until fresh ones exist.
   static int last_suppress = 0, answer_frames = 0;
@@ -747,7 +850,6 @@ extern "C" void sub_82BB1E78(PPCContext& __restrict ctx, uint8_t* base) {
     // "recently rendered"), so mode 1 freezes them; mode 2 measures what keeping them costs.
     if (suppress == 2) {
       const auto start = std::chrono::steady_clock::now();
-      const uint32_t renderer = ctx.r3.u32;
       PPCContext saved = ctx;
       t_suppressed_visibility = true;
       t_render_skipped = true;
@@ -763,7 +865,10 @@ extern "C" void sub_82BB1E78(PPCContext& __restrict ctx, uint8_t* base) {
       g_stats.visibility_ms += ms;
     }
     bool marker = g_state.fill.load(std::memory_order_relaxed) != 0 && t_render_seq != 0;
-    if (marker) EmitMarker(ctx, base, t_render_seq);
+    if (marker) {
+      PublishUnmaskedLights(base, renderer);
+      EmitMarker(ctx, base, t_render_seq);
+    }
     if (TraceBudget() > 0) REXLOG_INFO("hybrid trace: render suppressed, seq {}, marker {}", t_render_seq, marker);
     std::lock_guard lock(g_stats_mutex);
     ++g_stats.suppressed;
@@ -794,7 +899,10 @@ extern "C" void sub_82BB1E78(PPCContext& __restrict ctx, uint8_t* base) {
   const bool marker =
       (skip_scene || fill_now == 3 || (fill_now == 4 && (capturing || g_state.dual.load(std::memory_order_relaxed)))) &&
       t_render_seq != 0;
-  if (marker) EmitMarker(ctx, base, t_render_seq);
+  if (marker) {
+    PublishUnmaskedLights(base, renderer);
+    EmitMarker(ctx, base, t_render_seq);
+  }
   if (TraceBudget() > 0)
     REXLOG_INFO("hybrid trace: render by the game (suppress {}, capturing {}), seq {}, marker {}", suppress_now, capturing,
                 t_render_seq, marker);

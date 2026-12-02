@@ -65,9 +65,10 @@ fn view_z(px: vec2<i32>) -> f32 {
     return select(1.0e7, p.dof2.z / d, d > 0.0);
 }
 
-// The uber effect's blur amount at distance z.
-fn blur_amount(z: f32) -> f32 {
-    let dz = z - p.dof.x;
+// The uber effect's blur amount at this pixel. A bloom-only pass can skip the depth read.
+fn blur_amount(px: vec2<i32>) -> f32 {
+    if (all(p.dof2.xy == vec2<f32>(0.0))) { return 0.0; }
+    let dz = view_z(px) - p.dof.x;
     let m = select(p.dof2.y, p.dof2.x, dz < 0.0);
     let f = pow(max(clamp(abs(dz) * p.dof.y, 0.0, 1.0), 1e-4), p.dof.z);
     return min(m, f);
@@ -103,7 +104,7 @@ fn fs_down(i: VOut) -> @location(0) vec4<f32> {
         for (var x = 0; x < 4; x++) {
             let q = min(base + vec2<i32>(x, y), lim);
             let c = textureLoad(src, q, 0).rgb;
-            let u = blur_amount(view_z(q));
+            let u = blur_amount(q);
             let b = select(0.0, 1.0, any(c > vec3<f32>(p.a.y)));
             acc += vec4<f32>((u + p.a.x * b) * c, u);
         }
@@ -352,7 +353,7 @@ fn god_depth_fade(z: f32) -> f32 {
 fn composite(px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
     var c = textureLoad(src, px, 0).rgb;
     if (p.comp.z > 0.5) {
-        let u = blur_amount(view_z(px));
+        let u = blur_amount(px);
         let a = textureSample(bloom, smp, uv);
         c = (c * (1.0 - u) + a.rgb) / max(a.a + (1.0 - u), 1e-4);
         if (p.comp.x != 0.0) {

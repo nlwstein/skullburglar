@@ -139,6 +139,7 @@ struct N1Host {
   std::vector<float> quad_rows;  // B-229 single-quad debug: the kept particles' rows
   uint64_t quad_logged = 0;      // scene frame of the last "hybrid quad" log line
   std::vector<N1Instance> instances;
+  uint64_t unmasked_light_revision = 0;
   std::vector<N1LiveMaterial> live_materials;
   std::vector<N1Decal> decals;
   std::vector<N1SkelInstance> skeletal;
@@ -624,6 +625,15 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
       host->wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
       ++host->waits, host->wait_timeouts += !got, host->wait_off = !got;
     }
+    if (host->unmasked_light_revision != state->unmasked_light_revision) {
+      std::vector<N1UnmaskedLight> lights;
+      lights.reserve(state->unmasked_lights.size());
+      for (const auto& l : state->unmasked_lights) {
+        lights.push_back({l.receiver, {l.guid[0], l.guid[1], l.guid[2], l.guid[3]}});
+      }
+      n1_set_unmasked_lights(host->r, lights.data(), uint32_t(lights.size()));
+      host->unmasked_light_revision = state->unmasked_light_revision;
+    }
     if (state->scene.frame > host->scene.frame) {
       std::swap(host->scene, state->scene), ++host->scenes;
       host->lighting_ms += host->scene.lighting_ms;  // every build, changed or not
@@ -644,6 +654,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     fb.sh_count = uint32_t(l.sh.size() / 27);
     fb.lights = reinterpret_cast<const N1FeedLight*>(l.lights.data());
     fb.sh = l.sh.data();
+    fb.light_guids = l.light_guids.empty() ? nullptr : l.light_guids.front().data();
     std::memcpy(&fb.fog, &l.fog, sizeof(fb.fog));
     std::memcpy(&fb.post, &l.post, sizeof(fb.post));
     if (l.has_fog_post && !l.post_materials.empty()) {  // consecutive paths, the count in post flags bits 24..27
@@ -694,6 +705,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     out.light = Handle(host->lights, in.light, host->r, n1_light);
     out.mesh = Handle(host->meshes, in.mesh, host->r, n1_mesh);
     out.env = Handle(host->envs, in.env, host->r, n1_env);
+    out.scene_info = in.scene_info;
     out.mat_offset = uint32_t(host->material_handles.size());
     out.mat_count = in.mat_count;
     for (uint32_t i = 0; i < in.mat_count; ++i)
@@ -900,6 +912,10 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   t.ambient_occlusion_strength = rex::cvar::Query<bool>("ambient_occlusion")
                                     ? float(std::clamp(rex::cvar::Query<double>("ambient_occlusion_strength"), 0.0, 6.0))
                                     : 0.0f;
+  t.high_character_shadows = rex::cvar::Query<bool>("high_character_shadows");
+  t.anisotropic_filtering = uint32_t(rex::cvar::Query<int32_t>("anisotropic_filtering"));
+  t.bloom = rex::cvar::Query<bool>("bloom");
+  t.depth_of_field = rex::cvar::Query<bool>("depth_of_field");
   t.view = target.view;
   t.layout = VK_IMAGE_LAYOUT_GENERAL;
   t.width = target.width, t.height = target.height;
@@ -1584,6 +1600,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.aspect_setting = GetFlagByName("aspect_ratio");
   g.fov_offset_setting = std::clamp(Query<double>("fov_offset"), 0.0, 40.0);
   g.anti_aliasing_setting = GetFlagByName("anti_aliasing");
+  g.anisotropic_filtering = Query<int32_t>("anisotropic_filtering");
   g.sharpening_setting = Query<double>("sharpening");
   g.msaa_setting = GetFlagByName("msaa");
   g.msaa_started = msaa_started_.empty() ? g.msaa_setting : msaa_started_;
@@ -1591,6 +1608,9 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.weapon_kick_setting = Query<double>("weapon_kick");
   g.ambient_occlusion_setting = Query<bool>("ambient_occlusion");
   g.ambient_occlusion_strength = std::clamp(Query<double>("ambient_occlusion_strength"), 0.0, 6.0);
+  g.high_character_shadows = Query<bool>("high_character_shadows");
+  g.bloom = Query<bool>("bloom");
+  g.depth_of_field = Query<bool>("depth_of_field");
   g.framerate_limit = Query<uint32_t>("framerate_limit");
   g.present_vsync = Query<bool>("present_vsync");
   for (const char* cvar : {"vulkan_allow_present_mode_immediate", "vulkan_allow_present_mode_mailbox",
@@ -1620,6 +1640,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
     if (n1_applied(host->r, &applied) == 0 && applied.valid) {
       g.n1_reported = true;
       g.n1_aa_mode = applied.aa_mode;
+      g.anisotropic_filtering = applied.anisotropic_filtering;
       g.n1_sharpen = double(applied.sharpen);
       g.n1_ao_active = applied.ao_active != 0;
       g.n1_ao_failed = applied.ao_failed != 0;

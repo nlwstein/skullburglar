@@ -484,11 +484,6 @@ impl Store {
             let fr = vk::ShaderStageFlags::FRAGMENT;
             let mut bindings = vec![
                 vk::DescriptorSetLayoutBinding::default()
-                    .binding(0)
-                    .descriptor_type(vk::DescriptorType::SAMPLER)
-                    .descriptor_count(1)
-                    .stage_flags(fr),
-                vk::DescriptorSetLayoutBinding::default()
                     .binding(1)
                     .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                     .descriptor_count(1)
@@ -916,6 +911,7 @@ impl Store {
                     attr(3, vk::Format::R32G32_SFLOAT, 40),
                     attr(4, vk::Format::R32G32_SFLOAT, 48),
                     attr(5, vk::Format::R8G8B8A8_UNORM, 56),
+                    attr(6, vk::Format::R32G32B32A32_SFLOAT, 60),
                 ]
             };
             let vi = vk::PipelineVertexInputStateCreateInfo::default()

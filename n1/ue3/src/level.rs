@@ -80,6 +80,74 @@ pub struct LightMap2D {
     pub coord_bias: [f32; 2],
 }
 
+#[derive(Debug)]
+pub enum ShadowSamples {
+    Texture { index: i32, scale: [f32; 2], bias: [f32; 2] },
+    Vertex(Vec<f32>),
+}
+
+#[derive(Debug)]
+pub struct ShadowMap {
+    pub guid: [u32; 4],
+    pub samples: ShadowSamples,
+}
+
+fn shadow_refs<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
+    let count = r.i32()?;
+    ensure!(count >= 0, "bad shadow map count {count}");
+    r.bytes(count as usize * 4)
+}
+
+fn guid(r: &mut Reader) -> Result<[u32; 4]> {
+    Ok([r.u32()?, r.u32()?, r.u32()?, r.u32()?])
+}
+
+fn shadow_map(pkg: &Package, index: i32) -> Result<Option<ShadowMap>> {
+    let class = pkg.class_name(index);
+    if !matches!(class, "ShadowMap1D" | "ShadowMap2D") {
+        return Ok(None);
+    }
+    let (p, mut r) = object_props(pkg, index)?;
+    if class == "ShadowMap2D" {
+        let coord = |name| -> Result<[f32; 2]> {
+            let mut v = p.get(name).ok_or_else(|| anyhow::anyhow!("missing {name}"))?.r();
+            Ok([v.f32()?, v.f32()?])
+        };
+        let Some(tex) = p.get("Texture").map(|t| t.as_obj()).filter(|&t| t > 0) else { return Ok(None) };
+        let Some(g) = p.get("LightGuid") else { return Ok(None) };
+        return Ok(Some(ShadowMap {
+            guid: guid(&mut g.r())?,
+            samples: ShadowSamples::Texture { index: tex, scale: coord("CoordinateScale")?, bias: coord("CoordinateBias")? },
+        }));
+    }
+    let n = r.i32()?;
+    ensure!(n >= 0, "bad shadow vertex count {n}");
+    // UShadowMap1D writes its float vertex buffer and then the light GUID.
+    let samples = r.bytes(n as usize * 4)?.chunks_exact(4)
+        .map(|b| f32::from_be_bytes(b.try_into().unwrap()))
+        .collect();
+    Ok(Some(ShadowMap { guid: guid(&mut r)?, samples: ShadowSamples::Vertex(samples) }))
+}
+
+/// The LOD0 shadow maps belong to the placed component, even when its StaticMesh comes from an archetype.
+pub fn component_shadows(pkg: &Package) -> impl Iterator<Item = (String, Vec<ShadowMap>)> + '_ {
+    pkg.exports_of_class("StaticMeshComponent").filter_map(|index| {
+        let (_, mut r) = object_props(pkg, index).ok()?;
+        if r.i32().ok()? <= 0 {
+            return None;
+        }
+        let textures = shadow_refs(&mut r).ok()?;
+        let vertices = shadow_refs(&mut r).ok()?;
+        // FLODInfo::GetInteraction checks the vertex buffers before the textures.
+        let maps: Vec<_> = vertices.chunks_exact(4).chain(textures.chunks_exact(4))
+            .map(|b| i32::from_be_bytes(b.try_into().unwrap()))
+            .filter(|&i| i > 0)
+            .filter_map(|i| shadow_map(pkg, i).ok().flatten())
+            .collect();
+        (!maps.is_empty()).then(|| (pkg.obj_path(index), maps))
+    })
+}
+
 fn vec_or(p: &Props, n: &str, d: [f32; 3]) -> [f32; 3] {
     p.get(n).and_then(|p| p.as_vec3()).unwrap_or(d)
 }
@@ -115,10 +183,8 @@ fn read_vertex_light(pkg: &Package, r: &mut Reader, abs: usize) -> Result<LightI
     if nlod <= 0 {
         return Ok(li);
     }
-    let n = r.i32()?;
-    r.skip(n.max(0) as usize * 4)?; // ShadowMaps
-    let n = r.i32()?;
-    r.skip(n.max(0) as usize * 4)?; // ShadowVertexBuffers
+    shadow_refs(r)?; // ShadowMaps
+    shadow_refs(r)?; // ShadowVertexBuffers
     let ty = r.u32()?;
     li.ty = ty;
     if ty == 2 {

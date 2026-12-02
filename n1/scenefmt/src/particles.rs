@@ -212,8 +212,19 @@ pub fn build_frame(_assets: &ParticleAssets, frame: &Value, cam: [f32; 3], inclu
                     continue;
                 }
                 let mut row: Vec<f32> = pa.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
-                // B-229: the capture says where the sub-UV frame data is; keep just those 5 payload floats.
-                if let Some(off) = e["sub_uv_offset"].as_u64().filter(|o| *o >= 0x80 && kind == Kind::Sprite) {
+                if kind == Kind::Mesh {
+                    // Captures before mesh_rotation_offset assumed the Euler vector was the first module payload.
+                    let off = e["mesh_rotation_offset"].as_u64().unwrap_or(0x80);
+                    let at = 15 + off.saturating_sub(0x80) / 4;
+                    if off >= 0x80 && off % 4 == 0 && at + 3 <= row.len() as u64 {
+                        let at = at as usize;
+                        row.copy_within(at..at + 3, 15);
+                        row.truncate(18);
+                    } else {
+                        row.truncate(15);
+                    }
+                } else if let Some(off) = e["sub_uv_offset"].as_u64().filter(|o| *o >= 0x80 && kind == Kind::Sprite) {
+                    // B-229: the capture says where the sub-UV frame data is; keep just those 5 payload floats.
                     let at = 15 + (off as usize - 0x80) / 4;
                     if row.len() >= at + 5 {
                         let sub: Vec<f32> = row[at..at + 5].to_vec();
@@ -243,23 +254,20 @@ pub fn push_particle(d: &mut EmitterDraw, pa: &[f32], local: bool, l2w: Option<&
     }
     let sub = d.sub_images;
     let g = |i: usize| pa[i];
-    let mut pos = [g(0), g(1), g(2)];
-    let mut old = [g(3), g(4), g(5)];
-    if local {
-        if let Some(m) = l2w {
-            pos = mat_mul_point(m, pos);
-            old = mat_mul_point(m, old);
-        }
-    }
-    let mut size = [g(6), g(7), g(8)];
-    // PSA_Square sprites are Size.X wide and tall (UE3 copies X into Y); many emitters only scale X.
-    if d.align == Align::Square {
-        size[1] = size[0];
-    }
+    let pos = [g(0), g(1), g(2)];
+    let size = [g(6), g(7), g(8)];
+    let l2w = if local { l2w } else { None };
     let rot = g(9);
     let col = [g(10), g(11), g(12), g(13)];
     match d.kind {
         Kind::Sprite | Kind::Trail | Kind::Beam => {
+            let old = [g(3), g(4), g(5)];
+            let (pos, old) = match l2w {
+                Some(m) => (mat_mul_point(m, pos), mat_mul_point(m, old)),
+                None => (pos, old),
+            };
+            // PSA_Square sprites are Size.X wide and tall (UE3 copies X into Y); many emitters only scale X.
+            let height = if d.align == Align::Square { size[0] } else { size[1] };
             let payload = &pa[15..];
             let (uv1, uv2, uvs, interp) = if (sub[0] > 1 || sub[1] > 1) && method != 0 {
                 let (cw, ch) = (1.0 / sub[0] as f32, 1.0 / sub[1] as f32);
@@ -273,13 +281,17 @@ pub fn push_particle(d: &mut EmitterDraw, pa: &[f32], local: bool, l2w: Option<&
             let p = swz(pos);
             let o = swz(old);
             d.sprites.push([
-                p[0], p[1], p[2], rot, o[0], o[1], o[2], interp, size[0], size[1], uv1[0], uv1[1], uv2[0], uv2[1], uvs[0], uvs[1], col[0], col[1], col[2], col[3],
+                p[0], p[1], p[2], rot, o[0], o[1], o[2], interp, size[0], height, uv1[0], uv1[1], uv2[0], uv2[1], uvs[0], uvs[1], col[0], col[1], col[2], col[3],
             ]);
         }
         Kind::Mesh => {
-            // Rotation payload (degrees) follows RelativeTime for mesh emitters (validated in N9 against the
-            // port's per-draw matrices); `rot` is the sprite-style roll and is unused here.
-            let m = mesh_particle_matrix(pos, size, &pa[15..]);
+            // The live feed puts the Euler vector (degrees) after RelativeTime. For ordinary meshes with
+            // MeshRotationActive off, the game uses the base particle's rotation on all three axes.
+            let euler = match pa.get(15..18) {
+                Some(&[x, y, z]) => [x, y, z],
+                _ => [rot.to_degrees(); 3],
+            };
+            let m = mesh_particle_matrix(pos, size, euler, l2w.filter(|m| m[15] != 0.0));
             d.meshes.push([m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15], col[0], col[1], col[2], col[3]]);
         }
     }
@@ -320,31 +332,33 @@ pub fn lock_sprite(s: &mut SpriteInst, lock: u32, l2w: Option<&[f32; 16]>) {
     s[7] += mark;
 }
 
-/// UE3 mesh particle transform -> column-major Y-up matrix. `payload[0..3]` is the rotation in degrees
-/// (pitch, yaw, roll; FRotator order), scale is the particle Size.
-pub fn mesh_particle_matrix(pos: [f32; 3], size: [f32; 3], payload: &[f32]) -> [f32; 16] {
-    let r = |i: usize| payload.get(i).copied().unwrap_or(0.0).to_radians();
-    let (p, y, rl) = (r(0), r(1), r(2));
-    let (sp, cp, sy, cy, sr, cr) = (p.sin(), p.cos(), y.sin(), y.cos(), r_sin(rl), rl.cos());
+/// UE3 mesh particle transform -> column-major Y-up matrix. As in FRotator::MakeFromEuler, Euler XYZ is roll, pitch, yaw.
+pub fn mesh_particle_matrix(pos: [f32; 3], size: [f32; 3], euler: [f32; 3], l2w: Option<&[f32; 16]>) -> [f32; 16] {
+    let [rl, p, y] = euler.map(f32::to_radians);
+    let (sp, cp) = p.sin_cos();
+    let (sy, cy) = y.sin_cos();
+    let (sr, cr) = rl.sin_cos();
     // FRotationMatrix rows (UE3, row vectors): X, Y, Z axes.
     let x = [cp * cy, cp * sy, sp];
     let yv = [sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp];
     let z = [-(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp];
-    let s = [size[0], size[1], size[2]];
-    // UE rows scaled; convert to Y-up column-major: B = C M^T C, with the same swap as scenefmt::ue_to_yup.
+    // Scale * Rotation * Translation in UE3's row-vector order.
     let ue = [
-        [x[0] * s[0], x[1] * s[0], x[2] * s[0], 0.0],
-        [yv[0] * s[1], yv[1] * s[1], yv[2] * s[1], 0.0],
-        [z[0] * s[2], z[1] * s[2], z[2] * s[2], 0.0],
+        [x[0] * size[0], x[1] * size[0], x[2] * size[0], 0.0],
+        [yv[0] * size[1], yv[1] * size[1], yv[2] * size[1], 0.0],
+        [z[0] * size[2], z[1] * size[2], z[2] * size[2], 0.0],
         [pos[0], pos[1], pos[2], 1.0],
     ];
-    let flat: [f32; 16] = std::array::from_fn(|i| ue[i / 4][i % 4]);
+    // For local-space emitters the component's LocalToWorld goes on the right, including the basis.
+    let flat = match l2w {
+        Some(m) => std::array::from_fn(|i| {
+            let r = ue[i / 4];
+            let c = i % 4;
+            r[0] * m[c] + r[1] * m[4 + c] + r[2] * m[8 + c] + r[3] * m[12 + c]
+        }),
+        None => std::array::from_fn(|i| ue[i / 4][i % 4]),
+    };
     crate::ue_to_yup(&flat)
-}
-
-#[inline]
-fn r_sin(x: f32) -> f32 {
-    x.sin()
 }
 
 #[cfg(test)]

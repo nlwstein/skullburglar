@@ -151,6 +151,7 @@ pub struct N1Applied {
     /// The size of the last frame's view rectangle: the render resolution.
     pub render_w: u32,
     pub render_h: u32,
+    pub anisotropic_filtering: f32,
 }
 
 /// Fills `out` with the settings as the last `n1_record` applied them. Returns 0, or -1 when `r` or `out` is null.
@@ -186,11 +187,33 @@ pub struct N1Target {
     pub clear: u32,
     pub clear_color: [f32; 4],
     pub ambient_occlusion_strength: f32,
+    pub high_character_shadows: u32,
+    pub anisotropic_filtering: u32,
+    pub bloom: u32,
+    pub depth_of_field: u32,
 }
 
 /// One primitive this frame: handles from `n1_mesh` / `n1_light` (or N1_NONE), and a range in the frame's material
 /// handle array (`n1_material`; N1_NONE entries keep the mesh's own material for that section).
 pub type N1Instance = Instance;
+
+#[repr(C)]
+pub struct N1UnmaskedLight {
+    pub receiver: u32,
+    pub guid: [u32; 4],
+}
+
+/// Replaces the guest's unmasked light assignments for static receivers.
+///
+/// # Safety
+/// `lights` must be readable for `count` entries, or null if empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn n1_set_unmasked_lights(r: *const N1Renderer, lights: *const N1UnmaskedLight, count: u32) {
+    let lights = if count == 0 || lights.is_null() { &[] } else {
+        unsafe { std::slice::from_raw_parts(lights, count as usize) }
+    };
+    with(r, (), |i| i.renderer.lighting.set_unmasked_lights(lights));
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -1395,11 +1418,11 @@ pub unsafe extern "C" fn n1_set_fog_volumes(r: *const N1Renderer, data: *const f
 /// `feed` and the pointers inside it valid for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn n1_set_feed_bin(r: *const N1Renderer, feed: *const N1FeedBin) -> i32 {
-    let Some(b) = (unsafe { feed.as_ref() }) else {
+    if feed.is_null() {
         set_error("null feed");
         return -1;
-    };
-    with(r, -1, |i| match unsafe { lightfeed::bin::decode(b) } {
+    }
+    with(r, -1, |i| match unsafe { lightfeed::bin::decode(feed) } {
         Ok(d) => {
             let mut fr = d.frame;
             if d.has_fog_post {
@@ -1433,10 +1456,10 @@ pub unsafe extern "C" fn n1_set_feed_bin(r: *const N1Renderer, feed: *const N1Fe
 /// `json` valid for `len` bytes; `feed` and its pointers valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn n1_check_feed(json: *const c_char, len: u32, feed: *const N1FeedBin) -> i32 {
-    let (Some(b), false) = (unsafe { feed.as_ref() }, json.is_null()) else {
+    if feed.is_null() || json.is_null() {
         set_error("null feed");
         return -1;
-    };
+    }
     let bytes = unsafe { std::slice::from_raw_parts(json as *const u8, len as usize) };
     let jf = match lightfeed::Frame::from_json(&String::from_utf8_lossy(bytes)) {
         Ok(f) => f,
@@ -1445,7 +1468,7 @@ pub unsafe extern "C" fn n1_check_feed(json: *const c_char, len: u32, feed: *con
             return -1;
         }
     };
-    match unsafe { lightfeed::bin::decode(b) } {
+    match unsafe { lightfeed::bin::decode(feed) } {
         Ok(d) => {
             let diffs = lightfeed::bin::diff_frames(&jf, &d.frame, 1e-5);
             if !diffs.is_empty() {
@@ -1748,6 +1771,10 @@ pub unsafe extern "C" fn n1_record(
             },
             clear: (t.clear != 0).then_some(t.clear_color),
             ambient_occlusion_strength: t.ambient_occlusion_strength,
+            high_character_shadows: t.high_character_shadows != 0,
+            anisotropic_filtering: t.anisotropic_filtering,
+            bloom: t.bloom != 0,
+            depth_of_field: t.depth_of_field != 0,
         };
         i.env_map.clear();
         for p in &i.env_paths {

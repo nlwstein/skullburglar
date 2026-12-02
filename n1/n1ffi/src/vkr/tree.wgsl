@@ -28,8 +28,8 @@ struct Inst {
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var<storage, read> insts: array<Inst>;
 @group(0) @binding(2) var<storage, read> light: array<u32>;
+@group(0) @binding(3) var smp: sampler;
 @group(1) @binding(0) var tex: texture_2d<f32>;
-@group(1) @binding(1) var smp: sampler;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,

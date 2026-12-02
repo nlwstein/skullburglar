@@ -387,6 +387,8 @@ pub struct PostBlock<'a> {
     pub offset: [f32; 2],
     /// B-240: the screen fade (pre-gamma scale, post-gamma overlay); composite and copy only.
     pub fade: [[f32; 3]; 2],
+    pub bloom: bool,
+    pub depth_of_field: bool,
 }
 
 impl PostParams {
@@ -413,9 +415,15 @@ impl PostParams {
     }
 
     /// True when the DOF / bloom passes change the picture.
-    pub fn blurs(&self) -> bool {
+    pub fn blurs(&self, bloom: bool, depth_of_field: bool) -> bool {
         let u = &self.uber;
-        self.dof && (u.bloom_scale > 0.0 || u.max_near > 0.0 || u.max_far > 0.0)
+        self.dof && ((bloom && u.bloom_scale > 0.0) || (depth_of_field && (u.max_near > 0.0 || u.max_far > 0.0)))
+    }
+
+    pub fn bloom_kernel_mix(&self, bloom: bool) -> f32 {
+        let u = &self.uber;
+        // SfUber uses its single-filter shader when the two kernels match.
+        if bloom && u.different_bloom_kernel && u.bloom_kernel != u.blur_kernel { self.bloom_mix } else { 0.0 }
     }
 
     /// `key=value,...` (`BOTS_N1_POSTP`): gamma, bloom, thr, near, far, focus, radius, falloff, blur, bloomk, mix,
@@ -459,13 +467,13 @@ impl PostParams {
             sky_clamp: 2.0,
         });
         let mut o = [[0.0f32; 4]; POST_VECS];
-        o[0] = [u.bloom_scale, u.bloom_threshold, b.texel[0], b.texel[1]];
+        o[0] = [if b.bloom { u.bloom_scale } else { 0.0 }, u.bloom_threshold, b.texel[0], b.texel[1]];
         o[1] = [u.focus_distance, 1.0 / u.focus_radius.max(1.0), u.falloff, b.offset[0]];
-        o[2] = [u.max_near, u.max_far, b.near, b.offset[1]];
+        let (near_blur, far_blur) = if b.depth_of_field { (u.max_near, u.max_far) } else { (0.0, 0.0) };
+        o[2] = [near_blur, far_blur, b.near, b.offset[1]];
         o[3] = [b.dir[0], b.dir[1], b.unorm as u32 as f32, b.taps.len().min(POST_TAPS) as f32];
-        // SfUber uses its single-filter shader when the two kernels match.
-        let mix = if u.different_bloom_kernel && u.bloom_kernel != u.blur_kernel { self.bloom_mix } else { 0.0 };
-        o[4] = [mix, 1.0 / self.gamma.max(0.1), self.blurs() as u32 as f32, 0.0];
+        o[4] = [self.bloom_kernel_mix(b.bloom), 1.0 / self.gamma.max(0.1),
+                self.blurs(b.bloom, b.depth_of_field) as u32 as f32, 0.0];
         o[5] = [g.fg_desaturate, g.fg_contrast, g.bk_brightness, g.bk_desaturate];
         o[6] = [g.bk_contrast, g.blend, g.blend_offset, g.sky_clamp];
         o[7] = [g.fg_tint[0], g.fg_tint[1], g.fg_tint[2], 0.0];
@@ -695,6 +703,12 @@ pub struct Lighting {
     pub base_post: PostParams,
     pub post: PostParams,
     pub dyn_frame: DynFrame,
+    // These indices also address the extra lights after dyn_frame.lights. Only a receiver
+    // with a cooked mask or an unmasked guest draw can list an extra light.
+    pub level_light_ids: std::collections::HashMap<[u32; 4], u32>,
+    pub extra_lights: Vec<[f32; lightfeed::pack::LIGHT_F32]>,
+    pub extra_lights_alt: Vec<[f32; lightfeed::pack::LIGHT_F32]>,
+    unmasked_lights: std::collections::HashMap<u32, Vec<[u32; 4]>>,
     /// B-230 debug A/B: `dyn_frame.lights` packed in the other colour mode (`n1_set_debug_bits` bit 0 swaps them in).
     pub dyn_lights_alt: Vec<[f32; lightfeed::pack::LIGHT_F32]>,
     /// B-245 debug A/B: `dyn_frame.envs` packed in the other environment colour mode (debug bit 8, value 256).
@@ -771,6 +785,10 @@ impl Lighting {
             post: base_post.clone(),
             base_post,
             dyn_frame: DynFrame::default(),
+            level_light_ids: std::collections::HashMap::new(),
+            extra_lights: Vec::new(),
+            extra_lights_alt: Vec::new(),
+            unmasked_lights: Default::default(),
             dyn_lights_alt: vec![],
             envs_alt: vec![],
             env_index: Default::default(),
@@ -779,6 +797,19 @@ impl Lighting {
             frames: 0,
             merk: false,
         }
+    }
+
+    pub(crate) fn set_unmasked_lights(&mut self, lights: &[crate::N1UnmaskedLight]) {
+        self.unmasked_lights.clear();
+        for l in lights {
+            self.unmasked_lights.entry(l.receiver).or_default().push(l.guid);
+        }
+    }
+
+    pub(crate) fn unmasked_ids(&self, receiver: u32) -> impl Iterator<Item = usize> + '_ {
+        self.unmasked_lights.get(&receiver).into_iter().flatten()
+            .filter_map(|guid| self.level_light_ids.get(guid).map(|&id| id as usize))
+            .filter(|&id| id >= self.dyn_frame.lights.len())
     }
 
     pub fn set_feed(&mut self, fr: &lightfeed::Frame, k: &Knobs) {
@@ -805,6 +836,26 @@ impl Lighting {
         let max_lights = if k.dyn_lights { lightfeed::pack::MAX_LIGHTS } else { 0 };
         self.dyn_frame = DynFrame::from_frame_opts(fr, max_lights, k.envs, k.light_gamma, k.env_gamma, self.merk.then(|| kill_scales().1));
         self.dyn_lights_alt = DynFrame::from_frame_with(fr, max_lights, false, !k.light_gamma).lights;
+        self.level_light_ids.clear();
+        self.extra_lights.clear();
+        self.extra_lights_alt.clear();
+        if k.dyn_lights {
+            // GetInteraction looks up the cooked mask by LightGuid. CastShadows controls
+            // projected shadows and isn't part of that lookup.
+            for l in fr.dynamic.iter().filter(|l| l.guid != [0; 4]) {
+                if let Some(i) = self.dyn_frame.light_guids.iter().position(|g| *g == l.guid) {
+                    self.level_light_ids.insert(l.guid, i as u32);
+                } else if !self.level_light_ids.contains_key(&l.guid) {
+                    let i = self.dyn_frame.lights.len() + self.extra_lights.len();
+                    if i >= 0xff {
+                        continue;
+                    }
+                    self.level_light_ids.insert(l.guid, i as u32);
+                    self.extra_lights.push(lightfeed::pack::pack_light(l, k.light_gamma));
+                    self.extra_lights_alt.push(lightfeed::pack::pack_light(l, !k.light_gamma));
+                }
+            }
+        }
         self.envs_alt = if k.envs {
             fr.envs.iter().take(lightfeed::pack::MAX_ENVS).map(|e| lightfeed::pack::pack_env_with(e, !k.env_gamma)).collect()
         } else {
@@ -1035,10 +1086,45 @@ mod post_tests {
         let mut p = PostParams::default();
         p.uber.different_bloom_kernel = true;
         let b = PostBlock { texel: [1.0; 2], dir: [0.0; 2], taps: &[], unorm: true, near: 5.0,
-                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]] };
+                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], bloom: true, depth_of_field: true };
         assert_eq!(p.block(&b)[4][0], p.bloom_mix);
         p.uber.bloom_kernel = p.uber.blur_kernel;
         assert_eq!(p.block(&b)[4][0], 0.0);
+    }
+
+    #[test]
+    fn disabling_bloom_keeps_depth_blur() {
+        let mut p = PostParams { dof: true, ..PostParams::default() };
+        p.uber.different_bloom_kernel = true;
+        p.uber.bloom_scale = 1.0;
+        let b = PostBlock { texel: [1.0; 2], dir: [0.0; 2], taps: &[], unorm: true, near: 5.0,
+                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], bloom: false, depth_of_field: true };
+        assert!(!p.blurs(false, true));
+        p.uber.max_far = 0.5;
+        let out = p.block(&b);
+        assert_eq!(out[0][0], 0.0);
+        assert_eq!(out[2][1], 0.5);
+        assert_eq!(out[4][0], 0.0);
+        assert_eq!(out[4][2], 1.0);
+    }
+
+    #[test]
+    fn disabling_depth_of_field_keeps_bloom() {
+        let mut p = PostParams { dof: true, ..PostParams::default() };
+        p.uber.different_bloom_kernel = true;
+        p.uber.bloom_scale = 1.0;
+        p.uber.max_near = 0.25;
+        p.uber.max_far = 0.5;
+        let b = PostBlock { texel: [1.0; 2], dir: [0.0; 2], taps: &[], unorm: true, near: 5.0,
+                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], bloom: true, depth_of_field: false };
+        let out = p.block(&b);
+        assert_eq!(out[0][0], 1.0);
+        assert_eq!(&out[2][..2], &[0.0, 0.0]);
+        assert_eq!(out[4][0], p.bloom_mix);
+        assert_eq!(out[4][2], 1.0);
+        assert!(!p.blurs(false, false));
+        p.dof = false;
+        assert!(!p.blurs(true, true));
     }
 
     /// The blur covers the same part of the screen at every render width (the standard deviation in screen fractions

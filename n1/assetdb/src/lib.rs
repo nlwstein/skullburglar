@@ -24,6 +24,7 @@ use ue3::Package;
 
 mod skel;
 pub use skel::{SkelAsset, SkelSectionAsset, SkinVertex, required_flags};
+pub use ue3::level::{ShadowMap, ShadowSamples};
 pub use ue3::matir::{MatDef, Node, TexRef};
 
 /// GPU-ready texture formats (what the 360's cooked textures use).
@@ -136,8 +137,12 @@ pub struct MeshAsset {
     pub tangents: Vec<[f32; 4]>,
     /// Vertex colours, bytes in file order (A, R, G, B); white when the mesh has none.
     pub colors: Vec<[u8; 4]>,
-    /// Second UV set (lightmap coordinates); zeros when absent.
+    /// Second material UV set (first is repeated for single sets).
     pub uv1: Vec<[f32; 2]>,
+    /// Third material UV set (repeat the last set if the mesh has fewer than three).
+    pub uv2: Vec<[f32; 2]>,
+    /// UV set selected by the mesh's LightMapCoordinateIndex.
+    pub lm_uv: Vec<[f32; 2]>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -164,7 +169,7 @@ pub enum ComponentLight {
     /// Per-vertex directional light: three FColor words per vertex (bytes A, R, G, B) and an RGB scale per word.
     Dir { words: Vec<u32>, scale: [[f32; 3]; 3] },
     /// 2D lightmap: three LightMapTexture2D exports (level package, export index), a scale per coefficient and the
-    /// UV1 transform (uv = uv1 * coord_scale + coord_bias).
+    /// Lightmap atlas transform (uv = lm_uv * coord_scale + coord_bias).
     Map {
         textures: [Option<(String, i32)>; 3],
         scale: [[f32; 3]; 3],
@@ -211,6 +216,12 @@ pub struct Stats {
     pub packages: usize,
 }
 
+#[derive(Default)]
+struct LevelLighting {
+    baked: HashMap<String, Arc<ComponentLight>>,
+    shadows: HashMap<String, Arc<[ShadowMap]>>,
+}
+
 pub struct AssetDb {
     cooked: PathBuf,
     cache: PathBuf,
@@ -226,7 +237,7 @@ pub struct AssetDb {
     materials: Mutex<HashMap<String, Arc<MaterialAsset>>>,
     textures: Mutex<HashMap<String, Option<Arc<TextureAsset>>>>,
     lights: Mutex<HashMap<String, Arc<HashMap<String, Arc<Vec<[f32; 3]>>>>>>,
-    lights_full: Mutex<HashMap<String, Arc<HashMap<String, Arc<ComponentLight>>>>>,
+    lights_full: Mutex<HashMap<String, Arc<LevelLighting>>>,
     tree_lights: Mutex<HashMap<String, Arc<HashMap<String, Arc<TreeLight>>>>>,
     tree_mats: Mutex<HashMap<String, Option<Arc<TreeMaterials>>>>,
     /// Packages to prefer when an object exists in several (the level's own packages).
@@ -322,7 +333,7 @@ impl AssetDb {
                 ix
             }
         };
-        for d in ["mesh", "tex", "light", "light2", "treelight"] {
+        for d in ["mesh", "tex", "light", "light2", "light3", "treelight"] {
             std::fs::create_dir_all(cache.join(d))?;
         }
         Ok(Self {
@@ -472,17 +483,12 @@ impl AssetDb {
         out
     }
 
-    /// B-199 preload: the full paths of every placed component of a level package that has baked light (the keys
-    /// `component_light_full` answers for). Opens the package on first use; call it from a loader thread.
+    /// B-199 preload: the full paths of the placed components with baked light or cooked shadow masks.
+    /// Opens the package on a cache miss; call it from a loader thread.
     pub fn level_light_components(&self, pkg: &str) -> Vec<String> {
-        let probe = format!("{pkg}.");
-        let _ = self.component_light_full(&probe);
-        self.lights_full
-            .lock()
-            .unwrap()
-            .get(pkg)
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default()
+        let lighting = self.level_lighting(pkg);
+        lighting.baked.keys().chain(lighting.shadows.keys().filter(|k| !lighting.baked.contains_key(*k)))
+            .cloned().collect()
     }
 
     /// B-199 preload: the full paths of every placed SpeedTreeComponent of a level package with baked light.
@@ -664,18 +670,22 @@ impl AssetDb {
         // floor of chapter 32215 has three sets and index 2: with set 1 its lightmap was sampled at the wrong places (hard black
         // wedges and shadows where the Pre-1.0 renderer is sunlit).
         let lm_set = lightmap_coord_set(&pkg, idx, l.uvs.len());
-        let mut uv1 = l.uvs.get(lm_set).cloned().unwrap_or_default();
-        uv1.resize(nv, [0.0, 0.0]);
+        let mut lm_uv = l.uvs.get(lm_set).cloned().unwrap_or_default();
+        lm_uv.resize(nv, [0.0, 0.0]);
+        // The local vertex factory repeats the last stream for any material coordinate the mesh doesn't have.
+        let [uvs, uv1, uv2] = std::array::from_fn(|set| {
+            let mut uv = l.uvs.get(set).or_else(|| l.uvs.last()).cloned().unwrap_or_default();
+            uv.resize(nv, [0.0, 0.0]);
+            uv
+        });
         let m = MeshAsset {
             name: path.to_string(),
             tangents: fit(l.tangents.clone()),
             colors,
             uv1,
-            uvs: l
-                .uvs
-                .first()
-                .cloned()
-                .unwrap_or_else(|| vec![[0.0, 0.0]; nv]),
+            uv2,
+            lm_uv,
+            uvs,
             positions: l.positions,
             normals: l.normals,
             indices: l.indices.iter().map(|&i| i as u32).collect(),
@@ -954,7 +964,7 @@ impl AssetDb {
         t
     }
 
-    /// A level package's LightMapTexture2D by export index (what `ComponentLight::Map` names).
+    /// A level package's lightmap or shadow map texture by export index.
     pub fn lightmap_texture(&self, pkg_name: &str, idx: i32) -> Option<Arc<TextureAsset>> {
         let key = format!("{pkg_name}::#{idx}");
         if let Some(t) = self.textures.lock().unwrap().get(&key) {
@@ -987,25 +997,30 @@ impl AssetDb {
 
     /// A placed component's full baked light (lightmap, directional or legacy vertex light), by its full path.
     pub fn component_light_full(&self, component: &str) -> Option<Arc<ComponentLight>> {
-        let (pkg, _) = component.split_once('.')?;
-        let cached = self.lights_full.lock().unwrap().get(pkg).cloned();
-        let map = match cached {
-            Some(m) => m,
-            None => {
-                let m = Arc::new(self.load_level_light_full(pkg).unwrap_or_else(|e| {
-                    if self.verbose {
-                        eprintln!("assetdb: light {pkg}: {e:#}");
-                    }
-                    HashMap::new()
-                }));
-                self.lights_full.lock().unwrap().insert(pkg.to_string(), m.clone());
-                m
-            }
-        };
-        map.get(component).cloned()
+        self.component_lighting(component).0
     }
 
-    fn load_level_light_full(&self, pkg_name: &str) -> Result<HashMap<String, Arc<ComponentLight>>> {
+    /// Baked light and cooked shadow masks share a cache so a warm load can skip the package.
+    pub fn component_lighting(&self, component: &str) -> (Option<Arc<ComponentLight>>, Option<Arc<[ShadowMap]>>) {
+        let Some((pkg, _)) = component.split_once('.') else { return (None, None) };
+        let lighting = self.level_lighting(pkg);
+        (lighting.baked.get(component).cloned(), lighting.shadows.get(component).cloned())
+    }
+
+    fn level_lighting(&self, pkg: &str) -> Arc<LevelLighting> {
+        if let Some(lighting) = self.lights_full.lock().unwrap().get(pkg).cloned() {
+            return lighting;
+        }
+        let lighting = Arc::new(self.load_level_light_full(pkg).unwrap_or_else(|e| {
+            if self.verbose {
+                eprintln!("assetdb: light {pkg}: {e:#}");
+            }
+            LevelLighting::default()
+        }));
+        self.lights_full.lock().unwrap().entry(pkg.to_string()).or_insert(lighting).clone()
+    }
+
+    fn load_level_light_full(&self, pkg_name: &str) -> Result<LevelLighting> {
         let inherit = std::env::var_os("BOTS_N1_LIGHT_INHERIT").map_or(true, |v| v != "0");
         let file = self.cache.join(if inherit { "light3" } else { "light2" }).join(cache_name(pkg_name) + ".bin");
         if let Ok(b) = std::fs::read(&file) {
@@ -1060,8 +1075,14 @@ impl AssetDb {
                 out.insert(key, Arc::new(l));
             }
         }
-        let _ = std::fs::write(&file, encode_light_full(&out));
-        Ok(out)
+        let mut lighting = LevelLighting { baked: out, ..Default::default() };
+        if pkg.exports_of_class("ShadowMap1D").next().is_some() || pkg.exports_of_class("ShadowMap2D").next().is_some() {
+            lighting.shadows.extend(ue3::level::component_shadows(&pkg).map(|(path, maps)| {
+                (format!("{pkg_name}.{path}"), Arc::from(maps))
+            }));
+        }
+        let _ = std::fs::write(&file, encode_light_full(&lighting));
+        Ok(lighting)
     }
 
     /// Baked per-vertex light of a placed StaticMeshComponent, by its full path (level package first).
@@ -1397,7 +1418,7 @@ fn pick_coord_set(index: i32, sets: usize) -> usize {
     }
 }
 
-const MESH_MAGIC: u32 = 0x4853_4D33; // "3MSH" (B-398: uv1 is the mesh's lightmap coordinate set, not always set 1); "2MSH": + tangents, colours, uv1
+const MESH_MAGIC: u32 = 0x4853_4D35; // "5MSH": add material UV2
 const TEX_MAGIC: u32 = 0x5845_5432; // + normal, unpack
 const TEX_MAGIC2: u32 = 0x5845_5433; // same layout; small packed-mip textures decoded from the right place (B-292)
 const TEX_MAGIC3: u32 = 0x5845_5434; // + AddressX/AddressY after the unpack range (B-324)
@@ -1456,9 +1477,10 @@ fn decode_tree_lights(b: &[u8]) -> Result<HashMap<String, Arc<TreeLight>>> {
     Ok(out)
 }
 
-const LIGHT2_MAGIC: u32 = 0x5447_4C33; // "TGL3": B-399 added `Unbaked` (type 3)
+const LIGHT2_MAGIC: u32 = 0x5447_4C34; // "TGL4": includes cooked shadow masks
 
-fn encode_light_full(m: &HashMap<String, Arc<ComponentLight>>) -> Vec<u8> {
+fn encode_light_full(lighting: &LevelLighting) -> Vec<u8> {
+    let m = &lighting.baked;
     let mut w = W(Vec::new());
     w.u32(LIGHT2_MAGIC);
     w.u32(m.len() as u32);
@@ -1497,10 +1519,30 @@ fn encode_light_full(m: &HashMap<String, Arc<ComponentLight>>) -> Vec<u8> {
             }
         }
     }
+    w.u32(lighting.shadows.len() as u32);
+    for (component, maps) in &lighting.shadows {
+        w.str(component);
+        w.u32(maps.len() as u32);
+        for map in maps.iter() {
+            map.guid.iter().for_each(|&x| w.u32(x));
+            match &map.samples {
+                ShadowSamples::Vertex(samples) => {
+                    w.u32(0);
+                    w.u32(samples.len() as u32);
+                    samples.iter().for_each(|&x| w.f32(x));
+                }
+                ShadowSamples::Texture { index, scale, bias } => {
+                    w.u32(1);
+                    w.u32(*index as u32);
+                    scale.iter().chain(bias).for_each(|&x| w.f32(x));
+                }
+            }
+        }
+    }
     w.0
 }
 
-fn decode_light_full(b: &[u8]) -> Result<HashMap<String, Arc<ComponentLight>>> {
+fn decode_light_full(b: &[u8]) -> Result<LevelLighting> {
     let mut r = R(b, 0);
     if r.u32()? != LIGHT2_MAGIC {
         bail!("magic");
@@ -1537,7 +1579,28 @@ fn decode_light_full(b: &[u8]) -> Result<HashMap<String, Arc<ComponentLight>>> {
         };
         out.insert(k, Arc::new(l));
     }
-    Ok(out)
+    let mut lighting = LevelLighting { baked: out, ..Default::default() };
+    for _ in 0..r.u32()? {
+        let component = r.str()?;
+        let maps = (0..r.u32()?).map(|_| {
+            let guid = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
+            let samples = match r.u32()? {
+                0 => {
+                    let values = (0..r.u32()?).map(|_| r.f32()).collect::<Result<_>>()?;
+                    ShadowSamples::Vertex(values)
+                }
+                1 => ShadowSamples::Texture {
+                    index: r.u32()? as i32,
+                    scale: [r.f32()?, r.f32()?],
+                    bias: [r.f32()?, r.f32()?],
+                },
+                x => bail!("shadow kind {x}"),
+            };
+            Ok(ShadowMap { guid, samples })
+        }).collect::<Result<Vec<_>>>()?;
+        lighting.shadows.insert(component, Arc::from(maps));
+    }
+    Ok(lighting)
 }
 
 fn encode_mesh(m: &MeshAsset) -> Vec<u8> {
@@ -1576,6 +1639,12 @@ fn encode_mesh(m: &MeshAsset) -> Vec<u8> {
     for i in 0..m.positions.len() {
         m.uv1.get(i).copied().unwrap_or([0.0; 2]).iter().for_each(|&v| w.f32(v));
     }
+    for i in 0..m.positions.len() {
+        m.lm_uv.get(i).copied().unwrap_or([0.0; 2]).iter().for_each(|&v| w.f32(v));
+    }
+    for i in 0..m.positions.len() {
+        m.uv2.get(i).copied().unwrap_or([0.0; 2]).iter().for_each(|&v| w.f32(v));
+    }
     w.0
 }
 
@@ -1611,11 +1680,15 @@ fn decode_mesh(name: &str, b: &[u8]) -> Result<MeshAsset> {
     let tangents = (0..nv).map(|_| Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?])).collect::<Result<Vec<_>>>()?;
     let colors = (0..nv).map(|_| Ok(<[u8; 4]>::try_from(r.take(4)?)?)).collect::<Result<Vec<_>>>()?;
     let uv1 = (0..nv).map(|_| Ok([r.f32()?, r.f32()?])).collect::<Result<Vec<_>>>()?;
+    let lm_uv = (0..nv).map(|_| Ok([r.f32()?, r.f32()?])).collect::<Result<Vec<_>>>()?;
+    let uv2 = (0..nv).map(|_| Ok([r.f32()?, r.f32()?])).collect::<Result<Vec<_>>>()?;
     Ok(MeshAsset {
         name: name.to_string(),
         tangents,
         colors,
         uv1,
+        uv2,
+        lm_uv,
         positions,
         normals,
         uvs,
@@ -1851,11 +1924,34 @@ mod unbaked_light_tests {
     #[test]
     fn unbaked_survives_the_light_cache() {
         // B-399: a static mesh with no baked light is its own cache entry, next to real ones.
-        let mut m = HashMap::new();
-        m.insert("Pkg.A".to_string(), Arc::new(ComponentLight::Unbaked));
-        m.insert("Pkg.B".to_string(), Arc::new(ComponentLight::Legacy(vec![[0.5, 0.25, 0.125]])));
-        let back = decode_light_full(&encode_light_full(&m)).unwrap();
-        assert!(matches!(&*back["Pkg.A"], ComponentLight::Unbaked));
-        assert!(matches!(&*back["Pkg.B"], ComponentLight::Legacy(v) if v.len() == 1));
+        let mut lighting = LevelLighting::default();
+        lighting.baked.insert("Pkg.A".to_string(), Arc::new(ComponentLight::Unbaked));
+        lighting.baked.insert("Pkg.B".to_string(), Arc::new(ComponentLight::Legacy(vec![[0.5, 0.25, 0.125]])));
+        let back = decode_light_full(&encode_light_full(&lighting)).unwrap();
+        assert!(matches!(&*back.baked["Pkg.A"], ComponentLight::Unbaked));
+        assert!(matches!(&*back.baked["Pkg.B"], ComponentLight::Legacy(v) if v.len() == 1));
+    }
+
+    #[test]
+    fn shadow_masks_survive_the_light_cache() {
+        let mut lighting = LevelLighting::default();
+        lighting.shadows.insert("Pkg.C".to_string(), Arc::from([
+            ShadowMap { guid: [1, 2, 3, 4], samples: ShadowSamples::Vertex(vec![0.25, 0.75]) },
+            ShadowMap {
+                guid: [5, 6, 7, 8],
+                samples: ShadowSamples::Texture { index: 11, scale: [0.5, 0.25], bias: [0.125, 0.0] },
+            },
+        ]));
+        let encoded = encode_light_full(&lighting);
+        let back = decode_light_full(&encoded).unwrap();
+        assert!(back.baked.is_empty());
+        let maps = &back.shadows["Pkg.C"];
+        assert_eq!(maps.len(), 2);
+        assert_eq!(maps[0].guid, [1, 2, 3, 4]);
+        assert!(matches!(&maps[0].samples, ShadowSamples::Vertex(v) if v == &[0.25, 0.75]));
+        assert_eq!(maps[1].guid, [5, 6, 7, 8]);
+        assert!(matches!(maps[1].samples, ShadowSamples::Texture { index: 11, scale, bias }
+            if scale == [0.5, 0.25] && bias == [0.125, 0.0]));
+        assert!(decode_light_full(&encoded[..encoded.len() - 1]).is_err());
     }
 }

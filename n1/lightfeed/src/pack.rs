@@ -67,7 +67,8 @@ pub fn pack_env_with(e: &LightEnv, ue3_gamma: bool) -> [f32; ENV_F32] {
 #[derive(Clone, Debug, Default)]
 pub struct DynFrame {
     pub lights: Vec<[f32; LIGHT_F32]>,
-    /// Source light index in `Frame::dynamic` for each packed light (debug and tests).
+    /// The GUID of each packed light, in light-buffer order.
+    pub light_guids: Vec<[u32; 4]>,
     pub envs: Vec<[f32; ENV_F32]>,
     /// Environment owners, same order as `envs`.
     pub env_owners: Vec<String>,
@@ -117,6 +118,7 @@ impl DynFrame {
                 }
             }
             d.lights.push(p);
+            d.light_guids.push(l.guid);
         }
         if with_envs {
             for e in fr.envs.iter().take(MAX_ENVS) {
@@ -147,7 +149,15 @@ impl DynFrame {
 
     /// Per-instance `[light indices, env + 1]` words for instances given as (centre, radius) spheres (Y-up) and an
     /// optional environment each. Keeps the `LISTED` strongest overlapping lights per instance.
-    pub fn instance_words(&self, spheres: &[([f32; 3], f32)], env_of: &dyn Fn(usize) -> Option<usize>, max_listed: usize) -> Vec<[u32; 2]> {
+    pub fn instance_words<I: IntoIterator<Item = usize>>(
+        &self,
+        spheres: &[([f32; 3], f32)],
+        env_of: impl Fn(usize) -> Option<usize>,
+        has_shadow_mask: impl Fn(usize, usize) -> bool,
+        extra: &[[f32; LIGHT_F32]],
+        extra_ids: impl Fn(usize) -> I,
+        max_listed: usize,
+    ) -> Vec<[u32; 2]> {
         let k = max_listed.min(LISTED);
         spheres
             .iter()
@@ -155,7 +165,14 @@ impl DynFrame {
             .map(|(i, (c, r))| {
                 let mut cand: Vec<(f32, usize)> = vec![];
                 if k > 0 {
-                    for (li, l) in self.lights.iter().enumerate() {
+                    let receiver_lights = extra_ids(i).into_iter().filter_map(|id| {
+                        let index = id.checked_sub(self.lights.len())?;
+                        Some((id, extra.get(index)?))
+                    });
+                    for (li, l) in self.lights.iter().enumerate().chain(receiver_lights) {
+                        if has_shadow_mask(i, li) {
+                            continue;
+                        }
                         let rad = 1.0 / l[3];
                         let d = ((l[0] - c[0]).powi(2) + (l[1] - c[1]).powi(2) + (l[2] - c[2]).powi(2)).sqrt();
                         if d < rad + r {
@@ -173,6 +190,39 @@ impl DynFrame {
             })
             .collect()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cached_masks_leave_room_for_other_lights() {
+    let point = |brightness| {
+        let mut l = [0.0; LIGHT_F32];
+        l[3] = 1.0;
+        l[4..7].fill(brightness);
+        l[7] = 2.0;
+        l
+    };
+    let frame = DynFrame { lights: vec![point(2.0), point(1.0)], ..Default::default() };
+    let spheres = [([0.0; 3], 1.0); 2];
+    let words = frame.instance_words(&spheres, |_| None, |instance, light| instance == 0 && light == 0, &[], |_| [], 1);
+    assert_eq!(words, [[0xffff_ff01, 0], [0xffff_ff00, 0]]);
+}
+
+#[cfg(test)]
+#[test]
+fn extra_lights_are_ranked_for_their_registered_receiver() {
+    let extra = [1.0, 2.0, 3.0, 4.0, 5.0].map(|brightness| {
+        let mut light = [0.0; LIGHT_F32];
+        light[3] = 1.0;
+        light[4..7].fill(brightness);
+        light[7] = 2.0;
+        light
+    });
+    let frame = DynFrame::default();
+    let spheres = [([0.0; 3], 1.0); 2];
+    let words = frame.instance_words(&spheres, |_| None, |_, _| false, &extra,
+        |i| 0..if i == 0 { extra.len() } else { 0 }, LISTED);
+    assert_eq!(words, [[0x0102_0304, 0], [u32::MAX, 0]]);
 }
 
 /// Convenience: Y-up point from a UE3 position.
