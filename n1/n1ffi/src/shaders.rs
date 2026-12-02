@@ -497,6 +497,29 @@ mod tests {
         assert!(!include_str!("post.wgsl").contains("1024u"));
     }
 
+    /// The vertex shader reads the material UV sets 1 and 2 (the second vertex attribute) only for materials whose body uses
+    /// them; every other draw skips the fetch.
+    #[test]
+    fn material_uv_sets_are_fetched_only_when_used() {
+        let mk = |set: u32| {
+            let def = MatDef {
+                textures: vec![TexRef { path: "a".into(), normal: false }],
+                nodes: vec![Node::TexCoord { set, u: 1.0, v: 1.0 }, Node::Tex { tex: 0, uv: Some(0) }],
+                diffuse: Some(1),
+                ..Default::default()
+            };
+            scene_source(&matdef::codegen::compile(&def, &[None]), ShaderFlags::new(false, false, false, 330), false)
+        };
+        for set in [0, 1, 2] {
+            let src = mk(set);
+            spirv(&src).unwrap();
+            let on = src.contains("if (true) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+            let off = src.contains("if (false) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+            assert_eq!(on, set > 0, "set {set}");
+            assert_eq!(off, set == 0, "set {set}");
+        }
+    }
+
     #[test]
     fn fallback_and_textured_compile() {
         let grey = MatDef { diffuse_const: Some([0.6, 0.6, 0.6, 1.0]), ..Default::default() };
