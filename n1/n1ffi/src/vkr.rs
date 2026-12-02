@@ -252,6 +252,24 @@ pub struct Vertex {
     pub uv_sets: [f32; 4],
 }
 
+/// Farthest vertex from `center`, never less than the cooked `radius`, padded by a relative 1e-4 for rounding.
+fn reach_radius(center: [f32; 3], radius: f32, positions: &[[f32; 3]]) -> f32 {
+    let far = positions
+        .iter()
+        .map(|p| ((p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2) + (p[2] - center[2]).powi(2)).sqrt())
+        .fold(0.0f32, f32::max);
+    radius.max(far) * 1.0001
+}
+
+/// Whether packed light `l` (Y-up position, `l[3]` = 1 / radius) can light any point of the sphere (`c`, `r`). Conservative:
+/// a light it rejects is farther than its radius from every point of the sphere by a margin, where the shader's point and
+/// spot terms are exactly zero (`x >= 1`).
+fn light_reaches(l: &[f32; lightfeed::pack::LIGHT_F32], c: [f32; 3], r: f32) -> bool {
+    let d = ((l[0] - c[0]).powi(2) + (l[1] - c[1]).powi(2) + (l[2] - c[2]).powi(2)).sqrt();
+    let rad = 1.0 / l[3];
+    !(d - r > rad * 1.001 + 1.0) || !d.is_finite() || !rad.is_finite()
+}
+
 /// matdef `Instance` (160 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -300,6 +318,9 @@ struct MeshInfo {
     sections: Vec<SectionDesc>,
     center: [f32; 3],
     radius: f32,
+    /// The bounds radius made safe for light culling: at least the farthest vertex from `center` (the cooked radius is not
+    /// trusted to hold every vertex).
+    reach_radius: f32,
 }
 
 pub struct MatInfo {
@@ -361,6 +382,8 @@ struct Key {
     mirrored: bool,
     skin: bool,
     soft: bool,
+    /// Draw with the `fs` entry (cached static lights reach the instance) instead of `fs_nomask`.
+    masks: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1464,6 +1487,25 @@ impl Renderer {
             .unwrap()
     }
 
+    /// Reach bits of an instance's cached-shadow slots (`cached_shadow.y` bits 8-15): set when the slot's light sphere
+    /// can touch the instance's bounding sphere (`centre` Y-up, `radius`). The shader skips a clear slot; outside a light's
+    /// radius its diffuse and specular terms are exactly zero, so skipping it changes no pixel.
+    fn cached_reach(&self, ids: [u32; 2], centre: [f32; 3], radius: f32) -> u32 {
+        let dynl = &self.lighting.dyn_frame.lights;
+        let mut reach = 0;
+        for slot in 0..CACHED_SHADOWS {
+            let id = ids[slot / 4].to_le_bytes()[slot % 4] as usize;
+            if id == 0xff {
+                continue;
+            }
+            let l = if id < dynl.len() { dynl.get(id) } else { self.lighting.extra_lights.get(id - dynl.len()) };
+            if l.is_none_or(|l| light_reaches(l, centre, radius)) {
+                reach |= 1 << slot;
+            }
+        }
+        reach
+    }
+
     fn lm_set(&mut self, tex: [u32; 3], masks: [u32; CACHED_SHADOWS]) -> Result<vk::DescriptorSet> {
         let done = self.completed;
         let set = match self.free_lm.iter().position(|&(s, _)| s <= done) {
@@ -1601,6 +1643,7 @@ impl Renderer {
                 let cull = if self.dyn_cull { 0 } else { m.two_sided as u8 };
                 self.store.prewarm_scene_pipe(SceneKey {
                     shader: id, blend, depth_read_only: crate::store::scene_depth_read_only(c.soft, blend), skin: false, cull,
+                    masks: false,
                 });
                 id
             }
@@ -2129,6 +2172,7 @@ impl Renderer {
             depth_read_only: crate::store::scene_depth_read_only(k.soft, k.blend),
             skin: k.skin,
             cull: if dyn_cull { 0 } else { k.two_sided as u8 | (k.mirrored as u8) << 1 },
+            masks: k.masks,
         }
     }
 
@@ -2136,6 +2180,17 @@ impl Renderer {
     fn pipe_ready(&mut self, k: &Key) -> bool {
         if k.shader == NO_SHADER {
             return false;
+        }
+        // Same-frame A/B `litpipe` draws every static draw with `fs` in its A arm: have those pipelines built too.
+        if !k.skin && !k.masks && crate::ab::config().is_some_and(|c| c.flags_a & crate::ab::LIT_PIPE != 0) {
+            let a = Self::scene_key(&Key { masks: true, ..*k }, self.dyn_cull);
+            if !self.ready.contains_key(&a) {
+                if let Some(p) = self.store.pipe_lookup(crate::store::AnyKeyRef::Scene(a)) {
+                    self.ready.insert(a, p);
+                } else if self.miss_logged.insert(a) {
+                    self.store.want_scene_pipe(a);
+                }
+            }
         }
         let sk = Self::scene_key(k, self.dyn_cull);
         if self.ready.contains_key(&sk) {
@@ -2161,6 +2216,16 @@ impl Renderer {
         draws.retain_mut(|d| {
             if self.pipe_ready(&d.key) {
                 return true;
+            }
+            // A draw whose cached static lights reach it while its `fs` pipeline is still being built: drawn without
+            // those lights (the `fs_nomask` pipeline) for those frames rather than not at all.
+            if d.key.masks {
+                let k = Key { masks: false, ..d.key };
+                if self.pipe_ready(&k) {
+                    d.key = k;
+                    fallback += 1;
+                    return true;
+                }
             }
             if !blended(d.key.blend) && grey_shader != NO_SHADER {
                 let k = Key { shader: grey_shader, blend: 0, soft: false, ..d.key };
@@ -2275,10 +2340,15 @@ impl Renderer {
                     }
                 }
                 if ids != [0xffff_ffff; 2] {
-                    g.cached_shadow = [cached.base * 3, cached.maps.len() as u32, ids[0], ids[1]];
+                    let r = mesh.reach_radius * row(0).max(row(1)).max(row(2));
+                    let reach = self.cached_reach(ids, [wc[0], wc[2], wc[1]], r);
+                    g.cached_shadow = [cached.base * 3, cached.maps.len() as u32 | (reach << 8), ids[0], ids[1]];
                     lm = cached.set.unwrap_or(lm);
                 }
             }
+            // `fs` only where a cached light can reach (any masked slot at all under the same-frame A/B, whose `litall` A
+            // arm evaluates every slot); `fs_nomask` for the rest.
+            let masks = if crate::ab::enabled() { g.cached_shadow[1] & 0xff != 0 } else { g.cached_shadow[1] >> 8 != 0 };
             let has_unmasked = self.lighting.unmasked_ids(inst.scene_info).next().is_some();
             let ii = self.gpu_insts.len() as u32;
             self.gpu_insts.push(g);
@@ -2331,6 +2401,7 @@ impl Renderer {
                         mirrored: det < 0.0,
                         skin: false,
                         soft: mt.soft,
+                        masks,
                     },
                     mat,
                     lm,
@@ -2381,6 +2452,7 @@ impl Renderer {
                     mirrored: false,
                     skin: true,
                     soft: mt.soft,
+                    masks: false,
                 },
                 mat: d.material,
                 lm: self.default_lm,
@@ -3421,7 +3493,13 @@ impl Renderer {
                     if dr.key.soft != late {
                         continue;
                     }
-                    let sk = Self::scene_key(&dr.key, self.dyn_cull);
+                    let mut sk = Self::scene_key(&dr.key, self.dyn_cull);
+                    // Same-frame A/B `litpipe`: A draws every static draw with the `fs` entry (the one pipeline all draws
+                    // had before the split), B with the shipping choice.
+                    if ab_flags.is_some_and(|f| f & crate::ab::LIT_PIPE != 0) && !sk.skin && !sk.masks {
+                        // Not built yet: A leaves the draw out, so the comparison shows it instead of passing.
+                        sk = SceneKey { masks: true, ..sk };
+                    }
                     let Some(&pipe) = self.ready.get(&sk) else { continue };
                     if cur_key != Some(dr.key) {
                         if pipe != cur_pipe {
@@ -4150,6 +4228,7 @@ impl Renderer {
                 .collect(),
             center: m.center,
             radius: m.radius,
+            reach_radius: reach_radius(m.center, m.radius, &m.positions),
         };
         // B-228: a decal mesh given back reuses its slot once the GPU is done with it.
         if reuse {
@@ -4620,6 +4699,48 @@ impl MeshSlots {
     /// Slots currently given back, reusable or not.
     fn len(&self) -> usize {
         self.free.len()
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::{light_reaches, reach_radius};
+
+    fn light(pos: [f32; 3], radius: f32) -> [f32; lightfeed::pack::LIGHT_F32] {
+        let mut l = [0.0; lightfeed::pack::LIGHT_F32];
+        l[..3].copy_from_slice(&pos);
+        l[3] = 1.0 / radius;
+        l
+    }
+
+    /// A rejected light is farther than its radius from every point of the sphere, so the shader's x = d^2 / radius^2 is
+    /// at least 1 there and its point, spot and specular terms are exactly zero.
+    #[test]
+    fn rejects_only_lights_that_cannot_touch_the_sphere() {
+        let l = light([0.0, 0.0, 0.0], 100.0);
+        assert!(light_reaches(&l, [150.0, 0.0, 0.0], 60.0), "overlaps");
+        assert!(light_reaches(&l, [159.0, 0.0, 0.0], 60.0), "just touches");
+        assert!(light_reaches(&l, [160.5, 0.0, 0.0], 60.0), "inside the margin");
+        assert!(!light_reaches(&l, [400.0, 0.0, 0.0], 60.0), "far away");
+        for k in 0..1000 {
+            let c = [170.0 + k as f32, 3.0, -2.0];
+            if light_reaches(&l, c, 60.0) {
+                continue;
+            }
+            // The sphere's nearest point to the light, and the shader's x there.
+            let d = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+            let p = c.map(|x| x * (d - 60.0) / d);
+            let x = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) * l[3] * l[3];
+            assert!(x >= 1.0, "rejected at x {x}");
+        }
+        assert!(light_reaches(&light([0.0; 3], f32::INFINITY), [1e6, 0.0, 0.0], 1.0), "no radius: always reaches");
+    }
+
+    #[test]
+    fn reach_radius_holds_every_vertex() {
+        let pts = [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [-1.0, 0.0, 0.0]];
+        assert!(reach_radius([0.0; 3], 2.0, &pts) >= 5.0, "a vertex beyond the cooked radius");
+        assert!(reach_radius([0.0; 3], 9.0, &pts) >= 9.0, "never below the cooked radius");
     }
 }
 

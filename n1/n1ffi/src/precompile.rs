@@ -93,8 +93,8 @@ fn manifest_text(h: &str, sn: &Snapshot) -> String {
     for (k, spv, ntex) in &sn.scene_mods {
         s += &format!("S {k:016x} {spv:016x} {ntex}\n");
     }
-    for (k, b, skin, ro) in &sn.scene_pipes {
-        s += &format!("s {k:016x} {b} {} {}\n", *skin as u8, *ro as u8);
+    for (k, b, skin, ro, masks) in &sn.scene_pipes {
+        s += &format!("s {k:016x} {b} {} {} {}\n", *skin as u8, *ro as u8, *masks as u8);
     }
     for k in &sn.part_mods {
         s += &format!("M {k:016x}\n");
@@ -116,7 +116,8 @@ fn parse_manifest(text: &str, h: &str) -> Option<Snapshot> {
         let f: Vec<&str> = l.split(' ').collect();
         match f.as_slice() {
             ["S", k, spv, ntex] => sn.scene_mods.push((hx(k)?, hx(spv)?, ntex.parse().ok()?)),
-            ["s", k, b, skin, ro] => sn.scene_pipes.push((hx(k)?, b.parse().ok()?, *skin == "1", *ro == "1")),
+            ["s", k, b, skin, ro] => sn.scene_pipes.push((hx(k)?, b.parse().ok()?, *skin == "1", *ro == "1", false)),
+            ["s", k, b, skin, ro, masks] => sn.scene_pipes.push((hx(k)?, b.parse().ok()?, *skin == "1", *ro == "1", *masks == "1")),
             ["M", k] => sn.part_mods.push(hx(k)?),
             ["q", k, b, two, v] => sn.part_pipes.push((hx(k)?, b.parse().ok()?, *two == "1", v.parse().ok()?)),
             _ => return None,
@@ -172,8 +173,8 @@ struct Jobs {
 struct SceneJob {
     spv: u64,
     ntex: usize,
-    /// (blend, skin, depth_read_only)
-    pipes: BTreeSet<(u8, bool, bool)>,
+    /// (blend, skin, depth_read_only, masks)
+    pipes: BTreeSet<(u8, bool, bool, bool)>,
 }
 
 struct PartJob {
@@ -198,9 +199,9 @@ impl Jobs {
                 },
             );
         }
-        for &(k, b, skin, ro) in &sn.scene_pipes {
+        for &(k, b, skin, ro, masks) in &sn.scene_pipes {
             if let Some(s) = j.scene.get_mut(&k) {
-                s.pipes.insert((b, skin, ro));
+                s.pipes.insert((b, skin, ro, masks));
             }
         }
         for &k in &sn.part_mods {
@@ -314,6 +315,7 @@ impl Stream {
                             depth_read_only: crate::store::scene_depth_read_only(e.plan.c.soft, blend),
                             skin,
                             cull,
+                            masks: false,
                         },
                         Origin::Startup,
                     );
@@ -396,7 +398,7 @@ mod tests {
         Snapshot {
             scene_mods: vec![(1, 0xaa, 3), (2, 0xbb, 0)],
             // Shader 2 is a soft-edge material: play asks for its read-only-depth pipelines.
-            scene_pipes: vec![(1, 0, false, false), (2, 0, false, true), (2, 1, true, true), (2, 2, false, false)],
+            scene_pipes: vec![(1, 0, false, false, false), (1, 0, false, false, true), (2, 0, false, true, false), (2, 1, true, true, false), (2, 2, false, false, false)],
             part_mods: vec![9],
             part_pipes: vec![(9, 3, true, 1)],
         }
@@ -422,11 +424,11 @@ mod tests {
     #[test]
     fn replay_jobs_carry_the_read_only_flag_into_the_pipeline_key() {
         let j = Jobs::from_snapshot(&sample());
-        assert_eq!(j.scene[&1].pipes.iter().copied().collect::<Vec<_>>(), vec![(0, false, false)]);
+        assert_eq!(j.scene[&1].pipes.iter().copied().collect::<Vec<_>>(), vec![(0, false, false, false), (0, false, false, true)]);
         let soft: Vec<_> = j.scene[&2].pipes.iter().copied().collect();
-        assert_eq!(soft, vec![(0, false, true), (1, true, true), (2, false, false)]);
-        // 2 shaders + 4 scene pipes + 1 module + 1 particle pipe.
-        assert_eq!(j.units(), 2 + 4 + 1 + 1);
+        assert_eq!(soft, vec![(0, false, true, false), (1, true, true, false), (2, false, false, false)]);
+        // 2 shaders + 5 scene pipes + 1 module + 1 particle pipe.
+        assert_eq!(j.units(), 2 + 5 + 1 + 1);
     }
 
     #[test]
@@ -656,12 +658,12 @@ fn run(store: &Arc<Store>, jobs: Jobs, prog: &Arc<Progress>) -> u32 {
             Box::new(move |s| {
                 let id = s.build_scene_shader_cached(skey, job.spv, job.ntex, Origin::Startup);
                 prog.done.fetch_add(1, Relaxed);
-                for (blend, skin, ro) in job.pipes {
+                for (blend, skin, ro, masks) in job.pipes {
                     if let Some(shader) = id {
                         // Without dynamic cull state every combination is its own pipeline.
                         let culls: &[u8] = if dyn_cull { &[0] } else { &[0, 1, 2, 3] };
                         for &cull in culls {
-                            s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull }, Origin::Startup);
+                            s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, masks }, Origin::Startup);
                         }
                     }
                     prog.done.fetch_add(1, Relaxed);

@@ -60,7 +60,31 @@ pub const FEATURES: &[(&str, u32)] = &[
     ("uvall", 2048),
     // Self-test for `uvall`: A reads it for no draw at all, so it must differ wherever a material samples UV set 1 or 2.
     ("uvnone", 4096),
+    // Static point and spot lights with cooked masks: A evaluates every mask slot of a receiver for every fragment (the path before the
+    // reach culling), B skips slots whose light sphere can't reach the receiver and fragments outside a light's radius. Must match.
+    ("litall", 8192),
+    // Self-test for `litall`: A skips every mask slot, so it must differ wherever a masked static light shows (the 11055 hallway lamp).
+    ("litnone", 16384),
+    // The cached static light code with its loops (the dynamic output and texture indexing) as A, the unrolled constant-slot code
+    // as B. Must match to the pixel; with `litall` too, A is the code as it was before both changes.
+    ("litloop", 32768),
+    // Pipeline-level: A draws every static draw with the `fs` entry (cached static light code compiled in, as every draw was before the
+    // split), B with the shipping choice (`fs_nomask` unless a masked light reaches the instance). Read only on the CPU; bit 30 (the
+    // flag word's bits 0-15 are taken and 16-29 carry the `alu` count).
+    ("litpipe", LIT_PIPE),
 ];
+
+/// Flag bit of feature `litpipe` (CPU side only: which fragment entry a static draw's pipeline uses in variant A).
+pub const LIT_PIPE: u32 = 1 << 30;
+
+/// `litloop`'s A arm: the vertex loop and `cached_light_sum_loop` (ab_lit.wgsl).
+const LIT_LOOP: &str = include_str!("ab_lit.wgsl");
+
+fn lit_loop_parts() -> (&'static str, &'static str) {
+    let rest = LIT_LOOP.split("// {{VS}}\n").nth(1).unwrap_or("");
+    let mut it = rest.split("// {{FS}}\n");
+    (it.next().unwrap_or(""), it.next().unwrap_or(""))
+}
 
 /// Flag bit of feature `postprobe`, read only by the previous post.wgsl (`post_legacy_text`).
 pub const POST_PROBE: u32 = 1024;
@@ -180,7 +204,9 @@ pub fn scene_text(src: &str) -> String {
 
 pub fn scene_text_with(src: &str, on: bool) -> String {
     if !on {
-        return src.replace("{{AB_DECLS}}", "").replace("{{AB_PWL}}", "").replace("{{AB_UV_ALL}}", "").replace("{{AB_UV_NONE}}", "");
+        return src.replace("{{AB_DECLS}}", "").replace("{{AB_PWL}}", "").replace("{{AB_UV_ALL}}", "").replace("{{AB_UV_NONE}}", "")
+            .replace("{{AB_LIT_ALL}}", "").replace("{{AB_LIT_NONE}}", "")
+            .replace("{{AB_LIT_LOOP_VS}}", "").replace("{{AB_LIT_LOOP_DECLS}}", "").replace("{{AB_LIT_LOOP_FS}}", "");
     }
     let copy = src
         .split("fn xe_pwl3(")
@@ -188,7 +214,12 @@ pub fn scene_text_with(src: &str, on: bool) -> String {
         .and_then(|s| s.split("\n}\n").next())
         .map(|f| format!("fn xe_pwl3_copy({f}\n}}\n").replace("{{AB_PWL}}", ""))
         .unwrap_or_default();
-    src.replace("{{AB_UV_ALL}}", " || (ab_pc.flags & 2048u) != 0u").replace("{{AB_UV_NONE}}", " && (ab_pc.flags & 4096u) == 0u").replace("{{AB_DECLS}}", &format!("{PC_DECL}{PWL_LEGACY}{}{copy}{PWL_189}{PWL_ALU}", PWL_LEGACY.replace("xe_pwl3_legacy", "xe_pwl3_legacy2"))).replace(
+    let (vs_loop, fs_loop) = lit_loop_parts();
+    src.replace("{{AB_LIT_LOOP_VS}}", vs_loop)
+        .replace("{{AB_LIT_LOOP_DECLS}}", fs_loop)
+        .replace("{{AB_LIT_LOOP_FS}}", " if ((ab_pc.flags & 32768u) != 0u) { cached = cached_light_sum_loop(i, inst.cached_shadow, Nw, V, m.spec_power, dspec); }")
+        .replace("{{AB_LIT_ALL}}", " || (ab_pc.flags & 8192u) != 0u").replace("{{AB_LIT_NONE}}", " || (ab_pc.flags & 16384u) != 0u")
+        .replace("{{AB_UV_ALL}}", " || (ab_pc.flags & 2048u) != 0u").replace("{{AB_UV_NONE}}", " && (ab_pc.flags & 4096u) == 0u").replace("{{AB_DECLS}}", &format!("{PC_DECL}{PWL_LEGACY}{}{copy}{PWL_189}{PWL_ALU}", PWL_LEGACY.replace("xe_pwl3_legacy", "xe_pwl3_legacy2"))).replace(
         "{{AB_PWL}}",
         "if ((ab_pc.flags & 1u) != 0u) { return xe_pwl3_legacy(c); }\n    if ((ab_pc.flags & 4u) != 0u) { return xe_pwl3_legacy(c) + vec3<f32>(4.0 / 1023.0); }\n    if ((ab_pc.flags & 8u) != 0u) { return xe_pwl3_copy(c); }\n    if ((ab_pc.flags & 16u) != 0u) { let l = xe_pwl3_legacy(c); if (any(bitcast<vec3<u32>>(l) != bitcast<vec3<u32>>(xe_pwl3_copy(c)))) { return vec3<f32>(100.0, 0.0, 100.0); } return l; }\n    if ((ab_pc.flags & 32u) != 0u) { return xe_pwl3_legacy2(c); }\n    if ((ab_pc.flags & 64u) != 0u) { return xe_pwl3_189(c); }\n    if ((ab_pc.flags & 128u) != 0u) { return xe_pwl3_alu(c); }",
     )
