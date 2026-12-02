@@ -298,10 +298,8 @@ fn cached_light_one(acc: ptr<function, DynTerm>, i: VOut, cached: vec4<u32>, rea
     if (spec) { (*acc).s += dyn_light_spec(id, i.wpos, N, V, power) * visibility; }
 }
 
-fn cached_light_sum(i: VOut, cached: vec4<u32>, N: vec3<f32>, V: vec3<f32>, power: f32, spec: bool) -> DynTerm {
+fn cached_light_sum(i: VOut, cached: vec4<u32>, N: vec3<f32>, V: vec3<f32>, power: f32, spec: bool, dx: vec2<f32>, dy: vec2<f32>) -> DynTerm {
     let uv = i.shadow_uv01.xy;
-    let dx = dpdx(uv);
-    let dy = dpdy(uv);
     var acc: DynTerm;
     let reach = shadow_reach(cached);
     if (reach == 0u) { return acc; }
@@ -314,9 +312,24 @@ fn cached_light_sum(i: VOut, cached: vec4<u32>, N: vec3<f32>, V: vec3<f32>, powe
 }
 
 {{AB_LIT_LOOP_DECLS}}
+// Two entry points: `fs` for draws whose instance has cached static lights that reach it, `fs_nomask` for every other
+// draw. The cached light code costs the T480 (UHD 620) time even where it never runs (register pressure), so the draws
+// that can't use it get a pipeline without it; their `cached` term is zero either way.
 @fragment
 fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+    return fs_body(i, ff, true);
+}
+
+@fragment
+fn fs_nomask(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+    return fs_body(i, ff, false);
+}
+
+fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     let inst = instances[i.inst];
+    // Gradients of the raw lightmap UV for the mask samples, taken here in uniform control flow.
+    let mask_dx = dpdx(i.shadow_uv01.xy);
+    let mask_dy = dpdy(i.shadow_uv01.xy);
     var N = normalize(i.nrm);
     if (!ff) { N = -N; }
     let T0 = normalize(i.tan.xyz - N * dot(N, i.tan.xyz));
@@ -427,7 +440,8 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
             }
         }
         let rest = dyn_light_sum(i.inst, i.wpos, Nw, first, V, m.spec_power, dspec);
-        var cached = cached_light_sum(i, inst.cached_shadow, Nw, V, m.spec_power, dspec);{{AB_LIT_LOOP_FS}}
+        var cached: DynTerm;
+        if (masks) { cached = cached_light_sum(i, inst.cached_shadow, Nw, V, m.spec_power, dspec, mask_dx, mask_dy); }{{AB_LIT_LOOP_FS}}
         dyn = (dyn + rest.d + cached.d) * g.tune3.z;
         dyn_s = (dyn_s + m.specular * (rest.s + cached.s)) * g.tune3.z * g.tune.y;
         // Flag bit 0: the port draws the dynamic-light passes after its modulated shadows, so they are not shadowed.

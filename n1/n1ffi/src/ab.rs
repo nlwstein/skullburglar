@@ -68,7 +68,14 @@ pub const FEATURES: &[(&str, u32)] = &[
     // The cached static light code with its loops (the dynamic output and texture indexing) as A, the unrolled constant-slot code
     // as B. Must match to the pixel; with `litall` too, A is the code as it was before both changes.
     ("litloop", 32768),
+    // Pipeline-level: A draws every static draw with the `fs` entry (cached static light code compiled in, as every draw was before the
+    // split), B with the shipping choice (`fs_nomask` unless a masked light reaches the instance). Read only on the CPU; bit 30 (the
+    // flag word's bits 0-15 are taken and 16-29 carry the `alu` count).
+    ("litpipe", LIT_PIPE),
 ];
+
+/// Flag bit of feature `litpipe` (CPU side only: which fragment entry a static draw's pipeline uses in variant A).
+pub const LIT_PIPE: u32 = 1 << 30;
 
 /// `litloop`'s A arm: the vertex loop and `cached_light_sum_loop` (ab_lit.wgsl).
 const LIT_LOOP: &str = include_str!("ab_lit.wgsl");

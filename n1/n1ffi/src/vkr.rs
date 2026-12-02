@@ -382,6 +382,8 @@ struct Key {
     mirrored: bool,
     skin: bool,
     soft: bool,
+    /// Draw with the `fs` entry (cached static lights reach the instance) instead of `fs_nomask`.
+    masks: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1641,6 +1643,7 @@ impl Renderer {
                 let cull = if self.dyn_cull { 0 } else { m.two_sided as u8 };
                 self.store.prewarm_scene_pipe(SceneKey {
                     shader: id, blend, depth_read_only: crate::store::scene_depth_read_only(c.soft, blend), skin: false, cull,
+                    masks: false,
                 });
                 id
             }
@@ -2169,6 +2172,7 @@ impl Renderer {
             depth_read_only: crate::store::scene_depth_read_only(k.soft, k.blend),
             skin: k.skin,
             cull: if dyn_cull { 0 } else { k.two_sided as u8 | (k.mirrored as u8) << 1 },
+            masks: k.masks,
         }
     }
 
@@ -2176,6 +2180,17 @@ impl Renderer {
     fn pipe_ready(&mut self, k: &Key) -> bool {
         if k.shader == NO_SHADER {
             return false;
+        }
+        // Same-frame A/B `litpipe` draws every static draw with `fs` in its A arm: have those pipelines built too.
+        if !k.skin && !k.masks && crate::ab::config().is_some_and(|c| c.flags_a & crate::ab::LIT_PIPE != 0) {
+            let a = Self::scene_key(&Key { masks: true, ..*k }, self.dyn_cull);
+            if !self.ready.contains_key(&a) {
+                if let Some(p) = self.store.pipe_lookup(crate::store::AnyKeyRef::Scene(a)) {
+                    self.ready.insert(a, p);
+                } else if self.miss_logged.insert(a) {
+                    self.store.want_scene_pipe(a);
+                }
+            }
         }
         let sk = Self::scene_key(k, self.dyn_cull);
         if self.ready.contains_key(&sk) {
@@ -2201,6 +2216,16 @@ impl Renderer {
         draws.retain_mut(|d| {
             if self.pipe_ready(&d.key) {
                 return true;
+            }
+            // A draw whose cached static lights reach it while its `fs` pipeline is still being built: drawn without
+            // those lights (the `fs_nomask` pipeline) for those frames rather than not at all.
+            if d.key.masks {
+                let k = Key { masks: false, ..d.key };
+                if self.pipe_ready(&k) {
+                    d.key = k;
+                    fallback += 1;
+                    return true;
+                }
             }
             if !blended(d.key.blend) && grey_shader != NO_SHADER {
                 let k = Key { shader: grey_shader, blend: 0, soft: false, ..d.key };
@@ -2321,6 +2346,9 @@ impl Renderer {
                     lm = cached.set.unwrap_or(lm);
                 }
             }
+            // `fs` only where a cached light can reach (any masked slot at all under the same-frame A/B, whose `litall` A
+            // arm evaluates every slot); `fs_nomask` for the rest.
+            let masks = if crate::ab::enabled() { g.cached_shadow[1] & 0xff != 0 } else { g.cached_shadow[1] >> 8 != 0 };
             let has_unmasked = self.lighting.unmasked_ids(inst.scene_info).next().is_some();
             let ii = self.gpu_insts.len() as u32;
             self.gpu_insts.push(g);
@@ -2373,6 +2401,7 @@ impl Renderer {
                         mirrored: det < 0.0,
                         skin: false,
                         soft: mt.soft,
+                        masks,
                     },
                     mat,
                     lm,
@@ -2423,6 +2452,7 @@ impl Renderer {
                     mirrored: false,
                     skin: true,
                     soft: mt.soft,
+                    masks: false,
                 },
                 mat: d.material,
                 lm: self.default_lm,
@@ -3463,7 +3493,13 @@ impl Renderer {
                     if dr.key.soft != late {
                         continue;
                     }
-                    let sk = Self::scene_key(&dr.key, self.dyn_cull);
+                    let mut sk = Self::scene_key(&dr.key, self.dyn_cull);
+                    // Same-frame A/B `litpipe`: A draws every static draw with the `fs` entry (the one pipeline all draws
+                    // had before the split), B with the shipping choice.
+                    if ab_flags.is_some_and(|f| f & crate::ab::LIT_PIPE != 0) && !sk.skin && !sk.masks {
+                        // Not built yet: A leaves the draw out, so the comparison shows it instead of passing.
+                        sk = SceneKey { masks: true, ..sk };
+                    }
                     let Some(&pipe) = self.ready.get(&sk) else { continue };
                     if cur_key != Some(dr.key) {
                         if pipe != cur_pipe {

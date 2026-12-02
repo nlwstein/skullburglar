@@ -450,6 +450,24 @@ mod tests {
         }
     }
 
+    /// The scene module has a fragment entry with the cached static light code (`fs`) and one without (`fs_nomask`), and
+    /// splitting it keeps either alone; the A/B text (`litpipe`, `litloop`) still compiles.
+    #[test]
+    fn scene_has_both_fragment_entries() {
+        let grey = MatDef { diffuse_const: Some([0.6, 0.6, 0.6, 1.0]), ..Default::default() };
+        let c = matdef::codegen::compile(&grey, &[]);
+        let f = ShaderFlags::new(false, false, false, 330);
+        let w = spirv(&scene_source_ab(&c, f, false, false)).unwrap();
+        let names = |w: &[u32]| entry_points(w).into_iter().map(|e| e.1).collect::<Vec<_>>();
+        let e = names(&w);
+        for name in ["vs", "vs_skin", "fs", "fs_nomask"] {
+            assert!(e.iter().any(|x| x == name), "{name} in {e:?}");
+        }
+        for name in ["fs", "fs_nomask"] {
+            assert_eq!(names(&keep_entry(&w, name)), vec![name.to_string()]);
+        }
+    }
+
     /// Same-frame A/B (`ab.rs`): with the hooks in, the scene and post shaders must still compile (a push constant read in
     /// the fragment stage), and with them out the text carries no trace of them.
     #[test]

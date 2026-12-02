@@ -53,6 +53,9 @@ pub struct SceneKey {
     /// Static cull state when the device can't switch it per draw: bit 0 two-sided, bit 1 mirrored. Always 0 with
     /// dynamic cull state.
     pub cull: u8,
+    /// Fragment entry `fs` (with the cached static light code, for instances whose masked lights reach them) instead of
+    /// `fs_nomask` (every other draw).
+    pub masks: bool,
 }
 
 /// A particle pipeline: sprite or mesh module, its blend, and the vertex layout (variant 0 sprite, 1 velocity, 2 mesh).
@@ -739,7 +742,7 @@ impl Store {
             Box::new(move |s| {
                 if let Some(id) = s.build_scene_shader_claimed(key, &c, flags, Origin::Live) {
                     for (blend, skin) in after {
-                        s.build_scene_pipe(SceneKey { shader: id, blend, depth_read_only: scene_depth_read_only(c.soft, blend), skin, cull: 0 }, Origin::Live);
+                        s.build_scene_pipe(SceneKey { shader: id, blend, depth_read_only: scene_depth_read_only(c.soft, blend), skin, cull: 0, masks: false }, Origin::Live);
                     }
                 }
             }),
@@ -872,7 +875,8 @@ impl Store {
         unsafe {
             let vs_entry = if key.skin { c"vs_skin" } else { c"vs" };
             let (vs_module, vs_own) = self.stage(key.shader, vs_entry)?;
-            let (fs_module, fs_own) = self.stage(key.shader, c"fs")?;
+            let fs_entry = if key.masks { c"fs" } else { c"fs_nomask" };
+            let (fs_module, fs_own) = self.stage(key.shader, fs_entry)?;
             let blend = blend_state(key.blend);
             let depth_write = key.blend < 2 && !key.depth_read_only;
             let stages = [
@@ -883,7 +887,7 @@ impl Store {
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::FRAGMENT)
                     .module(fs_module)
-                    .name(c"fs"),
+                    .name(fs_entry),
             ];
             let stride = if key.skin {
                 std::mem::size_of::<assetdb::SkinVertex>()
@@ -1136,7 +1140,7 @@ pub struct Snapshot {
     /// (skey, spv name, ntex)
     pub scene_mods: Vec<(u64, u64, usize)>,
     /// (skey, blend, skin, depth_read_only)
-    pub scene_pipes: Vec<(u64, u8, bool, bool)>,
+    pub scene_pipes: Vec<(u64, u8, bool, bool, bool)>,
     pub part_mods: Vec<u64>,
     /// (module key, blend, two_sided, variant)
     pub part_pipes: Vec<(u64, u8, bool, u8)>,
@@ -1160,7 +1164,7 @@ impl Store {
             match k {
                 // Read-only-depth (soft-edge) pipelines too: they are the ones play asks for, and a manifest without
                 // them replayed the wrong variant and left these to be built in play (PR #57 review note, B-198).
-                AnyKey::Scene(k) => sn.scene_pipes.push((i.mods[k.shader as usize].key, k.blend, k.skin, k.depth_read_only)),
+                AnyKey::Scene(k) => sn.scene_pipes.push((i.mods[k.shader as usize].key, k.blend, k.skin, k.depth_read_only, k.masks)),
                 AnyKey::Part(k) => sn.part_pipes.push((i.mods[k.module as usize].key, k.blend, k.two_sided, k.variant)),
             }
         }
