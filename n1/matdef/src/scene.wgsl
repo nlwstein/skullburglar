@@ -13,7 +13,7 @@ struct Instance {
     sc1: vec4<f32>,
     sc2: vec4<f32>,
     lm_xf: vec4<f32>,     // lightmap uv scale and bias
-    cached_shadow: vec4<u32>, // metadata word offset, mask count, two words of packed light indices
+    cached_shadow: vec4<u32>, // metadata word offset, mask count (bits 0-7) and reach bits (8-15), two words of packed light indices
 };
 
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -109,6 +109,14 @@ fn shadow_light_id(cached: vec4<u32>, slot: u32) -> u32 {
     return (cached[2u + slot / 4u] >> ((slot % 4u) * 8u)) & 0xffu;
 }
 
+// Which mask slots can light this instance at all: bit 8 + slot of `cached_shadow.y` is set by the renderer when the slot's
+// light sphere reaches the instance's bounds. A slot whose light can't reach adds exactly zero, so it is skipped.
+fn shadow_reach(cached: vec4<u32>) -> u32 {
+    if (false{{AB_LIT_ALL}}) { return 0xffu; }
+    if (false{{AB_LIT_NONE}}) { return 0u; }
+    return (cached.y >> 8u) & 0xffu;
+}
+
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan: vec4<f32>,
       @location(3) uv0: vec2<f32>, @location(4) lm_uv: vec2<f32>, @location(5) col: vec4<f32>,
@@ -142,10 +150,11 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
     }
     o.shadow_uv01 = vec4<f32>(lm_uv, 1.0, 1.0);
     o.shadow_234 = vec3<f32>(1.0);
-    if (DYN_ON) {
-        for (var slot = 0u; slot < inst.cached_shadow.y; slot++) {
+    let reach = shadow_reach(inst.cached_shadow);
+    if (DYN_ON && reach != 0u) {
+        for (var slot = 0u; slot < (inst.cached_shadow.y & 0xffu); slot++) {
             let base = light[inst.cached_shadow.x + slot * 6u];
-            if (base != 0xffffffffu && shadow_light_id(inst.cached_shadow, slot) != 0xffu) {
+            if (((reach >> slot) & 1u) != 0u && base != 0xffffffffu && shadow_light_id(inst.cached_shadow, slot) != 0xffu) {
                 let visibility = bitcast<f32>(light[inst.cached_shadow.x + base + vi]);
                 if (slot < 2u) { o.shadow_uv01[slot + 2u] = visibility; }
                 else { o.shadow_234[slot - 2u] = visibility; }
@@ -275,9 +284,16 @@ fn cached_light_sum(i: VOut, cached: vec4<u32>, N: vec3<f32>, V: vec3<f32>, powe
     let dx = dpdx(uv);
     let dy = dpdy(uv);
     var acc: DynTerm;
-    for (var slot = 0u; slot < cached.y; slot++) {
+    let reach = shadow_reach(cached);
+    if (reach == 0u) { return acc; }
+    for (var slot = 0u; slot < (cached.y & 0xffu); slot++) {
         let id = shadow_light_id(cached, slot);
-        if (id == 0xffu) { continue; }
+        if (id == 0xffu || ((reach >> slot) & 1u) == 0u) { continue; }
+        // Outside the light's radius both terms are exactly zero (point_term and dyn_light_spec return 0 for x >= 1, the
+        // same expression), so the mask sample and the light are skipped there.
+        let la = dyn_lights[4u * id];
+        let ld = la.xyz - i.wpos;
+        if (dot(ld, ld) * la.w * la.w >= 1.0 && !(false{{AB_LIT_ALL}})) { continue; }
         let base = cached.x + slot * 6u;
         var visibility = 1.0;
         if (light[base] == 0xffffffffu) {

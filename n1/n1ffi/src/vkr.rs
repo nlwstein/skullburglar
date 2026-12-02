@@ -252,6 +252,24 @@ pub struct Vertex {
     pub uv_sets: [f32; 4],
 }
 
+/// Farthest vertex from `center`, never less than the cooked `radius`, padded by a relative 1e-4 for rounding.
+fn reach_radius(center: [f32; 3], radius: f32, positions: &[[f32; 3]]) -> f32 {
+    let far = positions
+        .iter()
+        .map(|p| ((p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2) + (p[2] - center[2]).powi(2)).sqrt())
+        .fold(0.0f32, f32::max);
+    radius.max(far) * 1.0001
+}
+
+/// Whether packed light `l` (Y-up position, `l[3]` = 1 / radius) can light any point of the sphere (`c`, `r`). Conservative:
+/// a light it rejects is farther than its radius from every point of the sphere by a margin, where the shader's point and
+/// spot terms are exactly zero (`x >= 1`).
+fn light_reaches(l: &[f32; lightfeed::pack::LIGHT_F32], c: [f32; 3], r: f32) -> bool {
+    let d = ((l[0] - c[0]).powi(2) + (l[1] - c[1]).powi(2) + (l[2] - c[2]).powi(2)).sqrt();
+    let rad = 1.0 / l[3];
+    !(d - r > rad * 1.001 + 1.0) || !d.is_finite() || !rad.is_finite()
+}
+
 /// matdef `Instance` (160 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -300,6 +318,9 @@ struct MeshInfo {
     sections: Vec<SectionDesc>,
     center: [f32; 3],
     radius: f32,
+    /// The bounds radius made safe for light culling: at least the farthest vertex from `center` (the cooked radius is not
+    /// trusted to hold every vertex).
+    reach_radius: f32,
 }
 
 pub struct MatInfo {
@@ -1464,6 +1485,25 @@ impl Renderer {
             .unwrap()
     }
 
+    /// Reach bits of an instance's cached-shadow slots (`cached_shadow.y` bits 8-15): set when the slot's light sphere
+    /// can touch the instance's bounding sphere (`centre` Y-up, `radius`). The shader skips a clear slot; outside a light's
+    /// radius its diffuse and specular terms are exactly zero, so skipping it changes no pixel.
+    fn cached_reach(&self, ids: [u32; 2], centre: [f32; 3], radius: f32) -> u32 {
+        let dynl = &self.lighting.dyn_frame.lights;
+        let mut reach = 0;
+        for slot in 0..CACHED_SHADOWS {
+            let id = ids[slot / 4].to_le_bytes()[slot % 4] as usize;
+            if id == 0xff {
+                continue;
+            }
+            let l = if id < dynl.len() { dynl.get(id) } else { self.lighting.extra_lights.get(id - dynl.len()) };
+            if l.is_none_or(|l| light_reaches(l, centre, radius)) {
+                reach |= 1 << slot;
+            }
+        }
+        reach
+    }
+
     fn lm_set(&mut self, tex: [u32; 3], masks: [u32; CACHED_SHADOWS]) -> Result<vk::DescriptorSet> {
         let done = self.completed;
         let set = match self.free_lm.iter().position(|&(s, _)| s <= done) {
@@ -2275,7 +2315,9 @@ impl Renderer {
                     }
                 }
                 if ids != [0xffff_ffff; 2] {
-                    g.cached_shadow = [cached.base * 3, cached.maps.len() as u32, ids[0], ids[1]];
+                    let r = mesh.reach_radius * row(0).max(row(1)).max(row(2));
+                    let reach = self.cached_reach(ids, [wc[0], wc[2], wc[1]], r);
+                    g.cached_shadow = [cached.base * 3, cached.maps.len() as u32 | (reach << 8), ids[0], ids[1]];
                     lm = cached.set.unwrap_or(lm);
                 }
             }
@@ -4150,6 +4192,7 @@ impl Renderer {
                 .collect(),
             center: m.center,
             radius: m.radius,
+            reach_radius: reach_radius(m.center, m.radius, &m.positions),
         };
         // B-228: a decal mesh given back reuses its slot once the GPU is done with it.
         if reuse {
@@ -4620,6 +4663,48 @@ impl MeshSlots {
     /// Slots currently given back, reusable or not.
     fn len(&self) -> usize {
         self.free.len()
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::{light_reaches, reach_radius};
+
+    fn light(pos: [f32; 3], radius: f32) -> [f32; lightfeed::pack::LIGHT_F32] {
+        let mut l = [0.0; lightfeed::pack::LIGHT_F32];
+        l[..3].copy_from_slice(&pos);
+        l[3] = 1.0 / radius;
+        l
+    }
+
+    /// A rejected light is farther than its radius from every point of the sphere, so the shader's x = d^2 / radius^2 is
+    /// at least 1 there and its point, spot and specular terms are exactly zero.
+    #[test]
+    fn rejects_only_lights_that_cannot_touch_the_sphere() {
+        let l = light([0.0, 0.0, 0.0], 100.0);
+        assert!(light_reaches(&l, [150.0, 0.0, 0.0], 60.0), "overlaps");
+        assert!(light_reaches(&l, [159.0, 0.0, 0.0], 60.0), "just touches");
+        assert!(light_reaches(&l, [160.5, 0.0, 0.0], 60.0), "inside the margin");
+        assert!(!light_reaches(&l, [400.0, 0.0, 0.0], 60.0), "far away");
+        for k in 0..1000 {
+            let c = [170.0 + k as f32, 3.0, -2.0];
+            if light_reaches(&l, c, 60.0) {
+                continue;
+            }
+            // The sphere's nearest point to the light, and the shader's x there.
+            let d = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+            let p = c.map(|x| x * (d - 60.0) / d);
+            let x = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) * l[3] * l[3];
+            assert!(x >= 1.0, "rejected at x {x}");
+        }
+        assert!(light_reaches(&light([0.0; 3], f32::INFINITY), [1e6, 0.0, 0.0], 1.0), "no radius: always reaches");
+    }
+
+    #[test]
+    fn reach_radius_holds_every_vertex() {
+        let pts = [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [-1.0, 0.0, 0.0]];
+        assert!(reach_radius([0.0; 3], 2.0, &pts) >= 5.0, "a vertex beyond the cooked radius");
+        assert!(reach_radius([0.0; 3], 9.0, &pts) >= 9.0, "never below the cooked radius");
     }
 }
 

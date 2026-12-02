@@ -60,6 +60,11 @@ pub const FEATURES: &[(&str, u32)] = &[
     ("uvall", 2048),
     // Self-test for `uvall`: A reads it for no draw at all, so it must differ wherever a material samples UV set 1 or 2.
     ("uvnone", 4096),
+    // Static point and spot lights with cooked masks: A evaluates every mask slot of a receiver for every fragment (the path before the
+    // reach culling), B skips slots whose light sphere can't reach the receiver and fragments outside a light's radius. Must match.
+    ("litall", 8192),
+    // Self-test for `litall`: A skips every mask slot, so it must differ wherever a masked static light shows (the 11055 hallway lamp).
+    ("litnone", 16384),
 ];
 
 /// Flag bit of feature `postprobe`, read only by the previous post.wgsl (`post_legacy_text`).
@@ -180,7 +185,8 @@ pub fn scene_text(src: &str) -> String {
 
 pub fn scene_text_with(src: &str, on: bool) -> String {
     if !on {
-        return src.replace("{{AB_DECLS}}", "").replace("{{AB_PWL}}", "").replace("{{AB_UV_ALL}}", "").replace("{{AB_UV_NONE}}", "");
+        return src.replace("{{AB_DECLS}}", "").replace("{{AB_PWL}}", "").replace("{{AB_UV_ALL}}", "").replace("{{AB_UV_NONE}}", "")
+            .replace("{{AB_LIT_ALL}}", "").replace("{{AB_LIT_NONE}}", "");
     }
     let copy = src
         .split("fn xe_pwl3(")
@@ -188,7 +194,8 @@ pub fn scene_text_with(src: &str, on: bool) -> String {
         .and_then(|s| s.split("\n}\n").next())
         .map(|f| format!("fn xe_pwl3_copy({f}\n}}\n").replace("{{AB_PWL}}", ""))
         .unwrap_or_default();
-    src.replace("{{AB_UV_ALL}}", " || (ab_pc.flags & 2048u) != 0u").replace("{{AB_UV_NONE}}", " && (ab_pc.flags & 4096u) == 0u").replace("{{AB_DECLS}}", &format!("{PC_DECL}{PWL_LEGACY}{}{copy}{PWL_189}{PWL_ALU}", PWL_LEGACY.replace("xe_pwl3_legacy", "xe_pwl3_legacy2"))).replace(
+    src.replace("{{AB_LIT_ALL}}", " || (ab_pc.flags & 8192u) != 0u").replace("{{AB_LIT_NONE}}", " || (ab_pc.flags & 16384u) != 0u")
+        .replace("{{AB_UV_ALL}}", " || (ab_pc.flags & 2048u) != 0u").replace("{{AB_UV_NONE}}", " && (ab_pc.flags & 4096u) == 0u").replace("{{AB_DECLS}}", &format!("{PC_DECL}{PWL_LEGACY}{}{copy}{PWL_189}{PWL_ALU}", PWL_LEGACY.replace("xe_pwl3_legacy", "xe_pwl3_legacy2"))).replace(
         "{{AB_PWL}}",
         "if ((ab_pc.flags & 1u) != 0u) { return xe_pwl3_legacy(c); }\n    if ((ab_pc.flags & 4u) != 0u) { return xe_pwl3_legacy(c) + vec3<f32>(4.0 / 1023.0); }\n    if ((ab_pc.flags & 8u) != 0u) { return xe_pwl3_copy(c); }\n    if ((ab_pc.flags & 16u) != 0u) { let l = xe_pwl3_legacy(c); if (any(bitcast<vec3<u32>>(l) != bitcast<vec3<u32>>(xe_pwl3_copy(c)))) { return vec3<f32>(100.0, 0.0, 100.0); } return l; }\n    if ((ab_pc.flags & 32u) != 0u) { return xe_pwl3_legacy2(c); }\n    if ((ab_pc.flags & 64u) != 0u) { return xe_pwl3_189(c); }\n    if ((ab_pc.flags & 128u) != 0u) { return xe_pwl3_alu(c); }",
     )
