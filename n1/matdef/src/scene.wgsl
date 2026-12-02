@@ -125,7 +125,7 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
     // Material UV sets 1 and 2 (location 6) are read only by materials that sample them (UV_SETS_ON), so the other
     // draws fetch the same 60 bytes per vertex as before; the lightmap coordinates (location 4) are always read.
     let lm = lm_uv * inst.lm_xf.xy + inst.lm_xf.zw;
-    if (UV_SETS_ON) {
+    if ((UV_SETS_ON{{AB_UV_ALL}}){{AB_UV_NONE}}) {
         o.uv = vec4<f32>(uv0, uv_sets.xy);
         o.uv2_lm = vec4<f32>(uv_sets.zw, lm);
     } else {

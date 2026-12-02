@@ -218,6 +218,10 @@ pub fn scene_source_ab(c: &Compiled, f: ShaderFlags, sample_shading: bool, ab: b
         .replace("@group(1)", "@group(9)")
         .replace("@group(2)", "@group(1)")
         .replace("@group(9)", "@group(2)");
+    // `BOTS_N1_UVATTR_ALL=1`: every draw reads the material UV sets, as before the fetch was limited to materials that use them.
+    if std::env::var("BOTS_N1_UVATTR_ALL").is_ok_and(|v| v == "1") {
+        s = s.replace("if ((false)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);", "if ((true)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+    }
     s.push_str(&SKIN_WGSL.replace("{{SKIN_TANGENT}}", if skin_tangent_enabled() { "true" } else { "false" }));
     s
 }
@@ -513,8 +517,8 @@ mod tests {
         for set in [0, 1, 2] {
             let src = mk(set);
             spirv(&src).unwrap();
-            let on = src.contains("if (true) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
-            let off = src.contains("if (false) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+            let on = src.contains("if ((true)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+            let off = src.contains("if ((false)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
             assert_eq!(on, set > 0, "set {set}");
             assert_eq!(off, set == 0, "set {set}");
         }

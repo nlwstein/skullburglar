@@ -55,6 +55,11 @@ pub const FEATURES: &[(&str, u32)] = &[
     // Self-test for the pipeline-level features: A adds one 8-bit step to red in the PREVIOUS post.wgsl only (`BOTS_N1_AB=post,postprobe`),
     // so it shows exactly when A really draws with the previous post.wgsl's pipelines (the shipping text has no such hook).
     ("postprobe", 1024),
+    // Material UV sets: A makes every draw read the second vertex attribute (the behavior before only materials that sample UV sets 1 or 2
+    // did), B is the shipping path. They must match to the pixel.
+    ("uvall", 2048),
+    // Self-test for `uvall`: A reads it for no draw at all, so it must differ wherever a material samples UV set 1 or 2.
+    ("uvnone", 4096),
 ];
 
 /// Flag bit of feature `postprobe`, read only by the previous post.wgsl (`post_legacy_text`).
@@ -175,7 +180,7 @@ pub fn scene_text(src: &str) -> String {
 
 pub fn scene_text_with(src: &str, on: bool) -> String {
     if !on {
-        return src.replace("{{AB_DECLS}}", "").replace("{{AB_PWL}}", "");
+        return src.replace("{{AB_DECLS}}", "").replace("{{AB_PWL}}", "").replace("{{AB_UV_ALL}}", "").replace("{{AB_UV_NONE}}", "");
     }
     let copy = src
         .split("fn xe_pwl3(")
@@ -183,7 +188,7 @@ pub fn scene_text_with(src: &str, on: bool) -> String {
         .and_then(|s| s.split("\n}\n").next())
         .map(|f| format!("fn xe_pwl3_copy({f}\n}}\n").replace("{{AB_PWL}}", ""))
         .unwrap_or_default();
-    src.replace("{{AB_DECLS}}", &format!("{PC_DECL}{PWL_LEGACY}{}{copy}{PWL_189}{PWL_ALU}", PWL_LEGACY.replace("xe_pwl3_legacy", "xe_pwl3_legacy2"))).replace(
+    src.replace("{{AB_UV_ALL}}", " || (ab_pc.flags & 2048u) != 0u").replace("{{AB_UV_NONE}}", " && (ab_pc.flags & 4096u) == 0u").replace("{{AB_DECLS}}", &format!("{PC_DECL}{PWL_LEGACY}{}{copy}{PWL_189}{PWL_ALU}", PWL_LEGACY.replace("xe_pwl3_legacy", "xe_pwl3_legacy2"))).replace(
         "{{AB_PWL}}",
         "if ((ab_pc.flags & 1u) != 0u) { return xe_pwl3_legacy(c); }\n    if ((ab_pc.flags & 4u) != 0u) { return xe_pwl3_legacy(c) + vec3<f32>(4.0 / 1023.0); }\n    if ((ab_pc.flags & 8u) != 0u) { return xe_pwl3_copy(c); }\n    if ((ab_pc.flags & 16u) != 0u) { let l = xe_pwl3_legacy(c); if (any(bitcast<vec3<u32>>(l) != bitcast<vec3<u32>>(xe_pwl3_copy(c)))) { return vec3<f32>(100.0, 0.0, 100.0); } return l; }\n    if ((ab_pc.flags & 32u) != 0u) { return xe_pwl3_legacy2(c); }\n    if ((ab_pc.flags & 64u) != 0u) { return xe_pwl3_189(c); }\n    if ((ab_pc.flags & 128u) != 0u) { return xe_pwl3_alu(c); }",
     )

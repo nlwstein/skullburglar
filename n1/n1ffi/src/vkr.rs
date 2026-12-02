@@ -3453,7 +3453,7 @@ impl Renderer {
                             );
                             cur_layout = layout;
                             if let Some(f) = ab_flags {
-                                d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::FRAGMENT, 0, &f.to_ne_bytes());
+                                d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &f.to_ne_bytes());
                             }
                             cur_lm = vk::DescriptorSet::null();
                             cur_mat = u32::MAX;
