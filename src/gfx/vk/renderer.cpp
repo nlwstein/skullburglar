@@ -1,6 +1,7 @@
 #include "../../path_utf8.h"
 #include "resolve_size.h"
 #include "renderer.h"
+#include "dr_shim.h"
 
 #include <algorithm>
 #include <chrono>
@@ -193,11 +194,23 @@ Renderer::Renderer(const rex::ui::vulkan::VulkanDevice* device, PhysicalMemory m
     Fail("no Vulkan device");
     return;
   }
-  if (!device_->properties().dynamicRendering) {
+  // Drivers without dynamic rendering (Vulkan 1.2 only, GitHub #64) get render passes behind the same calls (dr_shim.h).
+  // BOTS_GFX_DR_SHIM=1 forces the shim on a driver that has dynamic rendering (A/B tests), =0 never uses it.
+  bool use_shim = !device_->properties().dynamicRendering;
+  if (const char* v = std::getenv("BOTS_GFX_DR_SHIM"); v && *v) use_shim = *v == '1';
+  if (!use_shim && !device_->properties().dynamicRendering) {
     Fail("the GPU's Vulkan driver has no dynamic rendering (Vulkan 1.3, or VK_KHR_dynamic_rendering on 1.2)");
     return;
   }
-  if (!vk_.Load(*device_)) {
+  if (use_shim) {
+    const auto* vi = device_->vulkan_instance();
+    if (!DrShim::Install(vi->functions().vkGetInstanceProcAddr, vi->instance(), device_->device())) {
+      Fail("the GPU's Vulkan driver has neither dynamic rendering nor render pass 2 (Vulkan 1.2)");
+      return;
+    }
+    REXLOG_INFO("gfx native: no dynamic rendering on this driver; drawing through render passes (BOTS_GFX_DR_SHIM)");
+  }
+  if (!vk_.Load(*device_, use_shim ? DrShim::WrappedGetDeviceProcAddr() : nullptr)) {
     Fail("the GPU's Vulkan driver lacks functions the renderer needs");
     return;
   }

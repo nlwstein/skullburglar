@@ -16,6 +16,7 @@
 #include <rex/ui/vulkan/presenter.h>
 
 #include "renderer.h"
+#include "dr_shim.h"
 #include "draw_dump.h"
 #include "../../instr_state.h"
 
@@ -272,6 +273,7 @@ bool Renderer::Present(uint32_t address, VkImage target, VkImageView target_view
 
   VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
   color.imageView = target_view;
+  DrShim::NoteView(target_view, rex::ui::vulkan::VulkanPresenter::GuestOutputFormat());
   color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
   color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;

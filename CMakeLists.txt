@@ -250,6 +250,7 @@ if(REXSDK_DIR AND (NOT WIN32 OR REXGLUE_USE_VULKAN))
         ${CMAKE_CURRENT_BINARY_DIR}/prompt_glyphs.cpp
         src/gfx/pm4.cpp
         src/gfx/vk/draw.cpp
+        src/gfx/vk/dr_shim.cpp
         src/gfx/vk/manifest.cpp
         src/gfx/vk/occlusion.cpp
         src/gfx/vk/present.cpp
