@@ -4,6 +4,6 @@
   "The gravel in the last mission and other ground textures that depend on where they sit now draw the right way round in the new renderer. Thanks boma.",
   "Highway edges, rock and overpass undersides that looked smeared in the new renderer now show their detailed texture again. Thanks boma.",
   "Static lamps are back in the new renderer: lamps such as the hallway light in the courtyard now light up the room again, as in the Pre-1.0 renderer, with no slowdown on low-end PCs. Thanks boma.",
-  "The Pre-1.0 renderer now starts on graphics drivers stuck on Vulkan 1.2 without dynamic rendering, such as the last driver for older Radeon HD 7000/8000 cards. This is a best-effort path: slow older cards may still be too slow to play comfortably.",
+  "Best-effort support for older graphics cards whose last driver is Vulkan 1.2 without dynamic rendering, such as the Radeon HD 7000/8000 series: the Pre-1.0 renderer now starts on them. It may run slowly, and we can't test it on those cards ourselves.",
   "Your shader and mesh caches rebuild once on the first start of this version, so the first launch can take a little longer."
 ]
