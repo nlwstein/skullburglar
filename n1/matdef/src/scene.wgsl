@@ -111,8 +111,8 @@ fn shadow_light_id(cached: vec4<u32>, slot: u32) -> u32 {
 
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan: vec4<f32>,
-      @location(3) uv0: vec2<f32>, @location(4) uv1: vec2<f32>, @location(5) col: vec4<f32>,
-      @location(6) uv2_lm: vec4<f32>,
+      @location(3) uv0: vec2<f32>, @location(4) lm_uv: vec2<f32>, @location(5) col: vec4<f32>,
+      @location(6) uv_sets: vec4<f32>,
       @builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let inst = instances[ii];
     var o: VOut;
@@ -122,8 +122,16 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
     let m3 = mat3x3<f32>(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz);
     o.nrm = normalize(m3 * nrm);
     o.tan = vec4<f32>(normalize(m3 * tan.xyz), tan.w);
-    o.uv = vec4<f32>(uv0, uv1);
-    o.uv2_lm = vec4<f32>(uv2_lm.xy, uv2_lm.zw * inst.lm_xf.xy + inst.lm_xf.zw);
+    // Material UV sets 1 and 2 (location 6) are read only by materials that sample them (UV_SETS_ON), so the other
+    // draws fetch the same 60 bytes per vertex as before; the lightmap coordinates (location 4) are always read.
+    let lm = lm_uv * inst.lm_xf.xy + inst.lm_xf.zw;
+    if (UV_SETS_ON) {
+        o.uv = vec4<f32>(uv0, uv_sets.xy);
+        o.uv2_lm = vec4<f32>(uv_sets.zw, lm);
+    } else {
+        o.uv = vec4<f32>(uv0, uv0);
+        o.uv2_lm = vec4<f32>(uv0, lm);
+    }
     o.vcol = vcol_map(col);
     o.l0 = vec3<f32>(0.0); o.l1 = vec3<f32>(0.0); o.l2 = vec3<f32>(0.0);
     if (LM_ON && inst.flags == 1u) {
