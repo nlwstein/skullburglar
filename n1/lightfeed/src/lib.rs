@@ -39,6 +39,7 @@ impl Kind {
 
 #[derive(Clone, Debug)]
 pub struct Light {
+    pub guid: [u32; 4],
     pub kind: Kind,
     pub name: String,
     /// `LightEnvironment` component path when this is one of a dynamic light environment's composite lights.
@@ -151,6 +152,9 @@ impl Light {
             Some(out)
         });
         Some(Light {
+            guid: ["A", "B", "C", "D"].map(|k| {
+                p.get("LightGuid").and_then(|g| g.get(k)).and_then(Value::as_i64).unwrap_or(0) as u32
+            }),
             kind,
             name: l.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
             env: p.get("LightEnvironment").and_then(Value::as_str).map(str::to_string),

@@ -103,7 +103,14 @@ typedef struct N1Instance {
   uint32_t mat_offset; /* range in the frame's material handle array, one per mesh section */
   uint32_t mat_count;
   uint32_t env;        /* n1_env handle (owner's DynamicLightEnvironmentComponent) or N1_NONE */
+  uint32_t scene_info; /* guest scene attachment, zero for stand-alone scenes */
 } N1Instance;
+
+typedef struct N1UnmaskedLight {
+  uint32_t receiver;   /* FPrimitiveSceneInfo */
+  uint32_t guid[4];    /* LightGuid */
+} N1UnmaskedLight;
+void n1_set_unmasked_lights(N1Renderer* r, const N1UnmaskedLight* lights, uint32_t count);
 
 typedef struct N1SkelInstance {
   float transform[16];   /* LocalToWorld */
@@ -267,7 +274,7 @@ void n1_set_damage_tex(N1Renderer* r, const uint8_t* bgra, uint32_t w, uint32_t 
  * A feed without N1_FEED_FOG_POST keeps the last fog and post. n1_set_feed_bin: returns 0 or -1 (n1_last_error).
  * n1_check_feed (debugging): compares a JSON feed with the binary one built from the same state; returns the number of
  * differences (the first few in n1_last_error) or -1. */
-#define N1_FEED_VERSION 3u /* 3 (B-266): param_count + params, the post materials' scalar parameters */
+#define N1_FEED_VERSION 4u
 #define N1_FEED_FOG_POST 1u
 typedef struct N1FeedLight {
   uint32_t kind;  /* 0 point, 1 spot, 2 directional, 3 spherical harmonic, 4 sky */
@@ -315,6 +322,7 @@ typedef struct N1FeedBin {
   N1FeedFog fog;
   N1FeedPost post;
   const N1FeedParam* params; /* version 3 */
+  const uint32_t* light_guids; /* version 4, four words per light */
 } N1FeedBin;
 int32_t n1_set_feed_bin(N1Renderer* r, const N1FeedBin* feed);
 /* B-248: decodes the colour grades of these MaterialEffect paths on a background thread (the same paths a feed with

@@ -109,6 +109,8 @@ enum Loaded {
         handle: u32,
         light: Option<Arc<ComponentLight>>,
         lightmaps: [Option<(String, Arc<TextureAsset>)>; 3],
+        shadows: Option<Arc<[assetdb::ShadowMap]>>,
+        shadowmaps: Vec<Option<(String, Arc<TextureAsset>)>>,
     },
 }
 
@@ -247,7 +249,7 @@ pub fn eviction_cutoff(boundaries: &[u64], keep: usize) -> Option<u64> {
 /// B-287: texture ids still wanted: those live materials sample plus live lights' light maps.
 fn live_textures<'a>(
     mats: impl Iterator<Item = &'a Vec<u32>>,
-    lights: impl Iterator<Item = &'a [u32; 3]>,
+    lights: impl Iterator<Item = &'a [u32]>,
 ) -> HashSet<u32> {
     let mut s = HashSet::new();
     for m in mats {
@@ -339,7 +341,7 @@ pub struct Resolver {
     /// (base, variant) material handle pairs from `set_live_materials`.
     live: Vec<(u32, u32)>,
     mat_tex: HashMap<u32, Vec<u32>>,
-    light_tex: HashMap<u32, [u32; 3]>,
+    light_tex: HashMap<u32, Vec<u32>>,
     /// B-287: the clock value at each level change (`level_boundary`).
     boundaries: Vec<u64>,
     forgets: VecDeque<Forget>,
@@ -371,8 +373,8 @@ fn load_material_assets(db: &AssetDb, path: &str) -> MatLoad {
     MatLoad { material: m, diffuse, textures }
 }
 
-fn load_light(db: &AssetDb, component: &str) -> Loaded {
-    let light = db.component_light_full(component);
+fn load_light(db: &AssetDb, handle: u32, component: &str) -> Loaded {
+    let (light, shadows) = db.component_lighting(component);
     let mut lightmaps: [Option<(String, Arc<TextureAsset>)>; 3] = Default::default();
     if let Some(ComponentLight::Map { textures, .. }) = light.as_deref() {
         for (k, t) in textures.iter().enumerate() {
@@ -381,7 +383,16 @@ fn load_light(db: &AssetDb, component: &str) -> Loaded {
             }
         }
     }
-    Loaded::Light { handle: 0, light, lightmaps }
+    let shadowmaps = shadows.as_deref().map(|maps| {
+        let pkg = component.split_once('.').unwrap().0;
+        maps.iter().map(|map| match map.samples {
+            assetdb::ShadowSamples::Texture { index, .. } => {
+                db.lightmap_texture(pkg, index).map(|a| (format!("{pkg}::#{index}"), a))
+            }
+            _ => None,
+        }).collect()
+    }).unwrap_or_default();
+    Loaded::Light { handle, light, lightmaps, shadows, shadowmaps }
 }
 
 impl Drop for Resolver {
@@ -457,10 +468,7 @@ impl Resolver {
                                 handle: h,
                                 material: load_material_assets(&db, &p),
                             },
-                            Request::Light(h, p) => match load_light(&db, &p) {
-                                Loaded::Light { light, lightmaps, .. } => Loaded::Light { handle: h, light, lightmaps },
-                                l => l,
-                            },
+                            Request::Light(h, p) => load_light(&db, h, &p),
                         };
                         if ltx.send((out, urgent)).is_err() {
                             break;
@@ -796,7 +804,7 @@ impl Resolver {
                 self.materials[handle as usize].state = SlotState::Ready(id);
                 self.materials[handle as usize].last_used = self.frame;
             }
-            Loaded::Light { handle, light, lightmaps } => {
+            Loaded::Light { handle, light, lightmaps, shadows, shadowmaps } => {
                 let mut ids = [NONE; 3];
                 // B-189: the port fetches lightmap textures with the gamma sign (sg3F in BOTS_TRACE_SIGNS), so they are
                 // linearised before the scale vectors apply. B-235: with the gamma sign the hardware's curve is
@@ -819,12 +827,16 @@ impl Resolver {
                     };
                     eprintln!("n1 light {} {kind} lm_ids {:?}", self.lights[handle as usize].path, ids);
                 }
-                self.lights[handle as usize].state = match light.map(|l| r.add_component_light(&l, ids)) {
-                    Some(id) if id != NONE => SlotState::Ready(id),
-                    _ => SlotState::Missing,
-                };
+                let maps = shadows.as_deref().unwrap_or_default();
+                let masks: Vec<_> = maps.iter().zip(shadowmaps.iter()).map(|(map, texture)| {
+                    // PF_G8 holds visibility. The light shader squares it after filtering.
+                    let id = texture.as_ref().map_or(NONE, |(name, img)| self.upload_texture(r, name, img, false, false));
+                    (map, id)
+                }).collect();
+                let id = r.add_component_light(light.as_deref(), ids, &masks);
+                self.lights[handle as usize].state = if id == NONE { SlotState::Missing } else { SlotState::Ready(id) };
                 self.lights[handle as usize].last_used = self.frame;
-                self.light_tex.insert(handle, ids);
+                self.light_tex.insert(handle, ids.into_iter().chain(masks.into_iter().map(|(_, texture)| texture)).collect());
             }
         }
         true
@@ -1117,7 +1129,10 @@ impl Resolver {
             slot.requested = false;
             self.evict.lights += 1;
         }
-        let live_tex = live_textures(self.mat_ids.values().filter_map(|id| self.mat_tex.get(id)), live_lights.iter().filter_map(|h| self.light_tex.get(h)));
+        let live_tex = live_textures(
+            self.mat_ids.values().filter_map(|id| self.mat_tex.get(id)),
+            live_lights.iter().filter_map(|h| self.light_tex.get(h).map(Vec::as_slice)),
+        );
         let dead_tex: Vec<(String, u32)> =
             self.tex_ids.iter().filter(|(_, id)| !live_tex.contains(id)).map(|(k, &id)| (k.clone(), id)).collect();
         for (key, id) in dead_tex {
@@ -1185,9 +1200,8 @@ impl Resolver {
             tx.push(Request::Light(h, path), true);
             return NONE;
         }
-        if let Loaded::Light { light, lightmaps, .. } = load_light(&self.db, &path) {
-            let _ = self.apply(r, Loaded::Light { handle: h, light, lightmaps });
-        }
+        let loaded = load_light(&self.db, h, &path);
+        self.apply(r, loaded);
         match self.lights[h as usize].state {
             SlotState::Ready(id) => id,
             _ => NONE,
@@ -1286,6 +1300,7 @@ impl Resolver {
                 mat_offset: off,
                 mat_count,
                 env: inst.env,
+                scene_info: inst.scene_info,
             });
         }
         self.out_instances = out_i;
@@ -1395,7 +1410,7 @@ mod evict_tests {
         let a = vec![1, 2];
         let b = vec![2, 3];
         let l = [7, NONE, 9];
-        let s = live_textures([&a, &b].into_iter(), [&l].into_iter());
+        let s = live_textures([&a, &b].into_iter(), [l.as_slice()].into_iter());
         let mut v: Vec<u32> = s.into_iter().collect();
         v.sort_unstable();
         assert_eq!(v, vec![1, 2, 3, 7, 9]);

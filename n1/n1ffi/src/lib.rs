@@ -198,6 +198,24 @@ pub struct N1Target {
 pub type N1Instance = Instance;
 
 #[repr(C)]
+pub struct N1UnmaskedLight {
+    pub receiver: u32,
+    pub guid: [u32; 4],
+}
+
+/// Replaces the guest's unmasked light assignments for static receivers.
+///
+/// # Safety
+/// `lights` must be readable for `count` entries, or null if empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn n1_set_unmasked_lights(r: *const N1Renderer, lights: *const N1UnmaskedLight, count: u32) {
+    let lights = if count == 0 || lights.is_null() { &[] } else {
+        unsafe { std::slice::from_raw_parts(lights, count as usize) }
+    };
+    with(r, (), |i| i.renderer.lighting.set_unmasked_lights(lights));
+}
+
+#[repr(C)]
 #[derive(Default)]
 pub struct N1Stats {
     pub instances: u32,
@@ -1400,11 +1418,11 @@ pub unsafe extern "C" fn n1_set_fog_volumes(r: *const N1Renderer, data: *const f
 /// `feed` and the pointers inside it valid for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn n1_set_feed_bin(r: *const N1Renderer, feed: *const N1FeedBin) -> i32 {
-    let Some(b) = (unsafe { feed.as_ref() }) else {
+    if feed.is_null() {
         set_error("null feed");
         return -1;
-    };
-    with(r, -1, |i| match unsafe { lightfeed::bin::decode(b) } {
+    }
+    with(r, -1, |i| match unsafe { lightfeed::bin::decode(feed) } {
         Ok(d) => {
             let mut fr = d.frame;
             if d.has_fog_post {
@@ -1438,10 +1456,10 @@ pub unsafe extern "C" fn n1_set_feed_bin(r: *const N1Renderer, feed: *const N1Fe
 /// `json` valid for `len` bytes; `feed` and its pointers valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn n1_check_feed(json: *const c_char, len: u32, feed: *const N1FeedBin) -> i32 {
-    let (Some(b), false) = (unsafe { feed.as_ref() }, json.is_null()) else {
+    if feed.is_null() || json.is_null() {
         set_error("null feed");
         return -1;
-    };
+    }
     let bytes = unsafe { std::slice::from_raw_parts(json as *const u8, len as usize) };
     let jf = match lightfeed::Frame::from_json(&String::from_utf8_lossy(bytes)) {
         Ok(f) => f,
@@ -1450,7 +1468,7 @@ pub unsafe extern "C" fn n1_check_feed(json: *const c_char, len: u32, feed: *con
             return -1;
         }
     };
-    match unsafe { lightfeed::bin::decode(b) } {
+    match unsafe { lightfeed::bin::decode(feed) } {
         Ok(d) => {
             let diffs = lightfeed::bin::diff_frames(&jf, &d.frame, 1e-5);
             if !diffs.is_empty() {

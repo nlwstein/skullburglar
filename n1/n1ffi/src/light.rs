@@ -703,6 +703,12 @@ pub struct Lighting {
     pub base_post: PostParams,
     pub post: PostParams,
     pub dyn_frame: DynFrame,
+    // These indices also address the extra lights after dyn_frame.lights. Only a receiver
+    // with a cooked mask or an unmasked guest draw can list an extra light.
+    pub level_light_ids: std::collections::HashMap<[u32; 4], u32>,
+    pub extra_lights: Vec<[f32; lightfeed::pack::LIGHT_F32]>,
+    pub extra_lights_alt: Vec<[f32; lightfeed::pack::LIGHT_F32]>,
+    unmasked_lights: std::collections::HashMap<u32, Vec<[u32; 4]>>,
     /// B-230 debug A/B: `dyn_frame.lights` packed in the other colour mode (`n1_set_debug_bits` bit 0 swaps them in).
     pub dyn_lights_alt: Vec<[f32; lightfeed::pack::LIGHT_F32]>,
     /// B-245 debug A/B: `dyn_frame.envs` packed in the other environment colour mode (debug bit 8, value 256).
@@ -779,6 +785,10 @@ impl Lighting {
             post: base_post.clone(),
             base_post,
             dyn_frame: DynFrame::default(),
+            level_light_ids: std::collections::HashMap::new(),
+            extra_lights: Vec::new(),
+            extra_lights_alt: Vec::new(),
+            unmasked_lights: Default::default(),
             dyn_lights_alt: vec![],
             envs_alt: vec![],
             env_index: Default::default(),
@@ -787,6 +797,19 @@ impl Lighting {
             frames: 0,
             merk: false,
         }
+    }
+
+    pub(crate) fn set_unmasked_lights(&mut self, lights: &[crate::N1UnmaskedLight]) {
+        self.unmasked_lights.clear();
+        for l in lights {
+            self.unmasked_lights.entry(l.receiver).or_default().push(l.guid);
+        }
+    }
+
+    pub(crate) fn unmasked_ids(&self, receiver: u32) -> impl Iterator<Item = usize> + '_ {
+        self.unmasked_lights.get(&receiver).into_iter().flatten()
+            .filter_map(|guid| self.level_light_ids.get(guid).map(|&id| id as usize))
+            .filter(|&id| id >= self.dyn_frame.lights.len())
     }
 
     pub fn set_feed(&mut self, fr: &lightfeed::Frame, k: &Knobs) {
@@ -813,6 +836,26 @@ impl Lighting {
         let max_lights = if k.dyn_lights { lightfeed::pack::MAX_LIGHTS } else { 0 };
         self.dyn_frame = DynFrame::from_frame_opts(fr, max_lights, k.envs, k.light_gamma, k.env_gamma, self.merk.then(|| kill_scales().1));
         self.dyn_lights_alt = DynFrame::from_frame_with(fr, max_lights, false, !k.light_gamma).lights;
+        self.level_light_ids.clear();
+        self.extra_lights.clear();
+        self.extra_lights_alt.clear();
+        if k.dyn_lights {
+            // GetInteraction looks up the cooked mask by LightGuid. CastShadows controls
+            // projected shadows and isn't part of that lookup.
+            for l in fr.dynamic.iter().filter(|l| l.guid != [0; 4]) {
+                if let Some(i) = self.dyn_frame.light_guids.iter().position(|g| *g == l.guid) {
+                    self.level_light_ids.insert(l.guid, i as u32);
+                } else if !self.level_light_ids.contains_key(&l.guid) {
+                    let i = self.dyn_frame.lights.len() + self.extra_lights.len();
+                    if i >= 0xff {
+                        continue;
+                    }
+                    self.level_light_ids.insert(l.guid, i as u32);
+                    self.extra_lights.push(lightfeed::pack::pack_light(l, k.light_gamma));
+                    self.extra_lights_alt.push(lightfeed::pack::pack_light(l, !k.light_gamma));
+                }
+            }
+        }
         self.envs_alt = if k.envs {
             fr.envs.iter().take(lightfeed::pack::MAX_ENVS).map(|e| lightfeed::pack::pack_env_with(e, !k.env_gamma)).collect()
         } else {

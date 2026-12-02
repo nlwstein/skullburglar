@@ -11,6 +11,7 @@
 // back buffer before the HUD's draws, which follow in the same stream.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -101,6 +102,7 @@ struct HybridPostParam {
 struct HybridLighting {
   bool has_fog_post = false;  // this update carries fog and post (sent only when they change)
   std::vector<HybridLight> lights;
+  std::vector<std::array<uint32_t, 4>> light_guids;  // one LightGuid per light, including env lights
   std::vector<float> sh;
   std::vector<const char*> paths;  // interned, stable
   HybridFog fog = {};
@@ -113,9 +115,16 @@ struct HybridLighting {
   void Clear() {
     has_fog_post = false;
     lights.clear();
+    light_guids.clear();
     sh.clear();
     paths.clear();
   }
+};
+
+struct HybridUnmaskedLight {
+  uint32_t receiver;  // FPrimitiveSceneInfo, the lifetime of this scene attachment
+  std::array<uint32_t, 4> guid;
+  bool operator==(const HybridUnmaskedLight&) const = default;
 };
 
 struct HybridScene {
@@ -125,6 +134,7 @@ struct HybridScene {
     const char* light;    // the component's path (its baked vertex light), or null
     uint32_t mat_offset, mat_count;  // range in `materials` (Materials overrides; null entries keep the mesh's)
     const char* env;      // the owner's DynamicLightEnvironmentComponent path (LightEnvironment), or null
+    uint32_t scene_info = 0;
   };
   struct Skel {
     float transform[16];  // LocalToWorld
@@ -233,6 +243,9 @@ struct HybridState {
   std::mutex scene_mutex;
   std::condition_variable scene_cv;  // notified when the game swaps a new scene in
   HybridScene scene;
+  // Published by the guest render thread under scene_mutex, before its scene marker.
+  uint64_t unmasked_light_revision = 0;
+  std::vector<HybridUnmaskedLight> unmasked_lights;
   // Dual render (BOTS_HYBRID_DUAL=1, parity harness): the game's own scene is drawn as usual, the marker follows it,
   // and n1 draws the same frame (fill 4's feed and the marker's camera) into an offscreen target of the same size.
   // Each bump of dual_shots asks the renderer for one pair of pictures (port, n1) named after dual_tag

@@ -177,6 +177,7 @@ struct Instance {
     sc1: vec4<f32>,
     sc2: vec4<f32>,
     lm_xf: vec4<f32>,
+    cached_shadow: vec4<u32>,
 };
 struct Shadow { vp: mat4x4<f32>, pos: vec4<f32>, col: vec4<f32>, par: vec4<f32>, misc: vec4<f32>, rect: vec4<f32> };
 struct Pc { k: u32 };

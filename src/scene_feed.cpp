@@ -778,7 +778,7 @@ void NamedValue(std::string& s, const char* key, uint32_t object, const char* na
 
 // The light properties the live renderer reads; dumping every property of every light costs milliseconds a frame.
 constexpr const char* kLiveLightProps[] = {
-    "LightToWorld", "Brightness", "LightColor", "LightAffectsClassification", "LightingChannels",
+    "LightToWorld", "Brightness", "LightColor", "LightGuid", "LightAffectsClassification", "LightingChannels",
     "UseDirectLightMap", "LowerBrightness", "LowerColor", "WorldSpaceIncidentLighting", "LightEnvironment",
     "bEnabled", "Radius", "FalloffExponent", "InnerConeAngle", "OuterConeAngle", "CastShadows",
     "CastDynamicShadows", "LightShadowMode", "bUseVolumes",
@@ -1745,7 +1745,7 @@ constexpr uint32_t kLfEnabled = 1, kLfBaked = 2, kLfCast = 4, kLfStatic = 8, kLf
 struct LightLayout {
   int kind = -1;  // HybridLight::kind, -1: not a class the renderer reads
   FieldEx l2w, brightness, color, affects, channels, direct, lower_b, lower_c, wsil, env, enabled, radius, falloff,
-      inner, outer, cast, ch_static, ch_dynamic, use_volumes;
+      inner, outer, cast, ch_static, ch_dynamic, use_volumes, guid;
   // B-205: the shadow light's fields (modulated shadows). `modulate`: LightShadowMode's value for
   // LightShadow_Modulate, -1 if the enum has none.
   FieldEx cast_shadows, shadow_mode, mod_color, mod_r, mod_g, mod_b, mod_fade, shadow_falloff, min_falloff;
@@ -1770,6 +1770,7 @@ const LightLayout& LayoutFor(uint32_t light) {
   if (L.kind < 0) return L;
   L.l2w = FindEx(cls, "LightToWorld"), L.brightness = FindEx(cls, "Brightness"), L.color = FindEx(cls, "LightColor");
   L.affects = FindEx(cls, "LightAffectsClassification"), L.channels = FindEx(cls, "LightingChannels");
+  L.guid = FindEx(cls, "LightGuid");
   L.direct = FindEx(cls, "UseDirectLightMap"), L.lower_b = FindEx(cls, "LowerBrightness");
   L.lower_c = FindEx(cls, "LowerColor"), L.wsil = FindEx(cls, "WorldSpaceIncidentLighting");
   L.env = FindEx(cls, "LightEnvironment"), L.enabled = FindEx(cls, "bEnabled"), L.radius = FindEx(cls, "Radius");
@@ -1829,6 +1830,11 @@ void LightsBin(HybridLighting& out, uint32_t stamp) {
     HybridLight& h = out.lights.emplace_back();
     std::memset(&h, 0, sizeof(h));
     h.kind = uint32_t(L.kind);
+    std::array<uint32_t, 4> guid{};
+    if (L.guid.ok()) {
+      for (size_t k = 0; k < guid.size(); ++k) guid[k] = U32(l + L.guid.offset + uint32_t(k * sizeof(uint32_t)));
+    }
+    out.light_guids.push_back(guid);
     h.flags = (FieldB(l, L.enabled) ? kLfEnabled : 0) | (baked ? kLfBaked : 0) | (FieldB(l, L.cast) ? kLfCast : 0) |
               (!L.channels.ok() || (L.ch_static.ok() && (U32(l + L.channels.offset + L.ch_static.offset) & L.ch_static.mask))
                    ? kLfStatic
@@ -2523,7 +2529,7 @@ void PostBin(HybridLighting& out) {
 }
 
 bool SameLights(const HybridLighting& a, const HybridLighting& b) {
-  return a.lights.size() == b.lights.size() && a.sh == b.sh && a.paths == b.paths &&
+  return a.lights.size() == b.lights.size() && a.sh == b.sh && a.paths == b.paths && a.light_guids == b.light_guids &&
          (a.lights.empty() || !std::memcmp(a.lights.data(), b.lights.data(), a.lights.size() * sizeof(HybridLight)));
 }
 }  // namespace
@@ -3426,6 +3432,7 @@ void Live(uint8_t* base) {
     inst.mesh = lc.mesh_path;
     inst.light = lc.light_path;
     inst.env = lc.env_path;
+    inst.scene_info = U32(c + g_off.scene_info.offset);
     inst.mat_offset = uint32_t(out.materials.size());
     inst.mat_count = uint32_t(lc.materials.size());
     out.materials.insert(out.materials.end(), lc.materials.begin(), lc.materials.end());
@@ -3545,6 +3552,7 @@ void Live(uint8_t* base) {
           st.last_fogvols = nl.fogvols, st.last_fog = nl.fog, st.last_post = nl.post, st.last_materials = nl.post_materials, st.last_params = nl.post_params;
         st.have_fog_post |= post_changed;
         st.last_light.lights = nl.lights, st.last_light.sh = nl.sh, st.last_light.paths = nl.paths;
+        st.last_light.light_guids = nl.light_guids;
         out.light = nl;
         out.light_pending = true;
       }

@@ -13,6 +13,7 @@ struct Instance {
     sc1: vec4<f32>,
     sc2: vec4<f32>,
     lm_xf: vec4<f32>,     // lightmap uv scale and bias
+    cached_shadow: vec4<u32>, // metadata word offset, mask count, two words of packed light indices
 };
 
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -31,6 +32,11 @@ struct MatParams { c: array<vec4<f32>, {{MP_N}}> };
 @group(2) @binding(1) var lm1: texture_2d<f32>;
 @group(2) @binding(2) var lm2: texture_2d<f32>;
 @group(2) @binding(3) var lms: sampler;
+@group(2) @binding(4) var mask0: texture_2d<f32>;
+@group(2) @binding(5) var mask1: texture_2d<f32>;
+@group(2) @binding(6) var mask2: texture_2d<f32>;
+@group(2) @binding(7) var mask3: texture_2d<f32>;
+@group(2) @binding(8) var mask4: texture_2d<f32>;
 
 {{SCENE_DEPTH}}
 
@@ -48,6 +54,8 @@ struct VOut {
     @location(7) {{SCENE_INTERPOLATION}}l2: vec3<f32>,
     @location(8) @interpolate(flat) inst: u32,
     @location(9) {{SCENE_INTERPOLATION}}uv2_lm: vec4<f32>,
+    @location(10) {{SCENE_INTERPOLATION}}shadow_uv01: vec4<f32>, // raw lightmap UV, then visibility for maps 0 and 1
+    @location(11) {{SCENE_INTERPOLATION}}shadow_234: vec3<f32>,
 };
 
 // B-235: Xenos's piecewise-linear gamma-to-linear curve on a raw (UNORM) sample, for textures the original fetches with
@@ -97,6 +105,10 @@ fn light_at(idx: u32) -> vec3<f32> {
     return pow(unpack4x8unorm(light[idx]).yzw, vec3<f32>(g.tune3.w));
 }
 
+fn shadow_light_id(cached: vec4<u32>, slot: u32) -> u32 {
+    return (cached[2u + slot / 4u] >> ((slot % 4u) * 8u)) & 0xffu;
+}
+
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan: vec4<f32>,
       @location(3) uv0: vec2<f32>, @location(4) uv1: vec2<f32>, @location(5) col: vec4<f32>,
@@ -119,6 +131,18 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
         o.l0 = light_at(b) * inst.sc0.xyz;
         o.l1 = light_at(b + 1u) * inst.sc1.xyz;
         o.l2 = light_at(b + 2u) * inst.sc2.xyz;
+    }
+    o.shadow_uv01 = vec4<f32>(uv2_lm.zw, 1.0, 1.0);
+    o.shadow_234 = vec3<f32>(1.0);
+    if (DYN_ON) {
+        for (var slot = 0u; slot < inst.cached_shadow.y; slot++) {
+            let base = light[inst.cached_shadow.x + slot * 6u];
+            if (base != 0xffffffffu && shadow_light_id(inst.cached_shadow, slot) != 0xffu) {
+                let visibility = bitcast<f32>(light[inst.cached_shadow.x + base + vi]);
+                if (slot < 2u) { o.shadow_uv01[slot + 2u] = visibility; }
+                else { o.shadow_234[slot - 2u] = visibility; }
+            }
+        }
     }
     o.inst = ii;
     return o;
@@ -227,6 +251,43 @@ fn dyn_light_sum(ii: u32, wpos: vec3<f32>, N: vec3<f32>, first: bool, V: vec3<f3
 }
 
 {{BODY}}
+
+fn cached_shadow_tex(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+    switch (slot) {
+        case 0u: { return textureSampleGrad(mask0, lms, uv, dx, dy).r; }
+        case 1u: { return textureSampleGrad(mask1, lms, uv, dx, dy).r; }
+        case 2u: { return textureSampleGrad(mask2, lms, uv, dx, dy).r; }
+        case 3u: { return textureSampleGrad(mask3, lms, uv, dx, dy).r; }
+        default: { return textureSampleGrad(mask4, lms, uv, dx, dy).r; }
+    }
+}
+
+fn cached_light_sum(i: VOut, cached: vec4<u32>, N: vec3<f32>, V: vec3<f32>, power: f32, spec: bool) -> DynTerm {
+    let uv = i.shadow_uv01.xy;
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    var acc: DynTerm;
+    for (var slot = 0u; slot < cached.y; slot++) {
+        let id = shadow_light_id(cached, slot);
+        if (id == 0xffu) { continue; }
+        let base = cached.x + slot * 6u;
+        var visibility = 1.0;
+        if (light[base] == 0xffffffffu) {
+            let scale = vec2<f32>(bitcast<f32>(light[base + 1u]), bitcast<f32>(light[base + 2u]));
+            let bias = vec2<f32>(bitcast<f32>(light[base + 3u]), bitcast<f32>(light[base + 4u]));
+            let sample = cached_shadow_tex(slot, uv * scale + bias, dx * scale, dy * scale);
+            // The point light shaders square the filtered atlas sample. ShadowMap1D stores the weight directly.
+            visibility = sample * sample;
+        } else if (slot < 2u) {
+            visibility = i.shadow_uv01[slot + 2u];
+        } else {
+            visibility = i.shadow_234[slot - 2u];
+        }
+        acc.d += dyn_light_one(id, i.wpos, N) * visibility;
+        if (spec) { acc.s += dyn_light_spec(id, i.wpos, N, V, power) * visibility; }
+    }
+    return acc;
+}
 
 @fragment
 fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
@@ -341,8 +402,9 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
             }
         }
         let rest = dyn_light_sum(i.inst, i.wpos, Nw, first, V, m.spec_power, dspec);
-        dyn = (dyn + rest.d) * g.tune3.z;
-        dyn_s = (dyn_s + m.specular * rest.s) * g.tune3.z * g.tune.y;
+        let cached = cached_light_sum(i, inst.cached_shadow, Nw, V, m.spec_power, dspec);
+        dyn = (dyn + rest.d + cached.d) * g.tune3.z;
+        dyn_s = (dyn_s + m.specular * (rest.s + cached.s)) * g.tune3.z * g.tune.y;
         // Flag bit 0: the port draws the dynamic-light passes after its modulated shadows, so they are not shadowed.
         if ((dflags & 1u) != 0u) { irr_post = irr_post + dyn; } else { irr = irr + dyn; dyn_shadowed = true; }
     }

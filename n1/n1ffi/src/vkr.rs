@@ -251,7 +251,7 @@ pub struct Vertex {
     pub lm_uv: [f32; 2],
 }
 
-/// matdef `Instance` (144 bytes).
+/// matdef `Instance` (160 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuInstance {
@@ -262,6 +262,7 @@ pub struct GpuInstance {
     pub p2: u32,
     pub sc: [[f32; 4]; 3],
     pub lm_xf: [f32; 4],
+    pub cached_shadow: [u32; 4],
 }
 
 /// One skinned primitive's per-frame data, built by `skin.rs`.
@@ -336,6 +337,19 @@ enum LightInfo {
     },
     /// B-399: a static mesh with no baked light (`ComponentLight::Unbaked`): lit like a lightless object, with the sun.
     Unbaked,
+    NoBake,
+}
+
+// The Crib arena floor has five maps, the most on one component in the cooked game.
+const CACHED_SHADOWS: usize = 5;
+const SHADOW_WORDS: usize = 6;
+
+struct CachedShadows {
+    // Texture masks usually share the lightmap set. Only a receiver without a lightmap needs its own.
+    set: Option<vk::DescriptorSet>,
+    base: u32,
+    count: u32,
+    maps: Vec<([u32; 4], Option<usize>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -546,6 +560,7 @@ pub struct Renderer {
     skin_meshes: Vec<GpuMesh>,
     pub materials: Vec<MatInfo>,
     lights: Vec<LightInfo>,
+    cached_shadows: HashMap<u32, CachedShadows>,
     default_lm: vk::DescriptorSet,
     grey_mat: u32,
     light_cpu: Vec<u32>,
@@ -604,6 +619,7 @@ pub struct Renderer {
     gpu_insts: Vec<GpuInstance>,
     spheres: Vec<([f32; 3], f32)>,
     inst_env: Vec<u32>,
+    inst_receiver: Vec<u32>,
     /// B-277(e): per instance, draw the enemy outline.
     inst_outline: Vec<bool>,
     outline: Option<outline::Outline>,
@@ -782,12 +798,13 @@ impl Renderer {
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&set0),
                 None,
             )?;
-            let lm = [
+            let mut lm = vec![
                 b(0, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(1, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(2, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(3, vk::DescriptorType::SAMPLER, fr),
             ];
+            lm.extend((4..4 + CACHED_SHADOWS as u32).map(|i| b(i, vk::DescriptorType::SAMPLED_IMAGE, fr)));
             let lm_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&lm),
                 None,
@@ -951,6 +968,7 @@ impl Renderer {
                 lights: Vec::new(),
                 default_lm: vk::DescriptorSet::null(),
                 grey_mat: NONE,
+                cached_shadows: HashMap::new(),
                 light_cpu: vec![0, 0, 0],
                 light: Buf::null(),
                 light_dirty_from: 0,
@@ -990,6 +1008,7 @@ impl Renderer {
                 gpu_insts: Vec::new(),
                 spheres: Vec::new(),
                 inst_env: Vec::new(),
+                inst_receiver: Vec::new(),
                 inst_outline: Vec::new(),
                 outline,
                 outline_mask: None,
@@ -1011,7 +1030,7 @@ impl Renderer {
             r.upload_texture(vk::Format::B8G8R8A8_SRGB, 1, 1, &[&[153, 153, 153, 255]])?;
             r.upload_texture(vk::Format::B8G8R8A8_UNORM, 1, 1, &[&[255, 128, 128, 255]])?;
             r.upload_texture(vk::Format::B8G8R8A8_UNORM, 1, 1, &[&[0, 0, 0, 255]])?;
-            r.default_lm = r.lm_set([TEX_BLACK; 3])?;
+            r.default_lm = r.lm_set([TEX_BLACK; 3], [TEX_BLACK; CACHED_SHADOWS])?;
             // The post pipelines are the same every run: made here (from the pipeline cache when warm), not on the
             // first frame.
             r.post_pipe("fs_grade", HDR_FORMAT)?;
@@ -1444,15 +1463,14 @@ impl Renderer {
             .unwrap()
     }
 
-    fn lm_set(&mut self, tex: [u32; 3]) -> Result<vk::DescriptorSet> {
+    fn lm_set(&mut self, tex: [u32; 3], masks: [u32; CACHED_SHADOWS]) -> Result<vk::DescriptorSet> {
         let done = self.completed;
         let set = match self.free_lm.iter().position(|&(s, _)| s <= done) {
             Some(k) => self.free_lm.swap_remove(k).1,
             None => self.alloc_set(self.lm_layout)?,
         };
-        let ii: Vec<[vk::DescriptorImageInfo; 1]> = tex
-            .iter()
-            .map(|&t| {
+        let ii: Vec<[vk::DescriptorImageInfo; 1]> = tex.into_iter().chain(masks)
+            .map(|t| {
                 [vk::DescriptorImageInfo {
                     sampler: vk::Sampler::null(),
                     image_view: self.tex_view(t, TEX_BLACK),
@@ -1465,11 +1483,11 @@ impl Renderer {
             image_view: vk::ImageView::null(),
             image_layout: vk::ImageLayout::UNDEFINED,
         }];
-        let mut writes: Vec<vk::WriteDescriptorSet> = (0..3)
+        let mut writes: Vec<vk::WriteDescriptorSet> = (0..ii.len())
             .map(|k| {
                 vk::WriteDescriptorSet::default()
                     .dst_set(set)
-                    .dst_binding(k as u32)
+                    .dst_binding((k + usize::from(k >= 3)) as u32)
                     .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                     .image_info(&ii[k])
             })
@@ -2180,6 +2198,7 @@ impl Renderer {
         self.gpu_insts.clear();
         self.spheres.clear();
         self.inst_env.clear();
+        self.inst_receiver.clear();
         self.inst_outline.clear();
         self.draws.clear();
         st.instances = instances.len() as u32;
@@ -2224,6 +2243,7 @@ impl Renderer {
                 p2: 0,
                 sc: [[0.0; 4]; 3],
                 lm_xf: [1.0, 1.0, 0.0, 0.0],
+                cached_shadow: [0; 4],
             };
             let mut lm = self.default_lm;
             match self.lights.get(inst.light as usize) {
@@ -2242,11 +2262,30 @@ impl Renderer {
                 Some(LightInfo::Unbaked) => g.p1 = 1,
                 _ => {}
             }
+            if let Some(cached) = self.cached_shadows.get(&inst.light) {
+                let mut ids = [0xffff_ffffu32; 2];
+                for (i, (guid, vertices)) in cached.maps.iter().enumerate() {
+                    if vertices.is_some_and(|n| n != mesh.vertex_count as usize) {
+                        continue;
+                    }
+                    if let Some(&id) = self.lighting.level_light_ids.get(guid) {
+                        let shift = (i % 4) * 8;
+                        ids[i / 4] = (ids[i / 4] & !(0xff << shift)) | (id << shift);
+                    }
+                }
+                if ids != [0xffff_ffff; 2] {
+                    g.cached_shadow = [cached.base * 3, cached.maps.len() as u32, ids[0], ids[1]];
+                    lm = cached.set.unwrap_or(lm);
+                }
+            }
+            let has_unmasked = self.lighting.unmasked_ids(inst.scene_info).next().is_some();
             let ii = self.gpu_insts.len() as u32;
             self.gpu_insts.push(g);
             self.spheres.push(([wc[0], wc[2], wc[1]], radius));
             self.inst_env.push(env_of(inst.env));
+            self.inst_receiver.push(inst.scene_info);
             self.inst_outline.push(false);
+            let mut translucent_instance = None;
             let dist =
                 ((wc[0] - eye[0]).powi(2) + (wc[1] - eye[1]).powi(2) + (wc[2] - eye[2]).powi(2))
                     .sqrt();
@@ -2267,10 +2306,26 @@ impl Renderer {
                 let Some(mt) = self.materials.get(mat as usize) else {
                     continue;
                 };
+                let blend = blend_of(mt.blend);
+                // The guest register hook only sees opaque and masked passes. Translucent
+                // sections sharing this instance keep their ordinary light list.
+                let draw_instance = if has_unmasked && blend > 1 {
+                    *translucent_instance.get_or_insert_with(|| {
+                        let id = self.gpu_insts.len() as u32;
+                        self.gpu_insts.push(g);
+                        self.spheres.push(self.spheres[ii as usize]);
+                        self.inst_env.push(self.inst_env[ii as usize]);
+                        self.inst_receiver.push(0);
+                        self.inst_outline.push(false);
+                        id
+                    })
+                } else {
+                    ii
+                };
                 self.draws.push(Draw {
                     key: Key {
                         shader: mt.shader,
-                        blend: blend_of(mt.blend),
+                        blend,
                         two_sided: mt.two_sided,
                         mirrored: det < 0.0,
                         skin: false,
@@ -2281,7 +2336,7 @@ impl Renderer {
                     mesh: inst.mesh,
                     first_index: s.first_index,
                     index_count: s.index_count,
-                    instance: ii,
+                    instance: draw_instance,
                     depth: dist,
                 });
             }
@@ -2301,11 +2356,13 @@ impl Renderer {
                 p2: 0,
                 sc: [[0.0; 4]; 3],
                 lm_xf: [1.0, 1.0, 0.0, 0.0],
+                cached_shadow: [0; 4],
             });
             let b = si.bounds;
             self.spheres.push(([b[0], b[2], b[1]], b[3]));
             // B-345: in a stylized counter-kill n1 draws, the fighters' environments are empty; they take the kill's lights.
             self.inst_env.push(if self.lighting.merk { NONE } else { si.env });
+            self.inst_receiver.push(0);
             self.inst_outline.push(si.outline);
         }
         for d in &skin.draws {
@@ -2537,7 +2594,14 @@ impl Renderer {
             let env = &self.inst_env;
             self.lighting.dyn_frame.instance_words(
                 &self.spheres,
-                &|i| (env[i] != NONE).then_some(env[i] as usize),
+                |i| (env[i] != NONE).then_some(env[i] as usize),
+                |i, id| {
+                    // The mask owns this light on this receiver. Keep it out of the ordinary list.
+                    let [_, count, low, high] = self.gpu_insts[i].cached_shadow;
+                    count != 0 && [low, high].into_iter().flat_map(u32::to_le_bytes).any(|slot| slot as usize == id)
+                },
+                &self.lighting.extra_lights,
+                |i| self.lighting.unmasked_ids(self.inst_receiver[i]),
                 if self.knobs.dyn_lights { self.knobs.listed } else { 0 },
             )
         } else {
@@ -2571,12 +2635,13 @@ impl Renderer {
             self.dyn_logged = false;
         }
         // B-230 debug A/B: bit 0 swaps in the other light colour mode (same lights, same order).
-        let lights = if self.debug_bits & 1 != 0 && self.lighting.dyn_lights_alt.len() == self.lighting.dyn_frame.lights.len() {
-            &self.lighting.dyn_lights_alt
+        let (lights, extra) = if self.debug_bits & 1 != 0 && self.lighting.dyn_lights_alt.len() == self.lighting.dyn_frame.lights.len() {
+            (&self.lighting.dyn_lights_alt, &self.lighting.extra_lights_alt)
         } else {
-            &self.lighting.dyn_frame.lights
+            (&self.lighting.dyn_frame.lights, &self.lighting.extra_lights)
         };
-        let lw: Vec<u8> = bytemuck::cast_slice(&lights.concat()).to_vec();
+        let mut lw = bytemuck::cast_slice(lights.as_slice()).to_vec();
+        lw.extend_from_slice(bytemuck::cast_slice(extra.as_slice()));
         // B-245 debug A/B: bit 8 (256) swaps in the light environments packed in the other colour mode.
         let envs = if self.debug_bits & 256 != 0 && self.lighting.envs_alt.len() == self.lighting.dyn_frame.envs.len() {
             &self.lighting.envs_alt
@@ -4200,6 +4265,13 @@ impl Renderer {
             LightInfo::Map { set, .. } => self.free_lm.push((serial, set)),
             _ => {}
         }
+        if let Some(cached) = self.cached_shadows.remove(&id) {
+            if let Some(set) = cached.set {
+                self.free_lm.push((serial, set));
+            }
+            self.ctr.bytes_freed += cached.count as u64 * 12;
+            self.free_words.push((serial, cached.base, cached.count));
+        }
         self.ctr.lights_freed += 1;
         self.free_lights.push((serial, id));
     }
@@ -4331,12 +4403,49 @@ impl Backend for Renderer {
             sc: [[4.0, 4.0, 4.0, 0.0]; 3],
         })
     }
-    fn add_component_light(&mut self, l: &ComponentLight, lightmaps: [u32; 3]) -> u32 {
-        match l {
-            ComponentLight::Unbaked if !self.knobs.unbaked => NONE,
-            ComponentLight::Unbaked => self.alloc_light(LightInfo::Unbaked),
-            ComponentLight::Legacy(c) => self.add_light(c),
-            ComponentLight::Dir { words, scale } => {
+    fn add_component_light(
+        &mut self,
+        light: Option<&ComponentLight>,
+        lightmaps: [u32; 3],
+        shadows: &[(&assetdb::ShadowMap, u32)],
+    ) -> u32 {
+        use assetdb::ShadowSamples;
+        let mut masks = [TEX_BLACK; CACHED_SHADOWS];
+        let mut selected = Vec::new();
+        // One row per mask. Texture rows have the atlas transform, vertex rows point
+        // past the rows into the visibility samples in this allocation.
+        let mut words = if shadows.is_empty() { vec![] } else { vec![0; CACHED_SHADOWS * SHADOW_WORDS] };
+        for &(map, texture) in shadows {
+            if map.guid == [0; 4] || selected.iter().any(|(guid, _)| *guid == map.guid) {
+                continue;
+            }
+            let i = selected.len();
+            if i == CACHED_SHADOWS {
+                n1log!(log::WARN, "n1ffi: too many cached shadow maps on one component");
+                break;
+            }
+            let v = match &map.samples {
+                ShadowSamples::Texture { scale, bias, .. } if texture != NONE => {
+                    masks[i] = texture;
+                    words[i * SHADOW_WORDS] = NONE;
+                    for (j, x) in scale.iter().chain(bias).enumerate() {
+                        words[i * SHADOW_WORDS + j + 1] = x.to_bits();
+                    }
+                    None
+                }
+                ShadowSamples::Vertex(v) if !v.is_empty() => {
+                    words[i * SHADOW_WORDS] = words.len() as u32;
+                    words.extend(v.iter().map(|x| x.to_bits()));
+                    Some(v.len())
+                }
+                _ => continue,
+            };
+            selected.push((map.guid, v));
+        }
+        let light_id = match light {
+            Some(ComponentLight::Unbaked) if self.knobs.unbaked => self.alloc_light(LightInfo::Unbaked),
+            Some(ComponentLight::Legacy(c)) => self.add_light(c),
+            Some(ComponentLight::Dir { words, scale }) => {
                 let base = self.alloc_words(&words[..words.len() / 3 * 3]);
                 self.alloc_light(LightInfo::Words {
                     base,
@@ -4344,17 +4453,8 @@ impl Backend for Renderer {
                     sc: sc4(*scale),
                 })
             }
-            ComponentLight::Map {
-                scale,
-                coord_scale,
-                coord_bias,
-                ..
-            } => {
-                if lightmaps[0] == NONE {
-                    return NONE;
-                }
-                let t = lightmaps.map(|x| if x == NONE { TEX_BLACK } else { x });
-                match self.lm_set(t) {
+            Some(ComponentLight::Map { scale, coord_scale, coord_bias, .. }) if lightmaps[0] != NONE => {
+                match self.lm_set(lightmaps, masks) {
                     Ok(set) => self.alloc_light(LightInfo::Map {
                         set,
                         sc: sc4(*scale),
@@ -4366,7 +4466,29 @@ impl Backend for Renderer {
                     }
                 }
             }
+            _ => NONE,
+        };
+        if selected.is_empty() {
+            return light_id;
         }
+        let set = if masks.iter().any(|&t| t != TEX_BLACK) && !matches!(self.lights.get(light_id as usize), Some(LightInfo::Map { .. })) {
+            match self.lm_set([TEX_BLACK; 3], masks) {
+                Ok(set) => Some(set),
+                Err(e) => {
+                    n1log!(log::WARN, "n1ffi: cached shadow set failed: {e:#}");
+                    return light_id;
+                }
+            }
+        } else {
+            None
+        };
+        words.resize(words.len().div_ceil(3) * 3, 0);
+        let base = self.alloc_words(&words);
+        let id = if light_id == NONE { self.alloc_light(LightInfo::NoBake) } else { light_id };
+        self.cached_shadows.insert(id, CachedShadows {
+            set, base, count: (words.len() / 3) as u32, maps: selected,
+        });
+        id
     }
 }
 
