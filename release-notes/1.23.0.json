@@ -1,0 +1,9 @@
+[
+  "Four new graphics settings for the new renderer. In the launcher, Graphics > Image quality has HQ Character Shadows (smoother shadows on characters, off by default) and Anisotropic filtering (Off to 16x, 4x like the original game by default; sharper textures at a slant). Game > Effects has Bloom and Depth of field (both on by default, now switchable). Thanks boma.",
+  "Shot targets and other debris now burst into full tumbling pieces instead of thin flat slivers, like the Pre-1.0 renderer. Thanks boma.",
+  "The gravel in the last mission and other ground textures that depend on where they sit now draw the right way round in the new renderer. Thanks boma.",
+  "Highway edges, rock and overpass undersides that looked smeared in the new renderer now show their detailed texture again. Thanks boma.",
+  "Static lamps are back in the new renderer: lamps such as the hallway light in the courtyard now light up the room again, as in the Pre-1.0 renderer, with no slowdown on low-end PCs. Thanks boma.",
+  "The Pre-1.0 renderer now starts on graphics drivers stuck on Vulkan 1.2 without dynamic rendering, such as the last driver for older Radeon HD 7000/8000 cards. This is a best-effort path: slow older cards may still be too slow to play comfortably.",
+  "Your shader and mesh caches rebuild once on the first start of this version, so the first launch can take a little longer."
+]
