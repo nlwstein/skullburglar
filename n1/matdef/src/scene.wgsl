@@ -140,7 +140,7 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
         o.l1 = light_at(b + 1u) * inst.sc1.xyz;
         o.l2 = light_at(b + 2u) * inst.sc2.xyz;
     }
-    o.shadow_uv01 = vec4<f32>(uv2_lm.zw, 1.0, 1.0);
+    o.shadow_uv01 = vec4<f32>(lm_uv, 1.0, 1.0);
     o.shadow_234 = vec3<f32>(1.0);
     if (DYN_ON) {
         for (var slot = 0u; slot < inst.cached_shadow.y; slot++) {
