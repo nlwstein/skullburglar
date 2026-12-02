@@ -245,10 +245,11 @@ pub struct Vertex {
     pub nrm: [f32; 3],
     pub tan: [f32; 4],
     pub uv0: [f32; 2],
-    pub uv1: [f32; 2],
-    pub col: [u8; 4],
-    pub uv2: [f32; 2],
+    /// Lightmap coordinates (always read).
     pub lm_uv: [f32; 2],
+    pub col: [u8; 4],
+    /// Material UV sets 1 and 2, read only by materials that sample them.
+    pub uv_sets: [f32; 4],
 }
 
 /// matdef `Instance` (160 bytes).
@@ -3452,7 +3453,7 @@ impl Renderer {
                             );
                             cur_layout = layout;
                             if let Some(f) = ab_flags {
-                                d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::FRAGMENT, 0, &f.to_ne_bytes());
+                                d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &f.to_ne_bytes());
                             }
                             cur_lm = vk::DescriptorSet::null();
                             cur_mat = u32::MAX;
@@ -4112,10 +4113,13 @@ impl Renderer {
                     // The Y/Z swizzle in the model matrix is a reflection: the bitangent sign flips.
                     tan: [t[0], t[1], t[2], -t[3]],
                     uv0: m.uvs.get(i).copied().unwrap_or([0.0, 0.0]),
-                    uv1: m.uv1.get(i).copied().unwrap_or([0.0, 0.0]),
-                    col: m.colors.get(i).copied().unwrap_or([255; 4]),
-                    uv2: m.uv2.get(i).copied().unwrap_or([0.0, 0.0]),
                     lm_uv: m.lm_uv.get(i).copied().unwrap_or([0.0, 0.0]),
+                    col: m.colors.get(i).copied().unwrap_or([255; 4]),
+                    uv_sets: {
+                        let a = m.uv1.get(i).copied().unwrap_or([0.0, 0.0]);
+                        let b = m.uv2.get(i).copied().unwrap_or([0.0, 0.0]);
+                        [a[0], a[1], b[0], b[1]]
+                    },
                 }
             })
             .collect();

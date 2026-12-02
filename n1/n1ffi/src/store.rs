@@ -503,7 +503,11 @@ impl Store {
                 .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?;
             let layouts = [self.set0_layout, self.lm_layout, sl];
             // Same-frame A/B (`ab.rs`): the scene shaders read a push constant. Off, the layout has no range.
-            let ab_range = [vk::PushConstantRange { stage_flags: vk::ShaderStageFlags::FRAGMENT, offset: 0, size: 4 }];
+            let ab_range = [vk::PushConstantRange {
+                stage_flags: vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                offset: 0,
+                size: 4,
+            }];
             let pl = self.device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
                     .set_layouts(&layouts)

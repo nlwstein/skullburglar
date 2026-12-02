@@ -218,6 +218,10 @@ pub fn scene_source_ab(c: &Compiled, f: ShaderFlags, sample_shading: bool, ab: b
         .replace("@group(1)", "@group(9)")
         .replace("@group(2)", "@group(1)")
         .replace("@group(9)", "@group(2)");
+    // `BOTS_N1_UVATTR_ALL=1`: every draw reads the material UV sets, as before the fetch was limited to materials that use them.
+    if std::env::var("BOTS_N1_UVATTR_ALL").is_ok_and(|v| v == "1") {
+        s = s.replace("if ((false)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);", "if ((true)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+    }
     s.push_str(&SKIN_WGSL.replace("{{SKIN_TANGENT}}", if skin_tangent_enabled() { "true" } else { "false" }));
     s
 }
@@ -495,6 +499,29 @@ mod tests {
         let probed = leg.replacen("    if (p.c.z < 0.5) {\n        // sRGB targets encode on write", "    if ((ab_pc.flags & 1024u) != 0u) { g = g; }\n    if (p.c.z < 0.5) {\n        // sRGB targets encode on write", 1);
         assert_ne!(probed, leg, "the anchor line moved in post_legacy.wgsl");
         assert!(!include_str!("post.wgsl").contains("1024u"));
+    }
+
+    /// The vertex shader reads the material UV sets 1 and 2 (the second vertex attribute) only for materials whose body uses
+    /// them; every other draw skips the fetch.
+    #[test]
+    fn material_uv_sets_are_fetched_only_when_used() {
+        let mk = |set: u32| {
+            let def = MatDef {
+                textures: vec![TexRef { path: "a".into(), normal: false }],
+                nodes: vec![Node::TexCoord { set, u: 1.0, v: 1.0 }, Node::Tex { tex: 0, uv: Some(0) }],
+                diffuse: Some(1),
+                ..Default::default()
+            };
+            scene_source(&matdef::codegen::compile(&def, &[None]), ShaderFlags::new(false, false, false, 330), false)
+        };
+        for set in [0, 1, 2] {
+            let src = mk(set);
+            spirv(&src).unwrap();
+            let on = src.contains("if ((true)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+            let off = src.contains("if ((false)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+            assert_eq!(on, set > 0, "set {set}");
+            assert_eq!(off, set == 0, "set {set}");
+        }
     }
 
     #[test]
