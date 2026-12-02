@@ -90,13 +90,15 @@ struct Api {
   PFN_vkGetMemoryHostPointerPropertiesEXT vkGetMemoryHostPointerPropertiesEXT = nullptr;
 
   // False if any function is missing.
-  bool Load(const rex::ui::vulkan::VulkanDevice& device) {
+  // `gdpa` replaces the device's own loader when set (the dynamic-rendering shim's, dr_shim.h).
+  bool Load(const rex::ui::vulkan::VulkanDevice& device, PFN_vkGetDeviceProcAddr gdpa = nullptr) {
     const auto& ifn = device.vulkan_instance()->functions();
+    if (!gdpa) gdpa = ifn.vkGetDeviceProcAddr;
     bool ok = true;
     auto load = [&](auto& fn, const char* name) {
-      auto p = ifn.vkGetDeviceProcAddr(device.device(), name);
+      auto p = gdpa(device.device(), name);
       // Dynamic rendering is core in 1.3; 1.2 drivers only have the KHR names.
-      if (!p) p = ifn.vkGetDeviceProcAddr(device.device(), (std::string(name) + "KHR").c_str());
+      if (!p) p = gdpa(device.device(), (std::string(name) + "KHR").c_str());
       fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(p);
       ok = ok && p;
     };

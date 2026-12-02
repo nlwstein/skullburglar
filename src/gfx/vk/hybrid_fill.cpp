@@ -45,6 +45,7 @@
 #include "../image_diff.h"
 #include "../start_failure.h"
 #include "renderer.h"
+#include "dr_shim.h"
 
 #ifdef BOTS_N1FFI
 #include <n1ffi.h>
@@ -240,7 +241,8 @@ void* Renderer::EnsureN1(VkFormat format) {
   host->ready_wait_s = std::atoi(EnvOr("BOTS_N1_BOOT_SPREAD", "1")) != 0 ? std::atof(EnvOr("BOTS_N1_BOOT_WAIT_S", "30")) : 0;
   host->log_seconds = std::atof(EnvOr("BOTS_N1_LOG", "60"));  // players: a line a minute; test launchers set 5
   N1Init init{};
-  init.get_instance_proc_addr = device_->vulkan_instance()->functions().vkGetInstanceProcAddr;
+  init.get_instance_proc_addr = DrShim::Active() ? DrShim::WrappedGetInstanceProcAddr()
+                                                 : device_->vulkan_instance()->functions().vkGetInstanceProcAddr;
   init.instance = device_->vulkan_instance()->instance();
   init.physical_device = device_->physical_device();
   init.device = device_->device();
