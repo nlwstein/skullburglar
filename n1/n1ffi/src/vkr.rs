@@ -1641,10 +1641,12 @@ impl Renderer {
                 // B-199: materials arrive with the level preload, before anything draws them; have the static-mesh
                 // pipeline built now too (a worker, not urgent), so the first draw does not wait on the stand-in.
                 let cull = if self.dyn_cull { 0 } else { m.two_sided as u8 };
-                self.store.prewarm_scene_pipe(SceneKey {
-                    shader: id, blend, depth_read_only: crate::store::scene_depth_read_only(c.soft, blend), skin: false, cull,
-                    masks: false,
-                });
+                for masks in [false, true] {
+                    self.store.prewarm_scene_pipe(SceneKey {
+                        shader: id, blend, depth_read_only: crate::store::scene_depth_read_only(c.soft, blend), skin: false, cull,
+                        masks,
+                    });
+                }
                 id
             }
             None => {
