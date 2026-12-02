@@ -653,8 +653,12 @@ fn enumerate_and_build(store: &Arc<Store>, db: &AssetDb, o: &Opts, prog: &Arc<Pr
 
 /// The fragment variants a scene pipeline is built in at startup: `fs_nomask` (false) always, and the `fs` variant with the
 /// cached static light code (true) for static meshes, the only draws that carry cached lights (skinned draws never do).
-fn static_light_variants(skin: bool) -> &'static [bool] {
-    if skin { &[false] } else { &[false, true] }
+/// `BOTS_N1_LITWARM=0` leaves the `fs` variant to be built in play (the first visit to a lit material then draws it
+/// without the static light until it is ready): the control for the test that proves the startup step covers it.
+pub fn static_light_variants(skin: bool) -> &'static [bool] {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| std::env::var("BOTS_N1_LITWARM").map(|v| v != "0").unwrap_or(true));
+    if skin || !on { &[false] } else { &[false, true] }
 }
 
 fn plan_clone(p: &plan::Plan) -> plan::Plan {
@@ -682,7 +686,7 @@ fn run(store: &Arc<Store>, jobs: Jobs, prog: &Arc<Progress>) -> u32 {
                             s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, masks }, Origin::Startup);
                             // The `fs` twin of every static pipeline (see `Stream::want_scene`); a pipeline that is
                             // already built is not built twice.
-                            if !skin && !masks {
+                            if !masks && static_light_variants(skin).contains(&true) {
                                 s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, masks: true }, Origin::Startup);
                             }
                         }
