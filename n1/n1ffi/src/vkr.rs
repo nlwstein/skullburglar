@@ -649,6 +649,7 @@ pub struct Renderer {
     /// B-244: debug bit 1's one-shot log has been written for the current setting.
     dyn_logged: bool,
     // per frame
+    /// The scene's instances (one per `spheres` entry), then the god-ray mask's batched copies (`god_mask::batch`).
     gpu_insts: Vec<GpuInstance>,
     spheres: Vec<([f32; 3], f32)>,
     inst_env: Vec<u32>,
