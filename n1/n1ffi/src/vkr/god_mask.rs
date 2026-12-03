@@ -68,7 +68,7 @@ impl Coverage {
             let ds = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(true)
                 .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
             let formats = [vk::Format::R8_UNORM];
-            let mut coverage = Self { layout, pipes: Vec::with_capacity(4 * culls), culls };
+            let mut coverage = Self { layout, pipes: Vec::with_capacity(6 * culls), culls };
             let mut modules = Vec::new();
             let result = (|| -> Result<()> {
                 let module = d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)?;
@@ -80,11 +80,17 @@ impl Coverage {
                 };
                 let fs = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT)
                     .module(stage("fs_sky")?).name(c"fs_sky");
-                for skin in [false, true] {
+                // Kinds: 0 static (interleaved `Vertex`), 1 skinned, 2 static from the mesh's position-only copy (`GpuMesh::pos_at`).
+                for kind in 0..3 {
+                    let skin = kind == 1;
                     let (entry, name) = if skin { ("vs_skin", c"vs_skin") } else { ("vs_static", c"vs_static") };
                     let stages = [vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX)
                         .module(stage(entry)?).name(name), fs];
-                    let stride = if skin { std::mem::size_of::<SkinVertex>() } else { std::mem::size_of::<Vertex>() };
+                    let stride = match kind {
+                        0 => std::mem::size_of::<Vertex>(),
+                        1 => std::mem::size_of::<SkinVertex>(),
+                        _ => std::mem::size_of::<[f32; 3]>(),
+                    };
                     let bindings = [vk::VertexInputBindingDescription { binding: 0, stride: stride as u32, input_rate: vk::VertexInputRate::VERTEX }];
                     let attr = |location, format, offset| vk::VertexInputAttributeDescription { location, binding: 0, format, offset };
                     let attrs = [attr(0, vk::Format::R32G32B32_SFLOAT, 0), attr(3, vk::Format::R8G8B8A8_UINT, 32), attr(4, vk::Format::R8G8B8A8_UNORM, 36)];
@@ -243,11 +249,12 @@ impl Renderer {
             d.cmd_set_scissor(cmd, 0, &[area]);
             let mut pipe = vk::Pipeline::null();
             let mut layout = vk::PipelineLayout::null();
-            let mut mesh = (false, NONE);
+            let mut mesh = (false, false, NONE);
             let mut raster = None;
             let mut mat = NONE;
             let mut lm = vk::DescriptorSet::null();
-            // A/B arm `godbatch` (A): PR #65's list, one draw per section; `godnone` (A): no draws.
+            // A/B arm `godbatch` (A): PR #65's list, one draw per section, from the interleaved vertices; `godnone` (A): no draws.
+            let compact = ab & crate::ab::GOD_UNBATCHED == 0;
             let unbatched: Vec<(Draw, bool, u32)>;
             let list: &[(Draw, bool, u32)] = if ab & crate::ab::GOD_NONE != 0 {
                 &[]
@@ -275,7 +282,8 @@ impl Renderer {
                     (p, l)
                 } else {
                     let c = if self.dyn_cull { 0 } else { usize::from(k.two_sided) | usize::from(k.mirrored) << 1 };
-                    let i = (usize::from(k.skin) * 2 + usize::from(sky)) * coverage.culls + c;
+                    let kind = if k.skin { 1 } else if compact { 2 } else { 0 };
+                    let i = (kind * 2 + usize::from(sky)) * coverage.culls + c;
                     (coverage.pipes[i], coverage.layout)
                 };
                 if pipe != next_pipe {
@@ -299,11 +307,14 @@ impl Renderer {
                     d.cmd_set_front_face(cmd, front_face(k.mirrored));
                     raster = Some((k.two_sided, k.mirrored));
                 }
-                if mesh != (k.skin, dr.mesh) {
+                // A static position-only draw reads the mesh's position copy; cutouts (their material's vertex shader) and
+                // skinned draws read the interleaved vertices.
+                let pos_only = compact && !k.skin && !masked;
+                if mesh != (k.skin, pos_only, dr.mesh) {
                     let m = if k.skin { &self.skin_meshes[dr.mesh as usize] } else { &self.meshes[dr.mesh as usize] };
-                    d.cmd_bind_vertex_buffers(cmd, 0, &[m.vbuf.buffer], &[0]);
+                    d.cmd_bind_vertex_buffers(cmd, 0, &[m.vbuf.buffer], &[if pos_only { m.pos_at } else { 0 }]);
                     d.cmd_bind_index_buffer(cmd, m.ibuf.buffer, 0, vk::IndexType::UINT32);
-                    mesh = (k.skin, dr.mesh);
+                    mesh = (k.skin, pos_only, dr.mesh);
                 }
                 d.cmd_draw_indexed(cmd, dr.index_count, count, dr.first_index, 0, dr.instance);
             }

@@ -168,6 +168,9 @@ struct Tex {
 struct GpuMesh {
     vbuf: Buf,
     ibuf: Buf,
+    /// Static meshes: byte offset in `vbuf` of a copy of the positions alone (12 bytes a vertex), after the interleaved
+    /// vertices. The god-ray mask's position-only draws read it: the same floats at a fifth of the fetch (pr65opt).
+    pos_at: u64,
 }
 
 struct Upload {
@@ -4094,10 +4097,10 @@ impl Renderer {
         let done = self.completed;
         if let Some(k) = self.free_skin.iter().position(|&(s, _)| s <= done) {
             let (_, id) = self.free_skin.swap_remove(k);
-            self.skin_meshes[id as usize] = GpuMesh { vbuf, ibuf };
+            self.skin_meshes[id as usize] = GpuMesh { vbuf, ibuf, pos_at: 0 };
             return Ok(id);
         }
-        self.skin_meshes.push(GpuMesh { vbuf, ibuf });
+        self.skin_meshes.push(GpuMesh { vbuf, ibuf, pos_at: 0 });
         Ok(self.skin_meshes.len() as u32 - 1)
     }
 
@@ -4108,7 +4111,7 @@ impl Renderer {
             return;
         }
         if let Some(gm) = self.skin_meshes.get_mut(id as usize) {
-            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null() });
+            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null(), pos_at: 0 });
             self.ctr.bytes_freed += old.vbuf.cap + old.ibuf.cap;
             self.ctr.skin_meshes_freed += 1;
             self.defer_at(serial, Garbage::Buffer(old.vbuf));
@@ -4125,7 +4128,7 @@ impl Renderer {
             return;
         }
         if let Some(gm) = self.meshes.get_mut(id as usize) {
-            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null() });
+            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null(), pos_at: 0 });
             self.ctr.bytes_freed += old.vbuf.cap + old.ibuf.cap;
             self.ctr.meshes_freed += 1;
             self.mesh_info[id as usize].sections.clear();
@@ -4255,19 +4258,23 @@ impl Renderer {
             .collect();
         let vb: &[u8] = bytemuck::cast_slice(&verts);
         let ib: &[u8] = bytemuck::cast_slice(m.indices);
+        // The positions again, packed, for the god-ray mask's position-only draws (`GpuMesh::pos_at`).
+        let pb: &[u8] = bytemuck::cast_slice(m.positions);
+        let pos_at = (vb.len() as u64).next_multiple_of(16);
         let mut vbuf = self.buffer(
-            vb.len() as u64,
+            pos_at + pb.len() as u64,
             vk::BufferUsageFlags::VERTEX_BUFFER,
             "n1 vertices",
         )?;
         vbuf.bytes()[..vb.len()].copy_from_slice(vb);
+        vbuf.bytes()[pos_at as usize..pos_at as usize + pb.len()].copy_from_slice(pb);
         let mut ibuf = self.buffer(
             ib.len() as u64,
             vk::BufferUsageFlags::INDEX_BUFFER,
             "n1 indices",
         )?;
         ibuf.bytes()[..ib.len()].copy_from_slice(ib);
-        self.ctr.upload_bytes += (vb.len() + ib.len()) as u64;
+        self.ctr.upload_bytes += (vb.len() + pb.len() + ib.len()) as u64;
         self.ctr.meshes_added += 1;
         let n = m.indices.len() as u32;
         let info = MeshInfo {
@@ -4286,12 +4293,12 @@ impl Renderer {
         if reuse {
             let done = self.completed;
             if let Some(id) = self.free_meshes.take(done) {
-                self.meshes[id as usize] = GpuMesh { vbuf, ibuf };
+                self.meshes[id as usize] = GpuMesh { vbuf, ibuf, pos_at };
                 self.mesh_info[id as usize] = info;
                 return Ok(id);
             }
         }
-        self.meshes.push(GpuMesh { vbuf, ibuf });
+        self.meshes.push(GpuMesh { vbuf, ibuf, pos_at });
         self.mesh_info.push(info);
         Ok(self.mesh_info.len() as u32 - 1)
     }
@@ -4312,7 +4319,7 @@ impl Renderer {
     pub fn free_decal(&mut self, mesh: u32, light: u32) {
         let serial = self.last_serial + 1;
         if let Some(gm) = self.meshes.get_mut(mesh as usize) {
-            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null() });
+            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null(), pos_at: 0 });
             self.mesh_info[mesh as usize].sections.clear();
             self.defer_at(serial, Garbage::Buffer(old.vbuf));
             self.defer_at(serial, Garbage::Buffer(old.ibuf));
