@@ -324,6 +324,15 @@ impl Stream {
                             Origin::Startup,
                         );
                     }
+                    // The god-ray mask prepass draws cutout materials through their own fragment entries.
+                    if blend == 1 {
+                        for sky in [false, true] {
+                            s.build_scene_pipe(
+                                SceneKey { shader, blend, depth_read_only: false, skin, cull, masks: false, god_mask: Some(sky) },
+                                Origin::Startup,
+                            );
+                        }
+                    }
                 }
             }
             prog.done.fetch_add(1, Relaxed);
@@ -689,6 +698,11 @@ fn run(store: &Arc<Store>, jobs: Jobs, prog: &Arc<Progress>) -> u32 {
                             // already built is not built twice.
                             if !masks && static_light_variants(skin).contains(&true) {
                                 s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, god_mask: None, masks: true }, Origin::Startup);
+                            }
+                            if blend == 1 {
+                                for sky in [false, true] {
+                                    s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: false, skin, cull, god_mask: Some(sky), masks: false }, Origin::Startup);
+                                }
                             }
                         }
                     }
