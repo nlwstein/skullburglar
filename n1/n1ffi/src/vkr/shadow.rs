@@ -94,6 +94,8 @@ pub(super) struct Shadows {
     pipe_skin: vk::Pipeline,
     pub layers: u32,
     pub res: u32,
+    /// A size `resize` could not allocate (not retried every frame).
+    failed_res: u32,
     /// The image's layers are in `DEPTH_STENCIL_READ_ONLY_OPTIMAL` (after the first frame's transition).
     ready: bool,
     /// This frame's shadows and the matching caster and culling data, in layer order.
@@ -314,6 +316,68 @@ fn convex_hull(mut p: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     hull
 }
 
+/// The atlas side for `shadow_res` (the retail maximum, `BOTS_N1_SHADOW_RES`, 512 by default): the larger
+/// `CHARACTER_RES` only when HQ Character Shadows is on, so the default costs no more video memory than 1.22.1.
+pub(super) fn atlas_res(shadow_res: u32, high_characters: bool) -> u32 {
+    if high_characters { shadow_res.max(CHARACTER_RES) } else { shadow_res }
+}
+
+/// The depth array the shadows are drawn into: image, its memory, the array view and one view per layer.
+///
+/// # Safety
+/// `device` must be valid.
+unsafe fn create_atlas(
+    device: &ash::Device,
+    allocator: &mut Allocator,
+    layers: u32,
+    res: u32,
+) -> Result<(vk::Image, Allocation, vk::ImageView, Vec<vk::ImageView>)> {
+    unsafe {
+        let image = device.create_image(
+            &vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(DEPTH_FORMAT)
+                .extent(vk::Extent3D { width: res, height: res, depth: 1 })
+                .mip_levels(1)
+                .array_layers(layers)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED),
+            None,
+        )?;
+        let requirements = device.get_image_memory_requirements(image);
+        let alloc = allocator
+            .allocate(&AllocationCreateDesc {
+                name: "n1 shadows",
+                requirements,
+                location: MemoryLocation::GpuOnly,
+                linear: false,
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+            })
+            .map_err(|e| anyhow!("allocate shadows: {e}"))?;
+        device.bind_image_memory(image, alloc.memory(), alloc.offset())?;
+        let range = |base, count| vk::ImageSubresourceRange {
+            aspect_mask: vk::ImageAspectFlags::DEPTH,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: base,
+            layer_count: count,
+        };
+        let view = |ty, r| {
+            device.create_image_view(
+                &vk::ImageViewCreateInfo::default().image(image).view_type(ty).format(DEPTH_FORMAT).subresource_range(r),
+                None,
+            )
+        };
+        let array_view = view(vk::ImageViewType::TYPE_2D_ARRAY, range(0, layers))?;
+        let mut layer_views = Vec::new();
+        for k in 0..layers {
+            layer_views.push(view(vk::ImageViewType::TYPE_2D, range(k, 1))?);
+        }
+        Ok((image, alloc, array_view, layer_views))
+    }
+}
+
 impl Shadows {
     /// # Safety
     /// `device` must be valid; `set0` is the scene's set 0 layout.
@@ -323,53 +387,14 @@ impl Shadows {
         set0: vk::DescriptorSetLayout,
         cache: vk::PipelineCache,
         knobs: &Knobs,
+        high_characters: bool,
     ) -> Result<Shadows> {
         unsafe {
             // Off: a 1x1 map, still bound (the scene shader declares it), never drawn.
-            // Reserve the larger layers at startup so F6 can change the viewport and filter on the next frame.
-            let (layers, res) = if knobs.shadows { (knobs.shadow_max, knobs.shadow_res.max(CHARACTER_RES)) } else { (1, 1) };
+            // The larger character layers are allocated only with HQ Character Shadows on (`resize` changes it while playing).
+            let (layers, res) = if knobs.shadows { (knobs.shadow_max, atlas_res(knobs.shadow_res, high_characters)) } else { (1, 1) };
             debug_assert!(layers as usize <= RECEIVER_BITS);
-            let image = device.create_image(
-                &vk::ImageCreateInfo::default()
-                    .image_type(vk::ImageType::TYPE_2D)
-                    .format(DEPTH_FORMAT)
-                    .extent(vk::Extent3D { width: res, height: res, depth: 1 })
-                    .mip_levels(1)
-                    .array_layers(layers)
-                    .samples(vk::SampleCountFlags::TYPE_1)
-                    .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED),
-                None,
-            )?;
-            let requirements = device.get_image_memory_requirements(image);
-            let alloc = allocator
-                .allocate(&AllocationCreateDesc {
-                    name: "n1 shadows",
-                    requirements,
-                    location: MemoryLocation::GpuOnly,
-                    linear: false,
-                    allocation_scheme: AllocationScheme::GpuAllocatorManaged,
-                })
-                .map_err(|e| anyhow!("allocate shadows: {e}"))?;
-            device.bind_image_memory(image, alloc.memory(), alloc.offset())?;
-            let range = |base, count| vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::DEPTH,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: base,
-                layer_count: count,
-            };
-            let view = |ty, r| {
-                device.create_image_view(
-                    &vk::ImageViewCreateInfo::default().image(image).view_type(ty).format(DEPTH_FORMAT).subresource_range(r),
-                    None,
-                )
-            };
-            let array_view = view(vk::ImageViewType::TYPE_2D_ARRAY, range(0, layers))?;
-            let mut layer_views = Vec::new();
-            for k in 0..layers {
-                layer_views.push(view(vk::ImageViewType::TYPE_2D, range(k, 1))?);
-            }
+            let (image, alloc, array_view, layer_views) = create_atlas(device, allocator, layers, res)?;
             let sampler = device.create_sampler(
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
@@ -477,6 +502,7 @@ impl Shadows {
                 pipe_skin,
                 layers,
                 res,
+                failed_res: 0,
                 ready: false,
                 frame: Vec::new(),
                 casters: Vec::new(),
@@ -485,6 +511,38 @@ impl Shadows {
                 frames_with: 0,
                 caster_draws: 0,
             })
+        }
+    }
+
+    /// Makes the atlas `res` wide: the larger one when HQ Character Shadows is turned on while playing, the smaller one
+    /// again when it is turned off (the video memory goes back). The old image comes back as garbage for the caller to
+    /// defer until the frames that used it are done; the next frame's descriptor writes see the new view, and
+    /// `record_shadows` transitions the new layers. A failed allocation keeps the old atlas and is not retried.
+    ///
+    /// # Safety
+    /// `device` must be valid.
+    pub unsafe fn resize(&mut self, device: &ash::Device, allocator: &mut Allocator, res: u32) -> Option<Garbage> {
+        if res == self.res || res == self.failed_res || self.alloc.is_none() || self.layers <= 1 {
+            return None;
+        }
+        unsafe {
+            match create_atlas(device, allocator, self.layers, res) {
+                Ok((image, alloc, array_view, layer_views)) => {
+                    n1log!(log::INFO, "summary: n1: shadows: atlas {res}x{res} (was {0}x{0})", self.res);
+                    let mut views = std::mem::replace(&mut self.layer_views, layer_views);
+                    views.push(std::mem::replace(&mut self.array_view, array_view));
+                    let old = std::mem::replace(&mut self.image, image);
+                    let a = self.alloc.replace(alloc)?;
+                    self.res = res;
+                    self.ready = false;
+                    Some(Garbage::Atlas(old, views, a))
+                }
+                Err(e) => {
+                    n1log!(log::WARN, "shadows: could not make the atlas {res}x{res}: {e}");
+                    self.failed_res = res;
+                    None
+                }
+            }
         }
     }
 
@@ -764,6 +822,17 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atlas_is_large_only_for_hq_character_shadows() {
+        // Off: the retail size (and whatever BOTS_N1_SHADOW_RES asks for, even above 1024).
+        assert_eq!(atlas_res(512, false), 512);
+        assert_eq!(atlas_res(2048, false), 2048);
+        // On: at least the character size, never smaller than the configured one.
+        assert_eq!(atlas_res(512, true), 1024);
+        assert_eq!(atlas_res(1024, true), 1024);
+        assert_eq!(atlas_res(2048, true), 2048);
+    }
 
     fn xf(m: &[f32; 16], p: [f32; 3]) -> [f32; 4] {
         let mut o = [0f32; 4];

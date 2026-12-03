@@ -150,6 +150,8 @@ impl Buf {
 enum Garbage {
     Buffer(Buf),
     Image(vk::Image, vk::ImageView, Allocation),
+    /// The shadow atlas replaced by a larger one: image, every view of it, memory.
+    Atlas(vk::Image, Vec<vk::ImageView>, Allocation),
 }
 
 struct Tex {
@@ -925,7 +927,7 @@ impl Renderer {
                 sgssaa,
             )?;
             let mut allocator = allocator;
-            let shadows = shadow::Shadows::new(&device, &mut allocator, set0_layout, store.cache, &knobs)?;
+            let shadows = shadow::Shadows::new(&device, &mut allocator, set0_layout, store.cache, &knobs, false)?;
             let outline = if knobs.outline != 0 {
                 Some(outline::Outline::new(&device, set0_layout, store.cache)?)
             } else {
@@ -1150,6 +1152,13 @@ impl Renderer {
                 }
                 Garbage::Image(image, view, a) => {
                     self.device.destroy_image_view(view, None);
+                    self.device.destroy_image(image, None);
+                    let _ = self.allocator.as_mut().unwrap().free(a);
+                }
+                Garbage::Atlas(image, views, a) => {
+                    for v in views {
+                        self.device.destroy_image_view(v, None);
+                    }
                     self.device.destroy_image(image, None);
                     let _ = self.allocator.as_mut().unwrap().free(a);
                 }
@@ -2735,6 +2744,13 @@ impl Renderer {
         let (rw, rh) = (target.rect.extent.width.max(1), target.rect.extent.height.max(1));
         // B-189: this frame's shadows, after the bones.
         let skin_base = self.gpu_insts.len() - skin.insts.len();
+        // HQ Character Shadows toggled while playing: the 1024 atlas exists only while it is on.
+        if self.knobs.shadows {
+            let res = shadow::atlas_res(self.knobs.shadow_res, target.high_character_shadows);
+            if let Some(old) = unsafe { self.shadows.resize(&self.device, self.allocator.as_mut().unwrap(), res) } {
+                self.defer(old);
+            }
+        }
         self.select_shadows(&swz_vp(view_proj), rw, rh, target.high_character_shadows, skin_base);
         self.shadow_receivers(skin_base);
         self.laps.lap("shadows_select");
