@@ -137,8 +137,73 @@ fn front_face(mirrored: bool) -> vk::FrontFace {
     if mirrored { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE }
 }
 
+/// Group key of a position-only mask draw: draws with equal keys become one instanced draw.
+fn batch_key(d: &Draw) -> (bool, bool, bool, u32, u32, u32) {
+    (d.key.skin, d.key.two_sided, d.key.mirrored, d.mesh, d.first_index, d.index_count)
+}
+
+/// See `Renderer::batch_god_draws`. `insts` gets the copies; `out` the draws in order (draw, writes sky, instance count).
+fn batch(draws: &[(Draw, bool)], insts: &mut Vec<GpuInstance>, out: &mut Vec<(Draw, bool, u32)>) {
+    out.clear();
+    if !draws.iter().any(|&(_, sky)| sky) {
+        return;
+    }
+    let mut pos: Vec<((bool, bool, bool, u32, u32, u32), u32)> = Vec::new();
+    for sky in [false, true] {
+        pos.clear();
+        pos.extend(draws.iter().filter(|(d, s)| *s == sky && d.key.blend != 1).map(|(d, _)| (batch_key(d), d.instance)));
+        pos.sort_unstable();
+        let mut i = 0;
+        while i < pos.len() {
+            let mut j = i + 1;
+            while j < pos.len() && pos[j].0 == pos[i].0 {
+                j += 1;
+            }
+            let (key, first) = pos[i];
+            let (skin, two_sided, mirrored, mesh, first_index, index_count) = key;
+            let instance = if j - i == 1 {
+                first
+            } else {
+                let base = insts.len() as u32;
+                for &(_, inst) in &pos[i..j] {
+                    let g = insts[inst as usize];
+                    insts.push(g);
+                }
+                base
+            };
+            let draw = Draw {
+                key: Key { shader: NO_SHADER, blend: 0, two_sided, mirrored, skin, soft: false },
+                mat: NONE,
+                lm: vk::DescriptorSet::null(),
+                mesh,
+                first_index,
+                index_count,
+                instance,
+                depth: 0.0,
+            };
+            out.push((draw, sky, (j - i) as u32));
+            i = j;
+        }
+        out.extend(draws.iter().filter(|(d, s)| *s == sky && d.key.blend == 1).map(|&(d, s)| (d, s, 1)));
+    }
+}
+
 impl Renderer {
-    pub(super) fn record_god_mask(&self, cmd: vk::CommandBuffer, set0: vk::DescriptorSet) {
+    /// pr65opt: the mask pass's draws for this frame, from `god_draws` (called at the end of `build`, before the instance
+    /// upload). The mask comes out the same in any draw order as long as every draw that doesn't write sky comes before
+    /// every one that does: those only write depth (the position-only pipelines have no colour writes, and `fs_god_block`
+    /// writes the 0 the target was cleared to), and a sky texel is 1 when any sky-writing fragment is at least as near as
+    /// the nearest occluder there. So:
+    /// - no sky writer in view: no draws at all, the cleared mask is the result;
+    /// - position-only occluders that share a mesh range and cull state become one instanced draw. Their instances are
+    ///   copied (bit for bit) to the end of `gpu_insts`, so each copy transforms its vertices exactly as before;
+    /// - cutouts keep one draw each (their material pipelines and descriptor sets), after the position-only draws of
+    ///   their group, as in PR #65's sort.
+    pub(super) fn batch_god_draws(&mut self) {
+        batch(&self.god_draws, &mut self.gpu_insts, &mut self.god_batches);
+    }
+
+    pub(super) fn record_god_mask(&self, cmd: vk::CommandBuffer, set0: vk::DescriptorSet, ab: u32) {
         let d = &self.device;
         let mask = self.god_mask.as_ref().unwrap();
         let depth = self.god_depth.as_ref().unwrap();
@@ -182,7 +247,17 @@ impl Renderer {
             let mut raster = None;
             let mut mat = NONE;
             let mut lm = vk::DescriptorSet::null();
-            for &(dr, sky) in &self.god_draws {
+            // A/B arm `godbatch` (A): PR #65's list, one draw per section; `godnone` (A): no draws.
+            let unbatched: Vec<(Draw, bool, u32)>;
+            let list: &[(Draw, bool, u32)] = if ab & crate::ab::GOD_NONE != 0 {
+                &[]
+            } else if ab & crate::ab::GOD_UNBATCHED != 0 {
+                unbatched = self.god_draws.iter().map(|&(d, s)| (d, s, 1)).collect();
+                &unbatched
+            } else {
+                &self.god_batches
+            };
+            for &(dr, sky, count) in list {
                 let (k, masked) = (dr.key, dr.key.blend == 1);
                 let (next_pipe, next_layout) = if masked {
                     // Cutout geometry needs the same opacity mask it uses in the scene.
@@ -230,12 +305,88 @@ impl Renderer {
                     d.cmd_bind_index_buffer(cmd, m.ibuf.buffer, 0, vk::IndexType::UINT32);
                     mesh = (k.skin, dr.mesh);
                 }
-                d.cmd_draw_indexed(cmd, dr.index_count, 1, dr.first_index, 0, dr.instance);
+                d.cmd_draw_indexed(cmd, dr.index_count, count, dr.first_index, 0, dr.instance);
             }
             d.cmd_end_rendering(cmd);
             d.cmd_pipeline_barrier(cmd, ca, fp, flags, &[], &[], &[
                 layout_barrier(mask.image, color, cl, read, cw, vk::AccessFlags::SHADER_READ),
             ]);
         }
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    fn inst(tag: f32) -> GpuInstance {
+        let mut model = [0.0; 16];
+        model[0] = tag;
+        GpuInstance { model, light_base: 0, flags: 0, p1: tag as u32, p2: 0, sc: [[0.0; 4]; 3], lm_xf: [0.0; 4] }
+    }
+
+    fn draw(mesh: u32, first: u32, count: u32, instance: u32, blend: u8, two_sided: bool) -> Draw {
+        Draw {
+            key: Key { shader: 7, blend, two_sided, mirrored: false, skin: false, soft: false },
+            mat: 3,
+            lm: vk::DescriptorSet::null(),
+            mesh,
+            first_index: first,
+            index_count: count,
+            instance,
+            depth: 1.0,
+        }
+    }
+
+    /// The (instance model tag, mesh range, sky) of every vertex batch the list draws, sorted: the set of triangles and
+    /// transforms the mask rasterizes.
+    fn expand(list: &[(Draw, bool, u32)], insts: &[GpuInstance]) -> Vec<(u32, u32, u32, u32, bool, bool, u8)> {
+        let mut v: Vec<_> = list
+            .iter()
+            .flat_map(|&(d, sky, n)| {
+                (0..n).map(move |k| (d, sky, d.instance + k))
+            })
+            .map(|(d, sky, i)| (insts[i as usize].model[0] as u32, d.mesh, d.first_index, d.index_count, sky, d.key.two_sided, d.key.blend))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn batches_draw_the_same_triangles_with_sky_last() {
+        let mut insts: Vec<GpuInstance> = (0..6).map(|i| inst(i as f32 + 1.0)).collect();
+        let draws = vec![
+            (draw(1, 0, 30, 0, 0, false), false),
+            (draw(1, 0, 30, 2, 0, false), false),
+            (draw(1, 0, 30, 4, 0, false), false),
+            (draw(1, 30, 12, 4, 0, false), false), // another section: its own draw
+            (draw(1, 0, 30, 5, 0, true), false),   // two-sided: other cull state
+            (draw(2, 0, 9, 1, 1, false), false),   // cutout: one draw, keeps its material
+            (draw(3, 0, 6, 3, 0, false), true),    // sky writer
+        ];
+        let before = insts.len();
+        let mut out = Vec::new();
+        batch(&draws, &mut insts, &mut out);
+        assert_eq!(insts.len(), before + 3, "one copy per instance of the 3-instance batch");
+        assert_eq!(out.len(), 5);
+        let one: Vec<_> = draws.iter().map(|&(d, s)| (d, s, 1)).collect();
+        assert_eq!(expand(&out, &insts), expand(&one, &insts));
+        let first_sky = out.iter().position(|o| o.1).unwrap();
+        assert!(out[first_sky..].iter().all(|o| o.1), "every sky draw after every other draw");
+        let cut = out.iter().find(|o| o.0.key.blend == 1).unwrap().0;
+        assert_eq!((cut.mat, cut.key.shader, cut.instance), (3, 7, 1));
+        for (i, g) in insts[before..].iter().enumerate() {
+            assert_eq!(g.model[0] as u32, [1, 3, 5][i], "the copies are the batched instances, bit for bit");
+        }
+    }
+
+    #[test]
+    fn no_sky_writer_means_no_draws() {
+        let mut insts: Vec<GpuInstance> = (0..2).map(|i| inst(i as f32)).collect();
+        let draws = vec![(draw(1, 0, 30, 0, 0, false), false), (draw(1, 0, 30, 1, 0, false), false)];
+        let mut out = vec![(draw(9, 0, 3, 0, 0, false), true, 1)];
+        batch(&draws, &mut insts, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(insts.len(), 2);
     }
 }

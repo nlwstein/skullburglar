@@ -611,6 +611,8 @@ pub struct Renderer {
     god_depth: Option<Rt>,
     god_coverage: god_mask::Coverage,
     god_draws: Vec<(Draw, bool)>,
+    /// `god_draws` batched for the mask pass (`god_mask::batch`): (draw, writes sky, instance count).
+    god_batches: Vec<(Draw, bool, u32)>,
     /// W4: the graded scene (full res), when the level's MaterialEffect grade isn't the identity.
     graded: Option<Rt>,
     /// B-273: a copy of the HDR target taken before the sprite pass, for DestColor particle materials (the QTE ring).
@@ -1019,6 +1021,7 @@ impl Renderer {
                 god_depth: None,
                 god_coverage,
                 god_draws: Vec::new(),
+                god_batches: Vec::new(),
                 graded: None,
                 destc: None,
                 near: 5.0,
@@ -2502,6 +2505,7 @@ impl Renderer {
             let k = dr.key;
             (*sky, k.blend, k.skin, k.two_sided, k.mirrored, if k.blend == 1 { k.shader } else { 0 }, dr.mesh)
         });
+        self.batch_god_draws();
         self.laps.lap("build_insts");
         self.fix_draws(grey);
         self.laps.lap("build_fix_draws");
@@ -2739,7 +2743,8 @@ impl Renderer {
                         l[0], l[1], l[2], 1.0 / l[3], l[4], l[5], l[6], l[7], l[12]
                     );
                 }
-                let skin_base = self.gpu_insts.len() - skin.insts.len();
+                // `spheres`, not `gpu_insts`: the god-ray mask's batched instance copies follow the skinned instances.
+                let skin_base = self.spheres.len() - skin.insts.len();
                 for (k, si) in skin.insts.iter().enumerate() {
                     let ii = skin_base + k;
                     let (c, r) = self.spheres[ii];
@@ -3941,7 +3946,7 @@ impl Renderer {
                     let god_rt = self.god.as_ref().unwrap();
                     if god_on {
                         if !leg_arm {
-                            self.record_god_mask(cmd, set0);
+                            self.record_god_mask(cmd, set0, ab_flags.unwrap_or(0));
                         }
                         barrier(frag, cao, &[to_att(god_rt.image)]);
                         pass(god_rt.view, catt_layout, full(GOD_GRID, GOD_GRID), p_god, ps[POST_PASSES - 1]);
