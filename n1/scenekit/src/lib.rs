@@ -114,6 +114,8 @@ pub struct MeshDesc<'a> {
     pub normals: &'a [[f32; 3]],
     pub tangents: &'a [[f32; 4]],
     pub uv1: &'a [[f32; 2]],
+    pub uv2: &'a [[f32; 2]],
+    pub lm_uv: &'a [[f32; 2]],
     /// Bytes in file order (A, R, G, B).
     pub colors: &'a [[u8; 4]],
     pub indices: &'a [u32],
@@ -136,6 +138,7 @@ pub struct Instance {
     pub mat_count: u32,
     /// Light environment index in the frame's lighting (`n1_set_lighting`), or NONE.
     pub env: u32,
+    pub scene_info: u32,
 }
 
 /// Interleaved vertex as both backends upload it.
@@ -423,10 +426,15 @@ pub trait Backend {
     fn free_light(&mut self, _id: u32) {}
     fn add_mesh(&mut self, m: &MeshDesc) -> u32;
     fn add_light(&mut self, colors: &[[f32; 3]]) -> u32;
-    /// A component's full baked light; `lightmaps` are texture ids for `ComponentLight::Map` (NONE = missing). The
-    /// default keeps the old per-vertex colour path: directional light averaged to one colour, lightmaps dropped.
-    fn add_component_light(&mut self, l: &assetdb::ComponentLight, lightmaps: [u32; 3]) -> u32 {
-        let _ = lightmaps;
+    /// Baked light and cached light masks for one component. Texture ids of NONE mean no texture.
+    /// The default backend only handles per-vertex colour.
+    fn add_component_light(
+        &mut self,
+        light: Option<&assetdb::ComponentLight>,
+        _lightmaps: [u32; 3],
+        _shadows: &[(&assetdb::ShadowMap, u32)],
+    ) -> u32 {
+        let Some(l) = light else { return NONE };
         match l {
             assetdb::ComponentLight::Legacy(c) => self.add_light(c),
             assetdb::ComponentLight::Dir { words, scale } => {

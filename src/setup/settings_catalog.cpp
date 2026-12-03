@@ -44,6 +44,9 @@ std::vector<Setting> SettingsCatalog() {
                "Smooths jagged edges on the 3D scene; the HUD and text are not touched. SMAA is the cleanest; FXAA is "
                "the cheapest and a little softer. Requires the new renderer.",
                {{"off", "Off"}, {"fxaa", "FXAA (fast)"}, {"smaa", "SMAA (cleaner)"}}});
+  add(LauncherPage::kGraphics, "Image quality", {"anisotropic_filtering", "", "Anisotropic filtering",
+               "Keeps textures sharp at grazing angles. The game's setting is 4x. Requires the new renderer.",
+               {{"0", "Off"}, {"2", "2x"}, {"4", "4x (original)"}, {"8", "8x"}, {"16", "16x"}}});
   add(LauncherPage::kGraphics, "Image quality", {"sharpening", "", "Sharpening",
                "Brings back the crispness that anti-aliasing and a lower resolution take away. 0 is off. Edges that "
                "are already sharp change little. Requires the new renderer.", {}});
@@ -53,6 +56,8 @@ std::vector<Setting> SettingsCatalog() {
   add(LauncherPage::kGraphics, "Image quality", {"ambient_occlusion_strength", "", "AO strength",
                "Darkens contact shading without changing its radius. 3.0 is the default.", {}});
   s.back().slider_min = 0, s.back().slider_max = 6, s.back().slider_linear = true;
+  add(LauncherPage::kGraphics, "Image quality", {"high_character_shadows", "", "HQ Character Shadows",
+               "Finer shadow maps and smoother self-shadows on characters. Requires the new renderer.", {}});
   // Page Graphics: Performance
   add(LauncherPage::kGraphics, "Performance", {"framerate_limit", "", "Frame rate limit",
                "30 plays at a steady 30 fps: choose it if the game feels jumpy because your computer can't hold 60. "
@@ -117,6 +122,10 @@ std::vector<Setting> SettingsCatalog() {
   add(LauncherPage::kGame, "Effects", {"motion_blur", "", "Motion blur",
                "The smear when the camera turns or things move fast. Off keeps every other effect.",
                {}});
+  add(LauncherPage::kGame, "Effects", {"bloom", "", "Bloom",
+               "Glow around bright parts of the scene. Requires the new renderer.", {}});
+  add(LauncherPage::kGame, "Effects", {"depth_of_field", "", "Depth of field",
+               "Blurs parts of the scene outside the game's focus distance. Requires the new renderer.", {}});
   add(LauncherPage::kGame, "Effects", {"screen_shake", "", "Screen shake",
                "How much the camera shakes from explosions, gunfire and hits, as a share of the game's own. 100% is "
                "as shipped; 0% turns it off.",

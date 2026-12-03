@@ -1,7 +1,7 @@
 //! B-187: the Vulkan side of the SpeedTree trees. One vertex/index buffer per captured asset, one storage buffer of
 //! 288-byte instances per frame slot, drawn inside the scene pass (they test and write depth like geometry) with the
-//! renderer's shared light-word buffer for the trees' baked vertex light. Set 0: globals, instances, light words;
-//! set 1 (per asset material): diffuse texture and sampler.
+//! renderer's shared light-word buffer for the trees' baked vertex light. Set 0: globals, instances, light words and
+//! sampler. Set 1 holds the diffuse texture for each material.
 
 use super::*;
 use crate::particles::{PFrame, tex_desc};
@@ -74,10 +74,11 @@ impl TGpu {
                 b(0, vk::DescriptorType::UNIFORM_BUFFER, vf),
                 b(1, vk::DescriptorType::STORAGE_BUFFER, vk::ShaderStageFlags::VERTEX),
                 b(2, vk::DescriptorType::STORAGE_BUFFER, vk::ShaderStageFlags::VERTEX),
+                b(3, vk::DescriptorType::SAMPLER, fr),
             ];
             let g_layout =
                 device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&g), None)?;
-            let m = [b(0, vk::DescriptorType::SAMPLED_IMAGE, fr), b(1, vk::DescriptorType::SAMPLER, fr)];
+            let m = [b(0, vk::DescriptorType::SAMPLED_IMAGE, fr)];
             let m_layout =
                 device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&m), None)?;
             let ls = [g_layout, m_layout];
@@ -169,23 +170,11 @@ impl Renderer {
                 image_view: self.tex_view(id, TEX_GREY),
                 image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             }];
-            let smp = [vk::DescriptorImageInfo {
-                sampler: self.sampler,
-                image_view: vk::ImageView::null(),
-                image_layout: vk::ImageLayout::UNDEFINED,
-            }];
-            let writes = [
-                vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .dst_binding(0)
-                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-                    .image_info(&img),
-                vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .dst_binding(1)
-                    .descriptor_type(vk::DescriptorType::SAMPLER)
-                    .image_info(&smp),
-            ];
+            let writes = [vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .image_info(&img)];
             unsafe { self.device.update_descriptor_sets(&writes, &[]) };
             sets[k] = set;
         }
@@ -308,7 +297,9 @@ impl Renderer {
     }
 
     /// Writes this frame's globals and instances into the slot's tree buffer and its descriptor set.
-    pub(super) fn tg_stage(&mut self, si: usize, tf: &TFrame, g: &crate::light::Globals, pf: &PFrame) -> Result<()> {
+    pub(super) fn tg_stage(
+        &mut self, si: usize, tf: &TFrame, g: &crate::light::Globals, pf: &PFrame, sampler: vk::Sampler,
+    ) -> Result<()> {
         if tf.calls.is_empty() {
             return Ok(());
         }
@@ -359,6 +350,7 @@ impl Renderer {
         let ub = [vk::DescriptorBufferInfo { buffer, offset: 0, range: std::mem::size_of::<TGlobals>() as u64 }];
         let sb = [vk::DescriptorBufferInfo { buffer, offset: T_BASE, range: ib.len().max(16) as u64 }];
         let lb = [vk::DescriptorBufferInfo { buffer: self.light.buffer, offset: 0, range: vk::WHOLE_SIZE }];
+        let smp = [vk::DescriptorImageInfo { sampler, ..Default::default() }];
         let writes = [
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
@@ -375,6 +367,11 @@ impl Renderer {
                 .dst_binding(2)
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .buffer_info(&lb),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(3)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .image_info(&smp),
         ];
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
         Ok(())

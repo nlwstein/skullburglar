@@ -5,9 +5,9 @@
 //! Set layout (the matdef source declares material = group 1, lightmap = group 2; they are swapped here so the
 //! fixed-layout lightmap set comes before the per-ntex material set and stays bound across pipeline layouts):
 //! - set 0: globals, instances, light words, dynamic lights, per-instance light ids, light environments, bones,
-//!   B-189 shadows (7), shadow depth maps (8) and their comparison sampler (9)
+//!   shadows (7..9), scene depth (10), material sampler (11)
 //! - set 1: lightmap coefficient textures 0..2 + sampler (binding 3)
-//! - set 2: material sampler (0), parameters (1), textures (2..)
+//! - set 2: material parameters (1), textures (2..)
 
 use anyhow::{Result, anyhow};
 use matdef::codegen::Compiled;
@@ -42,6 +42,7 @@ fn vs_skin(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2
         o.tan = vec4<f32>(normalize(cross(a, n)), 1.0);
     }
     o.uv = vec4<f32>(uv, uv);
+    o.uv2_lm = vec4<f32>(uv, 0.0, 0.0);
     o.vcol = vec4<f32>(1.0);
     o.l0 = vec3<f32>(0.0); o.l1 = vec3<f32>(0.0); o.l2 = vec3<f32>(0.0);
     o.inst = ii;
@@ -61,6 +62,51 @@ struct Shadow { vp: mat4x4<f32>, pos: vec4<f32>, col: vec4<f32>, par: vec4<f32>,
 @group(0) @binding(7) var<storage, read> shadows: array<Shadow>;
 @group(0) @binding(8) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(9) var shadow_cmp: sampler_comparison;
+
+const SHADOW_RING = array<vec2<f32>, 8>(
+    vec2<f32>(1.0, 0.0), vec2<f32>(0.70711, 0.70711),
+    vec2<f32>(0.0, 1.0), vec2<f32>(-0.70711, 0.70711),
+    vec2<f32>(-1.0, 0.0), vec2<f32>(-0.70711, -0.70711),
+    vec2<f32>(0.0, -1.0), vec2<f32>(0.70711, -0.70711),
+);
+
+// Golden angle disk samples in shadow texels. Kept fixed as the camera moves.
+// https://www.4rknova.com/blog/2017/01/01/vogel
+const SHADOW_DISK = array<vec2<f32>, 32>(
+    vec2<f32>(0.12500, 0.00000), vec2<f32>(-0.15965, 0.14625),
+    vec2<f32>(0.02444, -0.27844), vec2<f32>(0.20122, 0.26246),
+    vec2<f32>(-0.36927, -0.06532), vec2<f32>(0.34980, -0.22252),
+    vec2<f32>(-0.11700, 0.43524), vec2<f32>(-0.22314, -0.42963),
+    vec2<f32>(0.48412, 0.17680), vec2<f32>(-0.50364, 0.20790),
+    vec2<f32>(0.24279, -0.51882), vec2<f32>(0.17941, 0.57200),
+    vec2<f32>(-0.54076, -0.31338), vec2<f32>(0.63437, -0.13946),
+    vec2<f32>(-0.38715, 0.55068), vec2<f32>(-0.08944, -0.69020),
+    vec2<f32>(0.54907, 0.46276), vec2<f32>(-0.73888, 0.03055),
+    vec2<f32>(0.53896, -0.53633), vec2<f32>(-0.03606, 0.77979),
+    vec2<f32>(-0.51282, -0.61453), vec2<f32>(0.81236, 0.10930),
+    vec2<f32>(-0.68831, 0.47891), vec2<f32>(0.18809, -0.83606),
+    vec2<f32>(0.43503, 0.75919), vec2<f32>(-0.85045, -0.27132),
+    vec2<f32>(0.82610, -0.38168), vec2<f32>(-0.35789, 0.85516),
+    vec2<f32>(-0.31941, -0.88803), vec2<f32>(0.84991, 0.44669),
+    vec2<f32>(-0.94403, 0.24884), vec2<f32>(0.53660, -0.83453),
+);
+
+fn character_shadow_pcf(uv: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, texel: f32, layer: i32, depth: f32) -> f32 {
+    let radius = 3.0 * texel;
+    var edge = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        edge += textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + radius * SHADOW_RING[i], lo, hi), layer, depth);
+    }
+    // High branching PCF: refined mixed coverage.
+    // Checks the center too since a thin caster can fit inside the ring.
+    edge = (edge + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv, lo, hi), layer, depth)) / 9.0;
+    if (edge <= 0.0 || edge >= 1.0) { return edge; }
+    var coverage = 0.0;
+    for (var i = 0u; i < 32u; i++) {
+        coverage += textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + radius * SHADOW_DISK[i], lo, hi), layer, depth);
+    }
+    return mix(edge, coverage / 32.0, 0.7);
+}
 
 fn shadow_mod(ii: u32, wpos: vec3<f32>, n: vec3<f32>, fp: vec2<f32>) -> vec3<f32> {
     var m = vec3<f32>(1.0);
@@ -102,11 +148,16 @@ fn shadow_mod(ii: u32, wpos: vec3<f32>, n: vec3<f32>, fp: vec2<f32>) -> vec3<f32
         let layer = i32(misc.x);
         let lo = vec2<f32>(0.5 * rt);
         let hi = vec2<f32>(sc - 0.5 * rt);
-        var lit = textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(-rt, -rt), lo, hi), layer, r);
-        lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(rt, -rt), lo, hi), layer, r);
-        lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(-rt, rt), lo, hi), layer, r);
-        lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(rt, rt), lo, hi), layer, r);
-        lit = lit * 0.25;
+        var lit: f32;
+        if ((bits & (1u << (k + 16u))) != 0u) {
+            lit = character_shadow_pcf(uv, lo, hi, rt, layer, r);
+        } else {
+            lit = textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(-rt, -rt), lo, hi), layer, r);
+            lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(rt, -rt), lo, hi), layer, r);
+            lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(-rt, rt), lo, hi), layer, r);
+            lit = lit + textureSampleCompareLevel(shadow_map, shadow_cmp, clamp(uv + vec2<f32>(rt, rt), lo, hi), layer, r);
+            lit = lit * 0.25;
+        }
         let mm = vec3<f32>(1.0) - dark;
         m = m * mix(mm, vec3<f32>(1.0), pow(lit, col.w));
     }
@@ -126,6 +177,7 @@ struct Instance {
     sc1: vec4<f32>,
     sc2: vec4<f32>,
     lm_xf: vec4<f32>,
+    cached_shadow: vec4<u32>,
 };
 struct Shadow { vp: mat4x4<f32>, pos: vec4<f32>, col: vec4<f32>, par: vec4<f32>, misc: vec4<f32>, rect: vec4<f32> };
 struct Pc { k: u32 };
@@ -162,11 +214,21 @@ pub fn scene_source(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> Strin
 pub fn scene_source_ab(c: &Compiled, f: ShaderFlags, sample_shading: bool, ab: bool) -> String {
     let mut s = crate::ab::scene_text_with(&assemble(c, f, sample_shading), ab)
         .replace(matdef::shader::SHADOW_STUB, SHADOW_WGSL)
+        .replace("@group(1) @binding(0) var smp: sampler;", "@group(0) @binding(11) var smp: sampler;")
         .replace("@group(1)", "@group(9)")
         .replace("@group(2)", "@group(1)")
         .replace("@group(9)", "@group(2)");
+    // `BOTS_N1_UVATTR_ALL=1`: every draw reads the material UV sets, as before the fetch was limited to materials that use them.
+    if std::env::var("BOTS_N1_UVATTR_ALL").is_ok_and(|v| v == "1") {
+        s = s.replace("if ((false)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);", "if ((true)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+    }
     s.push_str(&SKIN_WGSL.replace("{{SKIN_TANGENT}}", if skin_tangent_enabled() { "true" } else { "false" }));
     s
+}
+
+pub fn particle_source(c: &scenefmt::particles::matprog::Compiled, mesh: bool) -> String {
+    scenefmt::particles::shader::module_source(c, mesh)
+        .replace("@group(1) @binding(8) var samp: sampler;", "@group(0) @binding(3) var samp: sampler;")
 }
 
 /// W4: the game's post chain (grade, DOF + bloom, gamma 2.2) and the gamma-only copy for the low-end path.
@@ -373,7 +435,7 @@ mod tests {
     /// sprite and the mesh variant, and the B-229 sRGB-view variant still compiles.
     #[test]
     fn particle_pwl_raw_compiles() {
-        use scenefmt::particles::{matprog, shader};
+        use scenefmt::particles::matprog;
         let mat = serde_json::json!({
             "props": {"BlendMode": "BLEND_Translucent", "EmissiveColor": {"Expression": {"obj": 1}}},
             "expressions": {"1": {"class": "MaterialExpressionParticleSubUV", "props": {"Texture": {"path": "Pkg.Fire"}}}}
@@ -381,10 +443,28 @@ mod tests {
         for raw in [true, false] {
             let c = matprog::compile_with(&mat, &|_| matprog::TexInfo { unpack: None, pwl: true, raw, clamp: 0 });
             for mesh in [false, true] {
-                let src = shader::module_source(&c, mesh);
+                let src = particle_source(&c, mesh);
                 assert_eq!(src.contains("xe_pwl_raw(textureSample"), raw);
                 spirv(&src).unwrap();
             }
+        }
+    }
+
+    /// The scene module has a fragment entry with the cached static light code (`fs`) and one without (`fs_nomask`), and
+    /// splitting it keeps either alone; the A/B text (`litpipe`, `litloop`) still compiles.
+    #[test]
+    fn scene_has_both_fragment_entries() {
+        let grey = MatDef { diffuse_const: Some([0.6, 0.6, 0.6, 1.0]), ..Default::default() };
+        let c = matdef::codegen::compile(&grey, &[]);
+        let f = ShaderFlags::new(false, false, false, 330);
+        let w = spirv(&scene_source_ab(&c, f, false, false)).unwrap();
+        let names = |w: &[u32]| entry_points(w).into_iter().map(|e| e.1).collect::<Vec<_>>();
+        let e = names(&w);
+        for name in ["vs", "vs_skin", "fs", "fs_nomask"] {
+            assert!(e.iter().any(|x| x == name), "{name} in {e:?}");
+        }
+        for name in ["fs", "fs_nomask"] {
+            assert_eq!(names(&keep_entry(&w, name)), vec![name.to_string()]);
         }
     }
 
@@ -437,6 +517,29 @@ mod tests {
         let probed = leg.replacen("    if (p.c.z < 0.5) {\n        // sRGB targets encode on write", "    if ((ab_pc.flags & 1024u) != 0u) { g = g; }\n    if (p.c.z < 0.5) {\n        // sRGB targets encode on write", 1);
         assert_ne!(probed, leg, "the anchor line moved in post_legacy.wgsl");
         assert!(!include_str!("post.wgsl").contains("1024u"));
+    }
+
+    /// The vertex shader reads the material UV sets 1 and 2 (the second vertex attribute) only for materials whose body uses
+    /// them; every other draw skips the fetch.
+    #[test]
+    fn material_uv_sets_are_fetched_only_when_used() {
+        let mk = |set: u32| {
+            let def = MatDef {
+                textures: vec![TexRef { path: "a".into(), normal: false }],
+                nodes: vec![Node::TexCoord { set, u: 1.0, v: 1.0 }, Node::Tex { tex: 0, uv: Some(0) }],
+                diffuse: Some(1),
+                ..Default::default()
+            };
+            scene_source(&matdef::codegen::compile(&def, &[None]), ShaderFlags::new(false, false, false, 330), false)
+        };
+        for set in [0, 1, 2] {
+            let src = mk(set);
+            spirv(&src).unwrap();
+            let on = src.contains("if ((true)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+            let off = src.contains("if ((false)) {\n        o.uv = vec4<f32>(uv0, uv_sets.xy);");
+            assert_eq!(on, set > 0, "set {set}");
+            assert_eq!(off, set == 0, "set {set}");
+        }
     }
 
     #[test]

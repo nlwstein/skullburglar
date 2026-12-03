@@ -13,7 +13,8 @@ use std::ffi::{CStr, c_char};
 
 /// 2 (B-205): `FeedLight` carries the shadow light's fields (104 bytes, was 80).
 /// 3 (B-266): `FeedBin::params`, the post materials' live scalar parameters. A version 2 feed still decodes (no params).
-pub const VERSION: u32 = 3;
+/// 4: light GUIDs for joining live lights with their cooked static shadow maps.
+pub const VERSION: u32 = 4;
 /// The oldest version `decode` reads.
 pub const MIN_VERSION: u32 = 2;
 pub const NONE: u32 = u32::MAX;
@@ -170,23 +171,29 @@ pub struct FeedParam {
     pub value: f32,
 }
 
-/// What `n1_set_feed_bin` takes. Pointers are valid for the call only.
+// Keep the version 2 prefix separate so older callers never need a reference to the longer struct.
 #[repr(C)]
-pub struct FeedBin {
+struct FeedBinV2 {
     pub version: u32,
     pub flags: u32,
     pub light_count: u32,
     pub path_count: u32,
     pub sh_count: u32,
-    /// Version 3: the number of `params` (sent with `FLAG_FOG_POST`). Version 2 called it `reserved` (0).
+    // Number of `params` in a version 3 or later feed. Reserved in version 2.
     pub param_count: u32,
     pub lights: *const FeedLight,
     pub paths: *const *const c_char,
     pub sh: *const f32,
     pub fog: FeedFog,
     pub post: FeedPost,
-    /// Version 3 only: a version 2 host's struct ends before this field, so `decode` reads it only for version 3.
-    pub params: *const FeedParam,
+}
+
+/// What `n1_set_feed_bin` takes. Pointers are valid for the call only.
+#[repr(C)]
+pub struct FeedBin {
+    base: FeedBinV2,
+    params: *const FeedParam,     // version 3
+    light_guids: *const [u32; 4], // version 4
 }
 
 const _: () = {
@@ -305,12 +312,21 @@ pub struct Decoded {
 }
 
 /// # Safety
-/// `b`'s pointers must be valid for their counts, and `paths` entries NUL-terminated strings.
-pub unsafe fn decode(b: &FeedBin) -> Result<Decoded, String> {
-    if !(MIN_VERSION..=VERSION).contains(&b.version) {
-        return Err(format!("feed version {}, expected {MIN_VERSION}..{VERSION}", b.version));
+/// `feed` must be aligned and valid for the declared version. Its pointers must be valid for
+/// their counts, and its paths must be NUL-terminated.
+pub unsafe fn decode(feed: *const FeedBin) -> Result<Decoded, String> {
+    let version = unsafe { feed.cast::<u32>().read() };
+    if !(MIN_VERSION..=VERSION).contains(&version) {
+        return Err(format!("feed version {version}, expected {MIN_VERSION}..{VERSION}"));
     }
+    let b = unsafe { &*feed.cast::<FeedBinV2>() };
     let lights = arr(b.lights, b.light_count);
+    let guids = if version >= 4 {
+        let guids = unsafe { std::ptr::addr_of!((*feed).light_guids).read() };
+        arr(guids, b.light_count)
+    } else {
+        &[]
+    };
     let paths: Vec<String> = arr(b.paths, b.path_count)
         .iter()
         .map(|&p| if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() })
@@ -324,7 +340,7 @@ pub unsafe fn decode(b: &FeedBin) -> Result<Decoded, String> {
         .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
         .unwrap_or_default();
     let mut sky_n = 0usize;
-    for l in lights {
+    for (i, l) in lights.iter().enumerate() {
         let kind = match l.kind {
             KIND_POINT => Kind::Point,
             KIND_SPOT => Kind::Spot,
@@ -345,6 +361,7 @@ pub unsafe fn decode(b: &FeedBin) -> Result<Decoded, String> {
         out.push(Light {
             kind,
             name: String::new(),
+            guid: guids.get(i).copied().unwrap_or_default(),
             env: if l.env == NONE { None } else { path(l.env) },
             enabled: l.flags & LF_ENABLED != 0,
             color: l.color,
@@ -386,9 +403,8 @@ pub unsafe fn decode(b: &FeedBin) -> Result<Decoded, String> {
         extinction: b.fog.extinction,
     });
     let mut post = if has_fog_post { decode_post(&b.post, path) } else { PostFeed::default() };
-    if has_fog_post && b.version >= 3 && b.post.material_effect != NONE {
-        // Read through a raw pointer: the field is past the end of a version 2 host's struct.
-        let params = unsafe { std::ptr::addr_of!(b.params).read_unaligned() };
+    if has_fog_post && version >= 3 && b.post.material_effect != NONE {
+        let params = unsafe { std::ptr::addr_of!((*feed).params).read() };
         post.material_params = decode_params(b.post.material_effect, arr(params, b.param_count.min(256)), path);
     }
     Ok(Decoded { frame: Frame::assemble(out, fog, post), has_fog_post })
@@ -456,14 +472,14 @@ mod tests {
 
     #[test]
     fn layouts() {
-        assert_eq!(size_of::<FeedBin>(), 24 + 24 + 44 + 180 + 8);
+        assert_eq!(size_of::<FeedBin>(), 24 + 24 + 44 + 180 + 16);
     }
 
     #[test]
     fn roundtrip_matches_json_semantics() {
         let json = r#"{"lights":[
           {"class":"DirectionalLightComponent","props":{"LightToWorld":[1,0,0,0, 0,1,0,0, 0.3,0.2,-0.9,0, 0,0,0,1],"Brightness":2,"LightColor":[255,128,0,255],"bEnabled":true,"CastDynamicShadows":true,"LightingChannels":{"Static":true,"Dynamic":true}}},
-          {"class":"PointLightComponent","props":{"LightToWorld":[1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,30,1],"Brightness":1.5,"LightColor":[10,20,30,255],"bEnabled":true,"Radius":500,"FalloffExponent":2,"LightEnvironment":"A.B.DynamicLightEnvironmentComponent_3","LightingChannels":{"Static":false,"Dynamic":true},"CastShadows":true,"LightShadowMode":"LightShadow_Modulate","ModShadowColor":[0.6437,0.6242,0.6226,1],"ModShadowFadeoutExponent":4,"ShadowFalloffExponent":1.5,"MinShadowFalloffRadius":423}}
+          {"class":"PointLightComponent","props":{"LightToWorld":[1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,30,1],"Brightness":1.5,"LightColor":[10,20,30,255],"bEnabled":true,"Radius":500,"FalloffExponent":2,"LightEnvironment":"A.B.DynamicLightEnvironmentComponent_3","LightGuid":{"A":1,"B":2,"C":3,"D":-559038737},"LightingChannels":{"Static":false,"Dynamic":true},"CastShadows":true,"LightShadowMode":"LightShadow_Modulate","ModShadowColor":[0.6437,0.6242,0.6226,1],"ModShadowFadeoutExponent":4,"ShadowFalloffExponent":1.5,"MinShadowFalloffRadius":423}}
         ],"fog":[{"class":"HeightFogComponent","props":{"bEnabled":true,"LightColor":[200,210,220,255],"LightBrightness":0.5,"Density":0.001,"Height":100,"StartDistance":10,"ExtinctionDistance":9000}}],
         "post":{"chain":[{"class":"SfUberPostProcessEffect","props":{"BloomScale":0.7,"BloomThreshold":0.9,"BloomKernelSize":12,"BlurKernelSize":14,"UseDifferentKernelForBloom":true,"FalloffExponent":2.5,"MaxNearBlurAmount":0.8,"MaxFarBlurAmount":0.9,"FocusInnerRadius":1500,"FocusDistance":300}}],"current":{"LastSettings":{"bEnableColourBalanceEffect":true,"ColourBalance_Shadows":[255,200,200,255],"ColourBalance_Midtones":[255,255,255,255],"ColourBalance_Highlights":[250,250,250,255],"bEnableToneMappingEffect":true,"ToneMapping_BrightnessScale":1.2}}}}"#;
         let jf = Frame::from_json(json).unwrap();
@@ -515,30 +531,35 @@ mod tests {
         post.flags |= PF_UBER_DIFF_KERNEL;
         post.balance = [255.0, 200.0, 200.0, 255.0, 255.0, 255.0, 250.0, 250.0, 250.0];
         post.tone_scale = 1.2;
+        let light_guids = [[0; 4], [1, 2, 3, 0xdeadbeef]];
         let bin = FeedBin {
-            version: VERSION,
-            flags: FLAG_FOG_POST,
-            light_count: 2,
-            path_count: 1,
-            sh_count: 0,
-            param_count: 0,
-            lights: lights.as_ptr(),
-            paths: pp.as_ptr(),
-            sh: std::ptr::null(),
-            fog: FeedFog {
-                present: 1,
-                color: [200.0 / 255.0 * 0.5, 210.0 / 255.0 * 0.5, 220.0 / 255.0 * 0.5],
-                light_color: [200.0 / 255.0, 210.0 / 255.0, 220.0 / 255.0],
-                density: 0.001,
-                height: 100.0,
-                start: 10.0,
-                extinction: 9000.0,
+            base: FeedBinV2 {
+                version: VERSION,
+                flags: FLAG_FOG_POST,
+                light_count: 2,
+                path_count: 1,
+                sh_count: 0,
+                param_count: 0,
+                lights: lights.as_ptr(),
+                paths: pp.as_ptr(),
+                sh: std::ptr::null(),
+                fog: FeedFog {
+                    present: 1,
+                    color: [200.0 / 255.0 * 0.5, 210.0 / 255.0 * 0.5, 220.0 / 255.0 * 0.5],
+                    light_color: [200.0 / 255.0, 210.0 / 255.0, 220.0 / 255.0],
+                    density: 0.001,
+                    height: 100.0,
+                    start: 10.0,
+                    extinction: 9000.0,
+                },
+                post,
             },
-            post,
             params: std::ptr::null(),
+            light_guids: light_guids.as_ptr(),
         };
         let d = unsafe { decode(&bin) }.unwrap();
         assert!(d.has_fog_post);
+        assert_eq!(d.frame.envs[0].point.as_ref().unwrap().guid, light_guids[1]);
         let diffs = diff_frames(&jf, &d.frame, 1e-5);
         assert!(diffs.is_empty(), "{diffs:#?}");
     }
@@ -588,27 +609,30 @@ mod tests {
         let params = [FeedParam { material: 1, name: 2, value: 0.75 }];
         let post = FeedPost { present: 1, material_effect: 0, flags: 2 << PF_MATERIALS_SHIFT, ..Default::default() };
         let mut bin = FeedBin {
-            version: VERSION,
-            flags: FLAG_FOG_POST,
-            light_count: 0,
-            path_count: 3,
-            sh_count: 0,
-            param_count: 1,
-            lights: std::ptr::null(),
-            paths: pp.as_ptr(),
-            sh: std::ptr::null(),
-            fog: FeedFog::default(),
-            post,
+            base: FeedBinV2 {
+                version: 3,
+                flags: FLAG_FOG_POST,
+                light_count: 0,
+                path_count: 3,
+                sh_count: 0,
+                param_count: 1,
+                lights: std::ptr::null(),
+                paths: pp.as_ptr(),
+                sh: std::ptr::null(),
+                fog: FeedFog::default(),
+                post,
+            },
             params: params.as_ptr(),
+            light_guids: std::ptr::null(),
         };
         let d = unsafe { decode(&bin) }.unwrap();
         assert_eq!(d.frame.post.param("C1HUD.SlowmoEffect_MatInst", "PARAMAmount"), Some(0.75));
-        bin.version = 2;
-        bin.param_count = 0;
-        let d = unsafe { decode(&bin) }.unwrap();
+        bin.base.version = 2;
+        bin.base.param_count = 0;
+        let d = unsafe { decode(std::ptr::from_ref(&bin.base).cast()) }.unwrap();
         assert!(d.frame.post.material_params.is_empty());
         assert_eq!(d.frame.post.material_effects.len(), 2);
-        bin.version = 1;
+        bin.base.version = 1;
         assert!(unsafe { decode(&bin) }.is_err());
     }
 }

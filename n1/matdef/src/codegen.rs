@@ -148,7 +148,7 @@ pub fn compile_addr(
             }
             Node::TexCoord { set, u, v: vv } => {
                 let k = p([*u, *vv, 0.0, 0.0]);
-                (format!("vec4<f32>(fi.uv{} * mp.c[{k}].xy, 0.0, 0.0)", (*set).min(1)), 2)
+                (format!("vec4<f32>(fi.uv{} * mp.c[{k}].xy, 0.0, 0.0)", (*set).min(2)), 2)
             }
             Node::VColor => ("fi.vcol".into(), 4),
             Node::Add { a, b } => (format!("({} + {})", v(*a), v(*b)), nc[*a as usize].max(nc[*b as usize])),

@@ -182,6 +182,7 @@ impl Decals {
                     mat_offset: out_o.len() as u32,
                     mat_count: 1,
                     env: inst.env,
+                    scene_info: 0,
                 });
                 out_o.push(mat);
                 drawn += 1;
@@ -268,7 +269,9 @@ impl Decals {
             uvs: &out.uvs,
             normals: &out.normals,
             tangents: &out.tangents,
-            uv1: &out.uv1,
+            uv1: &[],
+            uv2: &[],
+            lm_uv: &out.lm_uv,
             colors: &[],
             indices: &out.indices,
             sections: &section,
@@ -353,12 +356,12 @@ fn norm(a: [f32; 3]) -> Option<[f32; 3]> {
     (l > 1e-12).then(|| [a[0] / l, a[1] / l, a[2] / l])
 }
 
-/// One clipped vertex: world position, world normal, UV1 and the vertex light's 12 bytes.
+/// One clipped vertex: world position, world normal, lightmap UV and the vertex light's 12 bytes.
 #[derive(Clone, Copy)]
 struct V {
     p: [f32; 3],
     n: [f32; 3],
-    uv1: [f32; 2],
+    lm_uv: [f32; 2],
     l: [f32; 12],
 }
 
@@ -368,7 +371,7 @@ fn lerp(a: &V, b: &V, t: f32) -> V {
     V {
         p: [f(a.p[0], b.p[0]), f(a.p[1], b.p[1]), f(a.p[2], b.p[2])],
         n: [f(a.n[0], b.n[0]), f(a.n[1], b.n[1]), f(a.n[2], b.n[2])],
-        uv1: [f(a.uv1[0], b.uv1[0]), f(a.uv1[1], b.uv1[1])],
+        lm_uv: [f(a.lm_uv[0], b.lm_uv[0]), f(a.lm_uv[1], b.lm_uv[1])],
         l,
     }
 }
@@ -379,7 +382,7 @@ struct Out {
     normals: Vec<[f32; 3]>,
     tangents: Vec<[f32; 4]>,
     uvs: Vec<[f32; 2]>,
-    uv1: Vec<[f32; 2]>,
+    lm_uv: Vec<[f32; 2]>,
     words: Vec<u32>,
     indices: Vec<u32>,
 }
@@ -472,7 +475,7 @@ impl<'a> Clip<'a> {
             V {
                 p: wp[i],
                 n: self.nrm(m.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0])),
-                uv1: m.uv1.get(i).copied().unwrap_or([0.0, 0.0]),
+                lm_uv: m.lm_uv.get(i).copied().unwrap_or([0.0, 0.0]),
                 l,
             }
         };
@@ -558,7 +561,7 @@ impl<'a> Clip<'a> {
         out.normals.push(n);
         out.tangents.push([t[0], t[1], t[2], sign]);
         out.uvs.push([u, w]);
-        out.uv1.push(v.uv1);
+        out.lm_uv.push(v.lm_uv);
         if words {
             for k in 0..3 {
                 let b: [u8; 4] = std::array::from_fn(|c| v.l[k * 4 + c].round().clamp(0.0, 255.0) as u8);
@@ -585,7 +588,9 @@ mod tests {
             radius: 300.0,
             tangents: Vec::new(),
             colors: Vec::new(),
-            uv1: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            uv1: Vec::new(),
+            uv2: Vec::new(),
+            lm_uv: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
         };
         let mut t = [0f32; 16];
         t[0] = 1.0;
@@ -593,7 +598,7 @@ mod tests {
         t[10] = 1.0;
         t[15] = 1.0;
         t[12] = 1000.0;
-        let inst = Instance { transform: t, mesh: 0, light: NONE, mat_offset: 0, mat_count: 0, env: NONE };
+        let inst = Instance { transform: t, mesh: 0, light: NONE, mat_offset: 0, mat_count: 0, env: NONE, scene_info: 0 };
         (m, inst)
     }
 

@@ -9,7 +9,7 @@ use crate::shaders;
 use crate::vkr::Renderer;
 use anyhow::{Result, anyhow};
 use assetdb::{AssetDb, MeshAsset, TexFmt, TextureAsset};
-use scenefmt::particles::{EmitterDraw, Kind, lock_sprite, matprog, push_particle, shader};
+use scenefmt::particles::{EmitterDraw, Kind, lock_sprite, matprog, push_particle};
 use scenekit::Blend;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, mpsc};
@@ -241,10 +241,10 @@ pub fn tex_info(db: &AssetDb, t: &str) -> matprog::TexInfo {
 fn compile_material(db: &AssetDb, path: &str) -> Result<(matprog::Compiled, PShaders)> {
     let j = db.particle_material_json(path).ok_or_else(|| anyhow!("no material graph"))?;
     let mut c = matprog::compile_with(&j, &|t| tex_info(db, t));
-    let sprite_spv = shaders::spirv(&shader::module_source(&c, false))?;
+    let sprite_spv = shaders::spirv(&shaders::particle_source(&c, false))?;
     // Mesh particles are drawn inside the opaque pass, where the depth buffer can't be sampled.
     c.soft = false;
-    let mesh_spv = shaders::spirv(&shader::module_source(&c, true))?;
+    let mesh_spv = shaders::spirv(&shaders::particle_source(&c, true))?;
     let blend = match c.blend {
         matprog::Blend::Opaque => Blend::Opaque,
         matprog::Blend::Masked => Blend::Masked,

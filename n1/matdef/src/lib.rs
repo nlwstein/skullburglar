@@ -120,7 +120,7 @@ pub struct MatDef {
     pub unsupported: Vec<String>,
     /// Uses vertex colour anywhere (mesh colour stream needed).
     pub uses_vcolor: bool,
-    /// Uses the second UV set (TexCoord set >= 1).
+    /// Uses a material UV set above UV0.
     pub uses_uv1: bool,
 }
 

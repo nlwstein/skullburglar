@@ -150,6 +150,8 @@ impl Buf {
 enum Garbage {
     Buffer(Buf),
     Image(vk::Image, vk::ImageView, Allocation),
+    /// The shadow atlas replaced by a larger one: image, every view of it, memory.
+    Atlas(vk::Image, Vec<vk::ImageView>, Allocation),
 }
 
 struct Tex {
@@ -200,6 +202,7 @@ struct Slot {
 /// `Coalesced.ini`). Its texture groups (`TEXTUREGROUP_*`) set no `MinMagFilter`/`MipFilter` of their own, so every
 /// group takes the engine default (anisotropic) and the same cap; no group is filtered differently.
 const GAME_MAX_ANISO: f32 = 4.0;
+const ANISO_OPTIONS: [u32; 5] = [0, 2, 4, 8, 16];
 
 /// Anisotropy for the material sampler: `BOTS_N1_ANISO` (`0`/`1` off, `2`..`16` the cap) or, unset or not a number,
 /// the game's own `GAME_MAX_ANISO`; limited to what the device offers. 0.0 means plain trilinear.
@@ -230,9 +233,13 @@ pub struct Target {
     pub rect: vk::Rect2D,
     pub clear: Option<[f32; 4]>,
     pub ambient_occlusion_strength: f32,
+    pub high_character_shadows: bool,
+    pub anisotropic_filtering: u32,
+    pub bloom: bool,
+    pub depth_of_field: bool,
 }
 
-/// Static vertex as the matdef shader reads it (60 bytes).
+/// Static vertex as the matdef shader reads it (76 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
@@ -240,11 +247,32 @@ pub struct Vertex {
     pub nrm: [f32; 3],
     pub tan: [f32; 4],
     pub uv0: [f32; 2],
-    pub uv1: [f32; 2],
+    /// Lightmap coordinates (always read).
+    pub lm_uv: [f32; 2],
     pub col: [u8; 4],
+    /// Material UV sets 1 and 2, read only by materials that sample them.
+    pub uv_sets: [f32; 4],
 }
 
-/// matdef `Instance` (144 bytes).
+/// Farthest vertex from `center`, never less than the cooked `radius`, padded by a relative 1e-4 for rounding.
+fn reach_radius(center: [f32; 3], radius: f32, positions: &[[f32; 3]]) -> f32 {
+    let far = positions
+        .iter()
+        .map(|p| ((p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2) + (p[2] - center[2]).powi(2)).sqrt())
+        .fold(0.0f32, f32::max);
+    radius.max(far) * 1.0001
+}
+
+/// Whether packed light `l` (Y-up position, `l[3]` = 1 / radius) can light any point of the sphere (`c`, `r`). Conservative:
+/// a light it rejects is farther than its radius from every point of the sphere by a margin, where the shader's point and
+/// spot terms are exactly zero (`x >= 1`).
+fn light_reaches(l: &[f32; lightfeed::pack::LIGHT_F32], c: [f32; 3], r: f32) -> bool {
+    let d = ((l[0] - c[0]).powi(2) + (l[1] - c[1]).powi(2) + (l[2] - c[2]).powi(2)).sqrt();
+    let rad = 1.0 / l[3];
+    !(d - r > rad * 1.001 + 1.0) || !d.is_finite() || !rad.is_finite()
+}
+
+/// matdef `Instance` (160 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuInstance {
@@ -255,6 +283,7 @@ pub struct GpuInstance {
     pub p2: u32,
     pub sc: [[f32; 4]; 3],
     pub lm_xf: [f32; 4],
+    pub cached_shadow: [u32; 4],
 }
 
 /// One skinned primitive's per-frame data, built by `skin.rs`.
@@ -291,6 +320,9 @@ struct MeshInfo {
     sections: Vec<SectionDesc>,
     center: [f32; 3],
     radius: f32,
+    /// The bounds radius made safe for light culling: at least the farthest vertex from `center` (the cooked radius is not
+    /// trusted to hold every vertex).
+    reach_radius: f32,
 }
 
 pub struct MatInfo {
@@ -329,6 +361,19 @@ enum LightInfo {
     },
     /// B-399: a static mesh with no baked light (`ComponentLight::Unbaked`): lit like a lightless object, with the sun.
     Unbaked,
+    NoBake,
+}
+
+// The Crib arena floor has five maps, the most on one component in the cooked game.
+const CACHED_SHADOWS: usize = 5;
+const SHADOW_WORDS: usize = 6;
+
+struct CachedShadows {
+    // Texture masks usually share the lightmap set. Only a receiver without a lightmap needs its own.
+    set: Option<vk::DescriptorSet>,
+    base: u32,
+    count: u32,
+    maps: Vec<([u32; 4], Option<usize>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -339,6 +384,8 @@ struct Key {
     mirrored: bool,
     skin: bool,
     soft: bool,
+    /// Draw with the `fs` entry (cached static lights reach the instance) instead of `fs_nomask`.
+    masks: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -529,7 +576,7 @@ pub struct Renderer {
     /// B-267: a wall clock for post materials that animate while the game is paused (the death screen).
     post_real0: std::time::Instant,
     pub pipe_pending: u32,
-    sampler: vk::Sampler,
+    material_samplers: [(f32, vk::Sampler); ANISO_OPTIONS.len()],
     lm_sampler: vk::Sampler,
     post_sampler: vk::Sampler,
     pools: Vec<vk::DescriptorPool>,
@@ -539,6 +586,7 @@ pub struct Renderer {
     skin_meshes: Vec<GpuMesh>,
     pub materials: Vec<MatInfo>,
     lights: Vec<LightInfo>,
+    cached_shadows: HashMap<u32, CachedShadows>,
     default_lm: vk::DescriptorSet,
     grey_mat: u32,
     light_cpu: Vec<u32>,
@@ -597,6 +645,7 @@ pub struct Renderer {
     gpu_insts: Vec<GpuInstance>,
     spheres: Vec<([f32; 3], f32)>,
     inst_env: Vec<u32>,
+    inst_receiver: Vec<u32>,
     /// B-277(e): per instance, draw the enemy outline.
     inst_outline: Vec<bool>,
     outline: Option<outline::Outline>,
@@ -770,16 +819,18 @@ impl Renderer {
             set0.push(b(9, vk::DescriptorType::SAMPLER, fr));
             // B-327: the scene depth, for materials with a soft edge (read in the read-only-depth pass).
             set0.push(b(10, vk::DescriptorType::SAMPLED_IMAGE, fr));
+            set0.push(b(11, vk::DescriptorType::SAMPLER, fr));
             let set0_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&set0),
                 None,
             )?;
-            let lm = [
+            let mut lm = vec![
                 b(0, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(1, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(2, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(3, vk::DescriptorType::SAMPLER, fr),
             ];
+            lm.extend((4..4 + CACHED_SHADOWS as u32).map(|i| b(i, vk::DescriptorType::SAMPLED_IMAGE, fr)));
             let lm_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&lm),
                 None,
@@ -815,17 +866,9 @@ impl Renderer {
             // The material sampler filters anisotropically like the Pre-1.0 renderer, which takes the level from the
             // game's fetch constants (`GAME_MAX_ANISO`); without it, ground seen at a grazing angle picks a blurry mip
             // and smears along the view direction (GitHub #45, #24). Lightmap and post samplers stay trilinear.
-            let aniso = aniso_level(
-                std::env::var("BOTS_N1_ANISO").ok().as_deref(),
-                instance.get_physical_device_features(ctx.physical_device).sampler_anisotropy == vk::TRUE,
-                instance.get_physical_device_properties(ctx.physical_device).limits.max_sampler_anisotropy,
-            );
-            n1log!(
-                log::INFO,
-                "summary: n1: texture filtering: {} (device maximum {}x)",
-                if aniso > 1.0 { format!("anisotropic {aniso}x") } else { "trilinear (no anisotropy)".to_string() },
-                instance.get_physical_device_properties(ctx.physical_device).limits.max_sampler_anisotropy
-            );
+            let aniso_override = std::env::var("BOTS_N1_ANISO").ok().filter(|v| v.trim().parse::<f32>().is_ok_and(f32::is_finite));
+            let aniso_supported = instance.get_physical_device_features(ctx.physical_device).sampler_anisotropy == vk::TRUE;
+            let device_max_aniso = instance.get_physical_device_properties(ctx.physical_device).limits.max_sampler_anisotropy;
             let mk_sampler = |addr, aniso: f32| {
                 let mut info = vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
@@ -840,7 +883,13 @@ impl Renderer {
                 }
                 device.create_sampler(&info, None)
             };
-            let sampler = mk_sampler(vk::SamplerAddressMode::REPEAT, aniso)?;
+            // Bind the chosen sampler in each frame's set. Materials can stay bound while frames are in flight.
+            let mut material_samplers = [(0.0, vk::Sampler::null()); ANISO_OPTIONS.len()];
+            for (slot, option) in material_samplers.iter_mut().zip(ANISO_OPTIONS) {
+                let requested = option.to_string();
+                let aniso = aniso_level(aniso_override.as_deref().or(Some(&requested)), aniso_supported, device_max_aniso);
+                *slot = (aniso, mk_sampler(vk::SamplerAddressMode::REPEAT, aniso)?);
+            }
             let lm_sampler = mk_sampler(vk::SamplerAddressMode::CLAMP_TO_EDGE, 0.0)?;
             let post_sampler = mk_sampler(vk::SamplerAddressMode::CLAMP_TO_EDGE, 0.0)?;
             // B-332: one entry point per module on Adreno (`shaders::split_entries`); BOTS_N1_SPLIT_ENTRIES=1/0 forces it.
@@ -878,7 +927,7 @@ impl Renderer {
                 sgssaa,
             )?;
             let mut allocator = allocator;
-            let shadows = shadow::Shadows::new(&device, &mut allocator, set0_layout, store.cache, &knobs)?;
+            let shadows = shadow::Shadows::new(&device, &mut allocator, set0_layout, store.cache, &knobs, false)?;
             let outline = if knobs.outline != 0 {
                 Some(outline::Outline::new(&device, set0_layout, store.cache)?)
             } else {
@@ -933,7 +982,7 @@ impl Renderer {
                 post_mats_last: Vec::new(),
                 post_real0: std::time::Instant::now(),
                 pipe_pending: 0,
-                sampler,
+                material_samplers,
                 lm_sampler,
                 post_sampler,
                 pools: Vec::new(),
@@ -945,6 +994,7 @@ impl Renderer {
                 lights: Vec::new(),
                 default_lm: vk::DescriptorSet::null(),
                 grey_mat: NONE,
+                cached_shadows: HashMap::new(),
                 light_cpu: vec![0, 0, 0],
                 light: Buf::null(),
                 light_dirty_from: 0,
@@ -984,6 +1034,7 @@ impl Renderer {
                 gpu_insts: Vec::new(),
                 spheres: Vec::new(),
                 inst_env: Vec::new(),
+                inst_receiver: Vec::new(),
                 inst_outline: Vec::new(),
                 outline,
                 outline_mask: None,
@@ -1005,7 +1056,7 @@ impl Renderer {
             r.upload_texture(vk::Format::B8G8R8A8_SRGB, 1, 1, &[&[153, 153, 153, 255]])?;
             r.upload_texture(vk::Format::B8G8R8A8_UNORM, 1, 1, &[&[255, 128, 128, 255]])?;
             r.upload_texture(vk::Format::B8G8R8A8_UNORM, 1, 1, &[&[0, 0, 0, 255]])?;
-            r.default_lm = r.lm_set([TEX_BLACK; 3])?;
+            r.default_lm = r.lm_set([TEX_BLACK; 3], [TEX_BLACK; CACHED_SHADOWS])?;
             // The post pipelines are the same every run: made here (from the pipeline cache when warm), not on the
             // first frame.
             r.post_pipe("fs_grade", HDR_FORMAT)?;
@@ -1101,6 +1152,13 @@ impl Renderer {
                 }
                 Garbage::Image(image, view, a) => {
                     self.device.destroy_image_view(view, None);
+                    self.device.destroy_image(image, None);
+                    let _ = self.allocator.as_mut().unwrap().free(a);
+                }
+                Garbage::Atlas(image, views, a) => {
+                    for v in views {
+                        self.device.destroy_image_view(v, None);
+                    }
                     self.device.destroy_image(image, None);
                     let _ = self.allocator.as_mut().unwrap().free(a);
                 }
@@ -1438,15 +1496,33 @@ impl Renderer {
             .unwrap()
     }
 
-    fn lm_set(&mut self, tex: [u32; 3]) -> Result<vk::DescriptorSet> {
+    /// Reach bits of an instance's cached-shadow slots (`cached_shadow.y` bits 8-15): set when the slot's light sphere
+    /// can touch the instance's bounding sphere (`centre` Y-up, `radius`). The shader skips a clear slot; outside a light's
+    /// radius its diffuse and specular terms are exactly zero, so skipping it changes no pixel.
+    fn cached_reach(&self, ids: [u32; 2], centre: [f32; 3], radius: f32) -> u32 {
+        let dynl = &self.lighting.dyn_frame.lights;
+        let mut reach = 0;
+        for slot in 0..CACHED_SHADOWS {
+            let id = ids[slot / 4].to_le_bytes()[slot % 4] as usize;
+            if id == 0xff {
+                continue;
+            }
+            let l = if id < dynl.len() { dynl.get(id) } else { self.lighting.extra_lights.get(id - dynl.len()) };
+            if l.is_none_or(|l| light_reaches(l, centre, radius)) {
+                reach |= 1 << slot;
+            }
+        }
+        reach
+    }
+
+    fn lm_set(&mut self, tex: [u32; 3], masks: [u32; CACHED_SHADOWS]) -> Result<vk::DescriptorSet> {
         let done = self.completed;
         let set = match self.free_lm.iter().position(|&(s, _)| s <= done) {
             Some(k) => self.free_lm.swap_remove(k).1,
             None => self.alloc_set(self.lm_layout)?,
         };
-        let ii: Vec<[vk::DescriptorImageInfo; 1]> = tex
-            .iter()
-            .map(|&t| {
+        let ii: Vec<[vk::DescriptorImageInfo; 1]> = tex.into_iter().chain(masks)
+            .map(|t| {
                 [vk::DescriptorImageInfo {
                     sampler: vk::Sampler::null(),
                     image_view: self.tex_view(t, TEX_BLACK),
@@ -1459,11 +1535,11 @@ impl Renderer {
             image_view: vk::ImageView::null(),
             image_layout: vk::ImageLayout::UNDEFINED,
         }];
-        let mut writes: Vec<vk::WriteDescriptorSet> = (0..3)
+        let mut writes: Vec<vk::WriteDescriptorSet> = (0..ii.len())
             .map(|k| {
                 vk::WriteDescriptorSet::default()
                     .dst_set(set)
-                    .dst_binding(k as u32)
+                    .dst_binding((k + usize::from(k >= 3)) as u32)
                     .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                     .image_info(&ii[k])
             })
@@ -1574,9 +1650,12 @@ impl Renderer {
                 // B-199: materials arrive with the level preload, before anything draws them; have the static-mesh
                 // pipeline built now too (a worker, not urgent), so the first draw does not wait on the stand-in.
                 let cull = if self.dyn_cull { 0 } else { m.two_sided as u8 };
-                self.store.prewarm_scene_pipe(SceneKey {
-                    shader: id, blend, depth_read_only: crate::store::scene_depth_read_only(c.soft, blend), skin: false, cull,
-                });
+                for &masks in crate::precompile::static_light_variants(false) {
+                    self.store.prewarm_scene_pipe(SceneKey {
+                        shader: id, blend, depth_read_only: crate::store::scene_depth_read_only(c.soft, blend), skin: false, cull,
+                        masks,
+                    });
+                }
                 id
             }
             None => {
@@ -1627,11 +1706,6 @@ impl Renderer {
                 (self.materials.len() as u32 - 1, set, b)
             }
         };
-        let si = [vk::DescriptorImageInfo {
-            sampler: self.sampler,
-            image_view: vk::ImageView::null(),
-            image_layout: vk::ImageLayout::UNDEFINED,
-        }];
         let bi = [vk::DescriptorBufferInfo {
             buffer: pbuf,
             offset: 0,
@@ -1656,11 +1730,6 @@ impl Renderer {
             })
             .collect();
         let mut writes = vec![
-            vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(0)
-                .descriptor_type(vk::DescriptorType::SAMPLER)
-                .image_info(&si),
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
                 .dst_binding(1)
@@ -2114,6 +2183,7 @@ impl Renderer {
             depth_read_only: crate::store::scene_depth_read_only(k.soft, k.blend),
             skin: k.skin,
             cull: if dyn_cull { 0 } else { k.two_sided as u8 | (k.mirrored as u8) << 1 },
+            masks: k.masks,
         }
     }
 
@@ -2121,6 +2191,17 @@ impl Renderer {
     fn pipe_ready(&mut self, k: &Key) -> bool {
         if k.shader == NO_SHADER {
             return false;
+        }
+        // Same-frame A/B `litpipe` draws every static draw with `fs` in its A arm: have those pipelines built too.
+        if !k.skin && !k.masks && crate::ab::config().is_some_and(|c| c.flags_a & crate::ab::LIT_PIPE != 0) {
+            let a = Self::scene_key(&Key { masks: true, ..*k }, self.dyn_cull);
+            if !self.ready.contains_key(&a) {
+                if let Some(p) = self.store.pipe_lookup(crate::store::AnyKeyRef::Scene(a)) {
+                    self.ready.insert(a, p);
+                } else if self.miss_logged.insert(a) {
+                    self.store.want_scene_pipe(a);
+                }
+            }
         }
         let sk = Self::scene_key(k, self.dyn_cull);
         if self.ready.contains_key(&sk) {
@@ -2146,6 +2227,16 @@ impl Renderer {
         draws.retain_mut(|d| {
             if self.pipe_ready(&d.key) {
                 return true;
+            }
+            // A draw whose cached static lights reach it while its `fs` pipeline is still being built: drawn without
+            // those lights (the `fs_nomask` pipeline) for those frames rather than not at all.
+            if d.key.masks {
+                let k = Key { masks: false, ..d.key };
+                if self.pipe_ready(&k) {
+                    d.key = k;
+                    fallback += 1;
+                    return true;
+                }
             }
             if !blended(d.key.blend) && grey_shader != NO_SHADER {
                 let k = Key { shader: grey_shader, blend: 0, soft: false, ..d.key };
@@ -2184,6 +2275,7 @@ impl Renderer {
         self.gpu_insts.clear();
         self.spheres.clear();
         self.inst_env.clear();
+        self.inst_receiver.clear();
         self.inst_outline.clear();
         self.draws.clear();
         st.instances = instances.len() as u32;
@@ -2228,6 +2320,7 @@ impl Renderer {
                 p2: 0,
                 sc: [[0.0; 4]; 3],
                 lm_xf: [1.0, 1.0, 0.0, 0.0],
+                cached_shadow: [0; 4],
             };
             let mut lm = self.default_lm;
             match self.lights.get(inst.light as usize) {
@@ -2246,11 +2339,35 @@ impl Renderer {
                 Some(LightInfo::Unbaked) => g.p1 = 1,
                 _ => {}
             }
+            if let Some(cached) = self.cached_shadows.get(&inst.light) {
+                let mut ids = [0xffff_ffffu32; 2];
+                for (i, (guid, vertices)) in cached.maps.iter().enumerate() {
+                    if vertices.is_some_and(|n| n != mesh.vertex_count as usize) {
+                        continue;
+                    }
+                    if let Some(&id) = self.lighting.level_light_ids.get(guid) {
+                        let shift = (i % 4) * 8;
+                        ids[i / 4] = (ids[i / 4] & !(0xff << shift)) | (id << shift);
+                    }
+                }
+                if ids != [0xffff_ffff; 2] {
+                    let r = mesh.reach_radius * row(0).max(row(1)).max(row(2));
+                    let reach = self.cached_reach(ids, [wc[0], wc[2], wc[1]], r);
+                    g.cached_shadow = [cached.base * 3, cached.maps.len() as u32 | (reach << 8), ids[0], ids[1]];
+                    lm = cached.set.unwrap_or(lm);
+                }
+            }
+            // `fs` only where a cached light can reach (any masked slot at all under the same-frame A/B, whose `litall` A
+            // arm evaluates every slot); `fs_nomask` for the rest.
+            let masks = if crate::ab::enabled() { g.cached_shadow[1] & 0xff != 0 } else { g.cached_shadow[1] >> 8 != 0 };
+            let has_unmasked = self.lighting.unmasked_ids(inst.scene_info).next().is_some();
             let ii = self.gpu_insts.len() as u32;
             self.gpu_insts.push(g);
             self.spheres.push(([wc[0], wc[2], wc[1]], radius));
             self.inst_env.push(env_of(inst.env));
+            self.inst_receiver.push(inst.scene_info);
             self.inst_outline.push(false);
+            let mut translucent_instance = None;
             let dist =
                 ((wc[0] - eye[0]).powi(2) + (wc[1] - eye[1]).powi(2) + (wc[2] - eye[2]).powi(2))
                     .sqrt();
@@ -2271,21 +2388,38 @@ impl Renderer {
                 let Some(mt) = self.materials.get(mat as usize) else {
                     continue;
                 };
+                let blend = blend_of(mt.blend);
+                // The guest register hook only sees opaque and masked passes. Translucent
+                // sections sharing this instance keep their ordinary light list.
+                let draw_instance = if has_unmasked && blend > 1 {
+                    *translucent_instance.get_or_insert_with(|| {
+                        let id = self.gpu_insts.len() as u32;
+                        self.gpu_insts.push(g);
+                        self.spheres.push(self.spheres[ii as usize]);
+                        self.inst_env.push(self.inst_env[ii as usize]);
+                        self.inst_receiver.push(0);
+                        self.inst_outline.push(false);
+                        id
+                    })
+                } else {
+                    ii
+                };
                 self.draws.push(Draw {
                     key: Key {
                         shader: mt.shader,
-                        blend: blend_of(mt.blend),
+                        blend,
                         two_sided: mt.two_sided,
                         mirrored: det < 0.0,
                         skin: false,
                         soft: mt.soft,
+                        masks,
                     },
                     mat,
                     lm,
                     mesh: inst.mesh,
                     first_index: s.first_index,
                     index_count: s.index_count,
-                    instance: ii,
+                    instance: draw_instance,
                     depth: dist,
                 });
             }
@@ -2305,11 +2439,13 @@ impl Renderer {
                 p2: 0,
                 sc: [[0.0; 4]; 3],
                 lm_xf: [1.0, 1.0, 0.0, 0.0],
+                cached_shadow: [0; 4],
             });
             let b = si.bounds;
             self.spheres.push(([b[0], b[2], b[1]], b[3]));
             // B-345: in a stylized counter-kill n1 draws, the fighters' environments are empty; they take the kill's lights.
             self.inst_env.push(if self.lighting.merk { NONE } else { si.env });
+            self.inst_receiver.push(0);
             self.inst_outline.push(si.outline);
         }
         for d in &skin.draws {
@@ -2327,6 +2463,7 @@ impl Renderer {
                     mirrored: false,
                     skin: true,
                     soft: mt.soft,
+                    masks: false,
                 },
                 mat: d.material,
                 lm: self.default_lm,
@@ -2541,7 +2678,14 @@ impl Renderer {
             let env = &self.inst_env;
             self.lighting.dyn_frame.instance_words(
                 &self.spheres,
-                &|i| (env[i] != NONE).then_some(env[i] as usize),
+                |i| (env[i] != NONE).then_some(env[i] as usize),
+                |i, id| {
+                    // The mask owns this light on this receiver. Keep it out of the ordinary list.
+                    let [_, count, low, high] = self.gpu_insts[i].cached_shadow;
+                    count != 0 && [low, high].into_iter().flat_map(u32::to_le_bytes).any(|slot| slot as usize == id)
+                },
+                &self.lighting.extra_lights,
+                |i| self.lighting.unmasked_ids(self.inst_receiver[i]),
                 if self.knobs.dyn_lights { self.knobs.listed } else { 0 },
             )
         } else {
@@ -2575,12 +2719,13 @@ impl Renderer {
             self.dyn_logged = false;
         }
         // B-230 debug A/B: bit 0 swaps in the other light colour mode (same lights, same order).
-        let lights = if self.debug_bits & 1 != 0 && self.lighting.dyn_lights_alt.len() == self.lighting.dyn_frame.lights.len() {
-            &self.lighting.dyn_lights_alt
+        let (lights, extra) = if self.debug_bits & 1 != 0 && self.lighting.dyn_lights_alt.len() == self.lighting.dyn_frame.lights.len() {
+            (&self.lighting.dyn_lights_alt, &self.lighting.extra_lights_alt)
         } else {
-            &self.lighting.dyn_frame.lights
+            (&self.lighting.dyn_frame.lights, &self.lighting.extra_lights)
         };
-        let lw: Vec<u8> = bytemuck::cast_slice(&lights.concat()).to_vec();
+        let mut lw = bytemuck::cast_slice(lights.as_slice()).to_vec();
+        lw.extend_from_slice(bytemuck::cast_slice(extra.as_slice()));
         // B-245 debug A/B: bit 8 (256) swaps in the light environments packed in the other colour mode.
         let envs = if self.debug_bits & 256 != 0 && self.lighting.envs_alt.len() == self.lighting.dyn_frame.envs.len() {
             &self.lighting.envs_alt
@@ -2598,8 +2743,16 @@ impl Renderer {
         let end_bones = bones_at + skin.bones.len().max(1) as u64 * 64;
         let (rw, rh) = (target.rect.extent.width.max(1), target.rect.extent.height.max(1));
         // B-189: this frame's shadows, after the bones.
-        self.select_shadows(&swz_vp(view_proj), rw, rh);
-        self.shadow_receivers();
+        let skin_base = self.gpu_insts.len() - skin.insts.len();
+        // HQ Character Shadows toggled while playing: the 1024 atlas exists only while it is on.
+        if self.knobs.shadows {
+            let res = shadow::atlas_res(self.knobs.shadow_res, target.high_character_shadows);
+            if let Some(old) = unsafe { self.shadows.resize(&self.device, self.allocator.as_mut().unwrap(), res) } {
+                self.defer(old);
+            }
+        }
+        self.select_shadows(&swz_vp(view_proj), rw, rh, target.high_character_shadows, skin_base);
+        self.shadow_receivers(skin_base);
         self.laps.lap("shadows_select");
         let shadows_at = align(end_bones);
         let shadows_end = shadows_at + self.shadows.frame.len().max(1) as u64 * std::mem::size_of::<shadow::GpuShadow>() as u64;
@@ -2641,6 +2794,8 @@ impl Renderer {
             let prepared = self.prepare_ao(si, ao_at, rw, rh, target.ambient_occlusion_strength, &globals);
             self.ao_gate.resolve(prepared)
         };
+        let aniso_index = ANISO_OPTIONS.iter().position(|&level| level == target.anisotropic_filtering).unwrap_or(2);
+        let (anisotropic_filtering, material_sampler) = self.material_samplers[aniso_index];
         self.applied = crate::N1Applied {
             valid: 1,
             aa_mode: aa_plan.mode as u32,
@@ -2651,15 +2806,15 @@ impl Renderer {
             pause_blur: 0,
             render_w: rw,
             render_h: rh,
+            anisotropic_filtering,
         };
         let post_on = self.knobs.post;
         let pp = &self.lighting.post;
         let grade_on = post_on && pp.grade.is_some();
-        let blur_on = post_on && pp.blurs();
+        let blur_on = post_on && pp.blurs(target.bloom, target.depth_of_field);
         // SfUber redirects the resolve to B, but both steps still read A. The
         // vertical pass overwrites the horizontal one, so only run the final pass.
-        let bloom_blur_on = blur_on && pp.uber.different_bloom_kernel
-            && pp.uber.bloom_kernel != pp.uber.blur_kernel && pp.bloom_mix != 0.0;
+        let bloom_blur_on = blur_on && pp.bloom_kernel_mix(target.bloom) != 0.0;
         let (bw, bh) = ((rw / 4).max(1), (rh / 4).max(1));
         let qt = [1.0 / bw as f32, 1.0 / bh as f32];
         let ft = [1.0 / rw as f32, 1.0 / rh as f32];
@@ -2680,6 +2835,8 @@ impl Renderer {
                 near: self.near,
                 offset,
                 fade: self.fade,
+                bloom: target.bloom,
+                depth_of_field: target.depth_of_field,
             })
         };
         // B-266: post materials after the composite (which then writes linear into a full-res target).
@@ -2940,6 +3097,7 @@ impl Renderer {
                 image_view: vk::ImageView::null(),
                 image_layout: vk::ImageLayout::UNDEFINED,
             }];
+            let msmp = [vk::DescriptorImageInfo { sampler: material_sampler, ..Default::default() }];
             let mut writes = writes;
             let dimg = [vk::DescriptorImageInfo {
                 sampler: vk::Sampler::null(),
@@ -2966,6 +3124,13 @@ impl Renderer {
                     .dst_binding(9)
                     .descriptor_type(vk::DescriptorType::SAMPLER)
                     .image_info(&ssmp),
+            );
+            writes.push(
+                vk::WriteDescriptorSet::default()
+                    .dst_set(s.set)
+                    .dst_binding(11)
+                    .descriptor_type(vk::DescriptorType::SAMPLER)
+                    .image_info(&msmp),
             );
             unsafe { self.device.update_descriptor_sets(&writes, &[]) };
         }
@@ -3050,7 +3215,7 @@ impl Renderer {
                     image_layout: vk::ImageLayout::UNDEFINED,
                 }];
                 let wrap = [vk::DescriptorImageInfo {
-                    sampler: self.sampler,
+                    sampler: material_sampler,
                     image_view: vk::ImageView::null(),
                     image_layout: vk::ImageLayout::UNDEFINED,
                 }];
@@ -3133,12 +3298,12 @@ impl Renderer {
         let late_pass = pg_sprites || self.draws.iter().any(|dr| dr.key.soft);
         let pg_meshes = pf.has_meshes();
         if pg_sprites || pg_meshes {
-            self.pg_stage(si, &pf, view_proj, eye, rw, rh)?;
+            self.pg_stage(si, &pf, view_proj, eye, rw, rh, material_sampler)?;
         }
         self.laps.lap("pg_stage");
         // Trees (B-187).
         let tf = std::mem::take(&mut self.tframe);
-        self.tg_stage(si, &tf, &globals, &pf)?;
+        self.tg_stage(si, &tf, &globals, &pf, material_sampler)?;
         self.laps.lap("tg_stage");
         // Pipelines are built by the startup step and the workers; this frame draws what is ready.
         self.pipe_pending = self.store.backlog() as u32;
@@ -3346,7 +3511,13 @@ impl Renderer {
                     if dr.key.soft != late {
                         continue;
                     }
-                    let sk = Self::scene_key(&dr.key, self.dyn_cull);
+                    let mut sk = Self::scene_key(&dr.key, self.dyn_cull);
+                    // Same-frame A/B `litpipe`: A draws every static draw with the `fs` entry (the one pipeline all draws
+                    // had before the split), B with the shipping choice.
+                    if ab_flags.is_some_and(|f| f & crate::ab::LIT_PIPE != 0) && !sk.skin && !sk.masks {
+                        // Not built yet: A leaves the draw out, so the comparison shows it instead of passing.
+                        sk = SceneKey { masks: true, ..sk };
+                    }
                     let Some(&pipe) = self.ready.get(&sk) else { continue };
                     if cur_key != Some(dr.key) {
                         if pipe != cur_pipe {
@@ -3378,7 +3549,7 @@ impl Renderer {
                             );
                             cur_layout = layout;
                             if let Some(f) = ab_flags {
-                                d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::FRAGMENT, 0, &f.to_ne_bytes());
+                                d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &f.to_ne_bytes());
                             }
                             cur_lm = vk::DescriptorSet::null();
                             cur_mat = u32::MAX;
@@ -4038,8 +4209,13 @@ impl Renderer {
                     // The Y/Z swizzle in the model matrix is a reflection: the bitangent sign flips.
                     tan: [t[0], t[1], t[2], -t[3]],
                     uv0: m.uvs.get(i).copied().unwrap_or([0.0, 0.0]),
-                    uv1: m.uv1.get(i).copied().unwrap_or([0.0, 0.0]),
+                    lm_uv: m.lm_uv.get(i).copied().unwrap_or([0.0, 0.0]),
                     col: m.colors.get(i).copied().unwrap_or([255; 4]),
+                    uv_sets: {
+                        let a = m.uv1.get(i).copied().unwrap_or([0.0, 0.0]);
+                        let b = m.uv2.get(i).copied().unwrap_or([0.0, 0.0]);
+                        [a[0], a[1], b[0], b[1]]
+                    },
                 }
             })
             .collect();
@@ -4070,6 +4246,7 @@ impl Renderer {
                 .collect(),
             center: m.center,
             radius: m.radius,
+            reach_radius: reach_radius(m.center, m.radius, &m.positions),
         };
         // B-228: a decal mesh given back reuses its slot once the GPU is done with it.
         if reuse {
@@ -4189,6 +4366,13 @@ impl Renderer {
             LightInfo::Map { set, .. } => self.free_lm.push((serial, set)),
             _ => {}
         }
+        if let Some(cached) = self.cached_shadows.remove(&id) {
+            if let Some(set) = cached.set {
+                self.free_lm.push((serial, set));
+            }
+            self.ctr.bytes_freed += cached.count as u64 * 12;
+            self.free_words.push((serial, cached.base, cached.count));
+        }
         self.ctr.lights_freed += 1;
         self.free_lights.push((serial, id));
     }
@@ -4291,6 +4475,8 @@ impl Backend for Renderer {
                     positions: &[[0.0; 3]],
                     uvs: &[],
                     uv1: &[],
+                    uv2: &[],
+                    lm_uv: &[],
                     normals: &[],
                     tangents: &[],
                     colors: &[],
@@ -4318,12 +4504,49 @@ impl Backend for Renderer {
             sc: [[4.0, 4.0, 4.0, 0.0]; 3],
         })
     }
-    fn add_component_light(&mut self, l: &ComponentLight, lightmaps: [u32; 3]) -> u32 {
-        match l {
-            ComponentLight::Unbaked if !self.knobs.unbaked => NONE,
-            ComponentLight::Unbaked => self.alloc_light(LightInfo::Unbaked),
-            ComponentLight::Legacy(c) => self.add_light(c),
-            ComponentLight::Dir { words, scale } => {
+    fn add_component_light(
+        &mut self,
+        light: Option<&ComponentLight>,
+        lightmaps: [u32; 3],
+        shadows: &[(&assetdb::ShadowMap, u32)],
+    ) -> u32 {
+        use assetdb::ShadowSamples;
+        let mut masks = [TEX_BLACK; CACHED_SHADOWS];
+        let mut selected = Vec::new();
+        // One row per mask. Texture rows have the atlas transform, vertex rows point
+        // past the rows into the visibility samples in this allocation.
+        let mut words = if shadows.is_empty() { vec![] } else { vec![0; CACHED_SHADOWS * SHADOW_WORDS] };
+        for &(map, texture) in shadows {
+            if map.guid == [0; 4] || selected.iter().any(|(guid, _)| *guid == map.guid) {
+                continue;
+            }
+            let i = selected.len();
+            if i == CACHED_SHADOWS {
+                n1log!(log::WARN, "n1ffi: too many cached shadow maps on one component");
+                break;
+            }
+            let v = match &map.samples {
+                ShadowSamples::Texture { scale, bias, .. } if texture != NONE => {
+                    masks[i] = texture;
+                    words[i * SHADOW_WORDS] = NONE;
+                    for (j, x) in scale.iter().chain(bias).enumerate() {
+                        words[i * SHADOW_WORDS + j + 1] = x.to_bits();
+                    }
+                    None
+                }
+                ShadowSamples::Vertex(v) if !v.is_empty() => {
+                    words[i * SHADOW_WORDS] = words.len() as u32;
+                    words.extend(v.iter().map(|x| x.to_bits()));
+                    Some(v.len())
+                }
+                _ => continue,
+            };
+            selected.push((map.guid, v));
+        }
+        let light_id = match light {
+            Some(ComponentLight::Unbaked) if self.knobs.unbaked => self.alloc_light(LightInfo::Unbaked),
+            Some(ComponentLight::Legacy(c)) => self.add_light(c),
+            Some(ComponentLight::Dir { words, scale }) => {
                 let base = self.alloc_words(&words[..words.len() / 3 * 3]);
                 self.alloc_light(LightInfo::Words {
                     base,
@@ -4331,17 +4554,8 @@ impl Backend for Renderer {
                     sc: sc4(*scale),
                 })
             }
-            ComponentLight::Map {
-                scale,
-                coord_scale,
-                coord_bias,
-                ..
-            } => {
-                if lightmaps[0] == NONE {
-                    return NONE;
-                }
-                let t = lightmaps.map(|x| if x == NONE { TEX_BLACK } else { x });
-                match self.lm_set(t) {
+            Some(ComponentLight::Map { scale, coord_scale, coord_bias, .. }) if lightmaps[0] != NONE => {
+                match self.lm_set(lightmaps, masks) {
                     Ok(set) => self.alloc_light(LightInfo::Map {
                         set,
                         sc: sc4(*scale),
@@ -4353,7 +4567,29 @@ impl Backend for Renderer {
                     }
                 }
             }
+            _ => NONE,
+        };
+        if selected.is_empty() {
+            return light_id;
         }
+        let set = if masks.iter().any(|&t| t != TEX_BLACK) && !matches!(self.lights.get(light_id as usize), Some(LightInfo::Map { .. })) {
+            match self.lm_set([TEX_BLACK; 3], masks) {
+                Ok(set) => Some(set),
+                Err(e) => {
+                    n1log!(log::WARN, "n1ffi: cached shadow set failed: {e:#}");
+                    return light_id;
+                }
+            }
+        } else {
+            None
+        };
+        words.resize(words.len().div_ceil(3) * 3, 0);
+        let base = self.alloc_words(&words);
+        let id = if light_id == NONE { self.alloc_light(LightInfo::NoBake) } else { light_id };
+        self.cached_shadows.insert(id, CachedShadows {
+            set, base, count: (words.len() / 3) as u32, maps: selected,
+        });
+        id
     }
 }
 
@@ -4423,7 +4659,10 @@ impl Drop for Renderer {
                 self.device.destroy_descriptor_pool(p, None);
             }
             self.store.destroy();
-            for s in [self.sampler, self.lm_sampler, self.post_sampler] {
+            for (_, s) in self.material_samplers {
+                self.device.destroy_sampler(s, None);
+            }
+            for s in [self.lm_sampler, self.post_sampler] {
                 self.device.destroy_sampler(s, None);
             }
             self.device.destroy_pipeline_layout(self.post_pipe_layout, None);
@@ -4478,6 +4717,48 @@ impl MeshSlots {
     /// Slots currently given back, reusable or not.
     fn len(&self) -> usize {
         self.free.len()
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::{light_reaches, reach_radius};
+
+    fn light(pos: [f32; 3], radius: f32) -> [f32; lightfeed::pack::LIGHT_F32] {
+        let mut l = [0.0; lightfeed::pack::LIGHT_F32];
+        l[..3].copy_from_slice(&pos);
+        l[3] = 1.0 / radius;
+        l
+    }
+
+    /// A rejected light is farther than its radius from every point of the sphere, so the shader's x = d^2 / radius^2 is
+    /// at least 1 there and its point, spot and specular terms are exactly zero.
+    #[test]
+    fn rejects_only_lights_that_cannot_touch_the_sphere() {
+        let l = light([0.0, 0.0, 0.0], 100.0);
+        assert!(light_reaches(&l, [150.0, 0.0, 0.0], 60.0), "overlaps");
+        assert!(light_reaches(&l, [159.0, 0.0, 0.0], 60.0), "just touches");
+        assert!(light_reaches(&l, [160.5, 0.0, 0.0], 60.0), "inside the margin");
+        assert!(!light_reaches(&l, [400.0, 0.0, 0.0], 60.0), "far away");
+        for k in 0..1000 {
+            let c = [170.0 + k as f32, 3.0, -2.0];
+            if light_reaches(&l, c, 60.0) {
+                continue;
+            }
+            // The sphere's nearest point to the light, and the shader's x there.
+            let d = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+            let p = c.map(|x| x * (d - 60.0) / d);
+            let x = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) * l[3] * l[3];
+            assert!(x >= 1.0, "rejected at x {x}");
+        }
+        assert!(light_reaches(&light([0.0; 3], f32::INFINITY), [1e6, 0.0, 0.0], 1.0), "no radius: always reaches");
+    }
+
+    #[test]
+    fn reach_radius_holds_every_vertex() {
+        let pts = [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [-1.0, 0.0, 0.0]];
+        assert!(reach_radius([0.0; 3], 2.0, &pts) >= 5.0, "a vertex beyond the cooked radius");
+        assert!(reach_radius([0.0; 3], 9.0, &pts) >= 9.0, "never below the cooked radius");
     }
 }
 

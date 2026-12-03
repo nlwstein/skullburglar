@@ -32,6 +32,7 @@ struct Instance {
     sc1: vec4<f32>,
     sc2: vec4<f32>,
     lm_xf: vec4<f32>,
+    cached_shadow: vec4<u32>,
 };
 
 @vertex

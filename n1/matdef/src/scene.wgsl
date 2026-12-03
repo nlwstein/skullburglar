@@ -12,7 +12,8 @@ struct Instance {
     sc0: vec4<f32>,       // RGB scale per light coefficient (vertex light or lightmap)
     sc1: vec4<f32>,
     sc2: vec4<f32>,
-    lm_xf: vec4<f32>,     // lightmap uv = uv1 * xy + zw
+    lm_xf: vec4<f32>,     // lightmap uv scale and bias
+    cached_shadow: vec4<u32>, // metadata word offset, mask count (bits 0-7) and reach bits (8-15), two words of packed light indices
 };
 
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -31,6 +32,11 @@ struct MatParams { c: array<vec4<f32>, {{MP_N}}> };
 @group(2) @binding(1) var lm1: texture_2d<f32>;
 @group(2) @binding(2) var lm2: texture_2d<f32>;
 @group(2) @binding(3) var lms: sampler;
+@group(2) @binding(4) var mask0: texture_2d<f32>;
+@group(2) @binding(5) var mask1: texture_2d<f32>;
+@group(2) @binding(6) var mask2: texture_2d<f32>;
+@group(2) @binding(7) var mask3: texture_2d<f32>;
+@group(2) @binding(8) var mask4: texture_2d<f32>;
 
 {{SCENE_DEPTH}}
 
@@ -47,6 +53,9 @@ struct VOut {
     @location(6) {{SCENE_INTERPOLATION}}l1: vec3<f32>,
     @location(7) {{SCENE_INTERPOLATION}}l2: vec3<f32>,
     @location(8) @interpolate(flat) inst: u32,
+    @location(9) {{SCENE_INTERPOLATION}}uv2_lm: vec4<f32>,
+    @location(10) {{SCENE_INTERPOLATION}}shadow_uv01: vec4<f32>, // raw lightmap UV, then visibility for maps 0 and 1
+    @location(11) {{SCENE_INTERPOLATION}}shadow_234: vec3<f32>,
 };
 
 // B-235: Xenos's piecewise-linear gamma-to-linear curve on a raw (UNORM) sample, for textures the original fetches with
@@ -96,9 +105,33 @@ fn light_at(idx: u32) -> vec3<f32> {
     return pow(unpack4x8unorm(light[idx]).yzw, vec3<f32>(g.tune3.w));
 }
 
+// DYN_ON for code spliced in after the flags are filled in (the A/B build's `litloop`).
+const LIT_DYN: bool = DYN_ON;
+
+fn shadow_light_id(cached: vec4<u32>, slot: u32) -> u32 {
+    return (cached[2u + slot / 4u] >> ((slot % 4u) * 8u)) & 0xffu;
+}
+
+// Which mask slots can light this instance at all: bit 8 + slot of `cached_shadow.y` is set by the renderer when the slot's
+// light sphere reaches the instance's bounds. A slot whose light can't reach adds exactly zero, so it is skipped.
+fn shadow_reach(cached: vec4<u32>) -> u32 {
+    if (false{{AB_LIT_ALL}}) { return 0xffu; }
+    if (false{{AB_LIT_NONE}}) { return 0u; }
+    return (cached.y >> 8u) & 0xffu;
+}
+
+// Visibility of mask slot `slot` at vertex `vi`: the cooked per-vertex weight for a vertex mask, 1 otherwise.
+fn cached_vis(cached: vec4<u32>, reach: u32, slot: u32, vi: u32) -> f32 {
+    if (!DYN_ON || slot >= (cached.y & 0xffu) || ((reach >> slot) & 1u) == 0u) { return 1.0; }
+    let base = light[cached.x + slot * 6u];
+    if (base == 0xffffffffu || shadow_light_id(cached, slot) == 0xffu) { return 1.0; }
+    return bitcast<f32>(light[cached.x + base + vi]);
+}
+
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan: vec4<f32>,
-      @location(3) uv0: vec2<f32>, @location(4) uv1: vec2<f32>, @location(5) col: vec4<f32>,
+      @location(3) uv0: vec2<f32>, @location(4) lm_uv: vec2<f32>, @location(5) col: vec4<f32>,
+      @location(6) uv_sets: vec4<f32>,
       @builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let inst = instances[ii];
     var o: VOut;
@@ -108,9 +141,16 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
     let m3 = mat3x3<f32>(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz);
     o.nrm = normalize(m3 * nrm);
     o.tan = vec4<f32>(normalize(m3 * tan.xyz), tan.w);
-    var uv1v = uv1;
-    if (inst.flags == 2u) { uv1v = uv1 * inst.lm_xf.xy + inst.lm_xf.zw; }
-    o.uv = vec4<f32>(uv0, uv1v);
+    // Material UV sets 1 and 2 (location 6) are read only by materials that sample them (UV_SETS_ON), so the other
+    // draws fetch the same 60 bytes per vertex as before; the lightmap coordinates (location 4) are always read.
+    let lm = lm_uv * inst.lm_xf.xy + inst.lm_xf.zw;
+    if ((UV_SETS_ON{{AB_UV_ALL}}){{AB_UV_NONE}}) {
+        o.uv = vec4<f32>(uv0, uv_sets.xy);
+        o.uv2_lm = vec4<f32>(uv_sets.zw, lm);
+    } else {
+        o.uv = vec4<f32>(uv0, uv0);
+        o.uv2_lm = vec4<f32>(uv0, lm);
+    }
     o.vcol = vcol_map(col);
     o.l0 = vec3<f32>(0.0); o.l1 = vec3<f32>(0.0); o.l2 = vec3<f32>(0.0);
     if (LM_ON && inst.flags == 1u) {
@@ -119,13 +159,20 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
         o.l1 = light_at(b + 1u) * inst.sc1.xyz;
         o.l2 = light_at(b + 2u) * inst.sc2.xyz;
     }
-    o.inst = ii;
+    // Per-vertex mask visibility, one constant slot at a time: a loop writing `o.shadow_uv01[slot + 2u]` indexes the
+    // outputs dynamically, which costs the T480 (UHD 620) about 10 ms a frame even when no instance has a mask.
+    let reach = shadow_reach(inst.cached_shadow);
+    o.shadow_uv01 = vec4<f32>(lm_uv, cached_vis(inst.cached_shadow, reach, 0u, vi), cached_vis(inst.cached_shadow, reach, 1u, vi));
+    o.shadow_234 = vec3<f32>(cached_vis(inst.cached_shadow, reach, 2u, vi), cached_vis(inst.cached_shadow, reach, 3u, vi),
+        cached_vis(inst.cached_shadow, reach, 4u, vi));
+{{AB_LIT_LOOP_VS}}    o.inst = ii;
     return o;
 }
 
 struct FragIn {
     uv0: vec2<f32>,
     uv1: vec2<f32>,
+    uv2: vec2<f32>,
     vcol: vec4<f32>,
     view: vec3<f32>,
     nrm: vec3<f32>,
@@ -226,9 +273,63 @@ fn dyn_light_sum(ii: u32, wpos: vec3<f32>, N: vec3<f32>, first: bool, V: vec3<f3
 
 {{BODY}}
 
+// One mask slot's light, added to `acc`. `slot` is a constant at every call (no dynamic texture or interpolant index), and
+// the calls run in slot order, so the sums are the same as a loop's.
+fn cached_light_one(acc: ptr<function, DynTerm>, i: VOut, cached: vec4<u32>, reach: u32, slot: u32, mask: texture_2d<f32>,
+                    vis: f32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, N: vec3<f32>, V: vec3<f32>, power: f32, spec: bool) {
+    if (slot >= (cached.y & 0xffu)) { return; }
+    let id = shadow_light_id(cached, slot);
+    if (id == 0xffu || ((reach >> slot) & 1u) == 0u) { return; }
+    // Outside the light's radius both terms are exactly zero (point_term and dyn_light_spec return 0 for x >= 1, the
+    // same expression), so the mask sample and the light are skipped there.
+    let la = dyn_lights[4u * id];
+    let ld = la.xyz - i.wpos;
+    if (dot(ld, ld) * la.w * la.w >= 1.0 && !(false{{AB_LIT_ALL}})) { return; }
+    let base = cached.x + slot * 6u;
+    var visibility = vis;
+    if (light[base] == 0xffffffffu) {
+        let scale = vec2<f32>(bitcast<f32>(light[base + 1u]), bitcast<f32>(light[base + 2u]));
+        let bias = vec2<f32>(bitcast<f32>(light[base + 3u]), bitcast<f32>(light[base + 4u]));
+        let sample = textureSampleGrad(mask, lms, uv * scale + bias, dx * scale, dy * scale).r;
+        // The point light shaders square the filtered atlas sample. ShadowMap1D stores the weight directly.
+        visibility = sample * sample;
+    }
+    (*acc).d += dyn_light_one(id, i.wpos, N) * visibility;
+    if (spec) { (*acc).s += dyn_light_spec(id, i.wpos, N, V, power) * visibility; }
+}
+
+fn cached_light_sum(i: VOut, cached: vec4<u32>, N: vec3<f32>, V: vec3<f32>, power: f32, spec: bool, dx: vec2<f32>, dy: vec2<f32>) -> DynTerm {
+    let uv = i.shadow_uv01.xy;
+    var acc: DynTerm;
+    let reach = shadow_reach(cached);
+    if (reach == 0u) { return acc; }
+    cached_light_one(&acc, i, cached, reach, 0u, mask0, i.shadow_uv01.z, uv, dx, dy, N, V, power, spec);
+    cached_light_one(&acc, i, cached, reach, 1u, mask1, i.shadow_uv01.w, uv, dx, dy, N, V, power, spec);
+    cached_light_one(&acc, i, cached, reach, 2u, mask2, i.shadow_234.x, uv, dx, dy, N, V, power, spec);
+    cached_light_one(&acc, i, cached, reach, 3u, mask3, i.shadow_234.y, uv, dx, dy, N, V, power, spec);
+    cached_light_one(&acc, i, cached, reach, 4u, mask4, i.shadow_234.z, uv, dx, dy, N, V, power, spec);
+    return acc;
+}
+
+{{AB_LIT_LOOP_DECLS}}
+// Two entry points: `fs` for draws whose instance has cached static lights that reach it, `fs_nomask` for every other
+// draw. The cached light code costs the T480 (UHD 620) time even where it never runs (register pressure), so the draws
+// that can't use it get a pipeline without it; their `cached` term is zero either way.
 @fragment
 fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+    return fs_body(i, ff, true);
+}
+
+@fragment
+fn fs_nomask(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+    return fs_body(i, ff, false);
+}
+
+fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     let inst = instances[i.inst];
+    // Gradients of the raw lightmap UV for the mask samples, taken here in uniform control flow.
+    let mask_dx = dpdx(i.shadow_uv01.xy);
+    let mask_dy = dpdy(i.shadow_uv01.xy);
     var N = normalize(i.nrm);
     if (!ff) { N = -N; }
     let T0 = normalize(i.tan.xyz - N * dot(N, i.tan.xyz));
@@ -237,10 +338,12 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
     var fi: FragIn;
     fi.uv0 = i.uv.xy;
     fi.uv1 = i.uv.zw;
+    fi.uv2 = i.uv2_lm.xy;
     fi.vcol = i.vcol;
     fi.view = V;
     fi.nrm = N;
-    fi.wpos = i.wpos;
+    // WorldPosition uses UE3's z-up axes. xy ground projections use both horizontal axes.
+    fi.wpos = i.wpos.xzy;
     fi.view_w = 1.0 / i.pos.w;
     // B-327: PixelDepth is the planar view depth (UE3's ScreenPosition.w); vol_n.w = 0 gives the distance to the eye.
     fi.depth = select(length(g.cam_pos.xyz - i.wpos), fi.view_w, g.vol_n.w > 0.5);
@@ -278,9 +381,9 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
         irr = dir_light(i.l0, i.l1, i.l2, nts) * g.tune.z;
         sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0);
     } else if (inst.flags == 2u) {
-        let c0 = lm_sample(lm0, i.uv.zw) * inst.sc0.xyz;
-        let c1 = lm_sample(lm1, i.uv.zw) * inst.sc1.xyz;
-        let c2 = lm_sample(lm2, i.uv.zw) * inst.sc2.xyz;
+        let c0 = lm_sample(lm0, i.uv2_lm.zw) * inst.sc0.xyz;
+        let c1 = lm_sample(lm1, i.uv2_lm.zw) * inst.sc1.xyz;
+        let c2 = lm_sample(lm2, i.uv2_lm.zw) * inst.sc2.xyz;
         irr = dir_light(c0, c1, c2, nts) * g.tune.x;
         sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0);
     } else {
@@ -337,8 +440,10 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
             }
         }
         let rest = dyn_light_sum(i.inst, i.wpos, Nw, first, V, m.spec_power, dspec);
-        dyn = (dyn + rest.d) * g.tune3.z;
-        dyn_s = (dyn_s + m.specular * rest.s) * g.tune3.z * g.tune.y;
+        var cached: DynTerm;
+        if (masks) { cached = cached_light_sum(i, inst.cached_shadow, Nw, V, m.spec_power, dspec, mask_dx, mask_dy); }{{AB_LIT_LOOP_FS}}
+        dyn = (dyn + rest.d + cached.d) * g.tune3.z;
+        dyn_s = (dyn_s + m.specular * (rest.s + cached.s)) * g.tune3.z * g.tune.y;
         // Flag bit 0: the port draws the dynamic-light passes after its modulated shadows, so they are not shadowed.
         if ((dflags & 1u) != 0u) { irr_post = irr_post + dyn; } else { irr = irr + dyn; dyn_shadowed = true; }
     }

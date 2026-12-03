@@ -70,6 +70,7 @@ typedef struct N1Applied {
   uint32_t ao_failed;   /* 1: AO was asked for and its setup failed for this session */
   uint32_t pause_blur;  /* the pause backdrop blurs (setting on and BOTS_N1_PAUSE_FX not 0) */
   uint32_t render_w, render_h; /* the last frame's view rectangle: the render resolution */
+  float anisotropic_filtering; /* 0 for trilinear */
 } N1Applied;
 int32_t n1_applied(const N1Renderer* r, N1Applied* out); /* 0, or -1 for a NULL argument */
 
@@ -89,6 +90,10 @@ typedef struct N1Target {
   uint32_t clear; /* non-zero: clear the rectangle to clear_color first */
   float clear_color[4];
   float ambient_occlusion_strength; /* optional host SSAO strength; 0 disables it */
+  uint32_t high_character_shadows;
+  uint32_t anisotropic_filtering;
+  uint32_t bloom;
+  uint32_t depth_of_field;
 } N1Target;
 
 typedef struct N1Instance {
@@ -98,7 +103,14 @@ typedef struct N1Instance {
   uint32_t mat_offset; /* range in the frame's material handle array, one per mesh section */
   uint32_t mat_count;
   uint32_t env;        /* n1_env handle (owner's DynamicLightEnvironmentComponent) or N1_NONE */
+  uint32_t scene_info; /* guest scene attachment, zero for stand-alone scenes */
 } N1Instance;
+
+typedef struct N1UnmaskedLight {
+  uint32_t receiver;   /* FPrimitiveSceneInfo */
+  uint32_t guid[4];    /* LightGuid */
+} N1UnmaskedLight;
+void n1_set_unmasked_lights(N1Renderer* r, const N1UnmaskedLight* lights, uint32_t count);
 
 typedef struct N1SkelInstance {
   float transform[16];   /* LocalToWorld */
@@ -118,7 +130,8 @@ typedef struct N1SkelInstance {
  * `count` of them from float `row_offset` of the rows array: [location 3, old_location 3, size 3, rotation, colour 4,
  * relative_time, payload...] in UE3 units, as FBaseParticle stores them. Payload: for sub-UV sprites the frame data
  * [ImageH, ImageV, Interp, Image2H, Image2V] (5 floats; a host that can't locate it may pass all the module data after
- * the base particle and n1 searches it), for mesh particles their rotation (3 floats). */
+ * the base particle and n1 searches it), for mesh emitters with MeshRotationActive the Euler angles in degrees
+ * (3 floats). */
 typedef struct N1Emitter {
   uint32_t kind;       /* 0 sprite, 1 mesh */
   uint32_t material;   /* n1_pmaterial handle */
@@ -261,7 +274,7 @@ void n1_set_damage_tex(N1Renderer* r, const uint8_t* bgra, uint32_t w, uint32_t 
  * A feed without N1_FEED_FOG_POST keeps the last fog and post. n1_set_feed_bin: returns 0 or -1 (n1_last_error).
  * n1_check_feed (debugging): compares a JSON feed with the binary one built from the same state; returns the number of
  * differences (the first few in n1_last_error) or -1. */
-#define N1_FEED_VERSION 3u /* 3 (B-266): param_count + params, the post materials' scalar parameters */
+#define N1_FEED_VERSION 4u
 #define N1_FEED_FOG_POST 1u
 typedef struct N1FeedLight {
   uint32_t kind;  /* 0 point, 1 spot, 2 directional, 3 spherical harmonic, 4 sky */
@@ -309,6 +322,7 @@ typedef struct N1FeedBin {
   N1FeedFog fog;
   N1FeedPost post;
   const N1FeedParam* params; /* version 3 */
+  const uint32_t* light_guids; /* version 4, four words per light */
 } N1FeedBin;
 int32_t n1_set_feed_bin(N1Renderer* r, const N1FeedBin* feed);
 /* B-248: decodes the colour grades of these MaterialEffect paths on a background thread (the same paths a feed with
