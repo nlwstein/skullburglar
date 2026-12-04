@@ -210,11 +210,15 @@ Renderer::Renderer(const rex::ui::vulkan::VulkanDevice* device, PhysicalMemory m
       return;
     }
     REXLOG_INFO("gfx native: no dynamic rendering on this driver; drawing through render passes (BOTS_GFX_DR_SHIM)");
-    const bool serial = drshim::SerialCompiles(uint32_t(device_->properties().driverID),
-                                               std::getenv("BOTS_GFX_SERIAL_COMPILES"));
+    const uint32_t driver = uint32_t(device_->properties().driverID);
+    const bool keep_export = drshim::KeepColorExport(driver, std::getenv("BOTS_GFX_KEEP_COLOR_EXPORT"));
+    DrShim::SetKeepColorExport(keep_export);
+    const bool serial = drshim::SerialCompiles(driver, std::getenv("BOTS_GFX_SERIAL_COMPILES"));
     DrShim::SetSerialCompiles(serial);
-    REXLOG_INFO("gfx native: pipelines created {} (BOTS_GFX_SERIAL_COMPILES)",
-                serial ? "one at a time (this driver's compiler crashes on parallel ones)" : "in parallel");
+    REXLOG_INFO("gfx native: depth-only pipelines {} (BOTS_GFX_KEEP_COLOR_EXPORT); pipelines created {} "
+                "(BOTS_GFX_SERIAL_COMPILES)",
+                keep_export ? "keep a color export (this driver's compiler crashes without one)" : "as they are",
+                serial ? "one at a time" : "in parallel");
   }
   if (!vk_.Load(*device_, use_shim ? DrShim::WrappedGetDeviceProcAddr() : nullptr)) {
     Fail("the GPU's Vulkan driver lacks functions the renderer needs");
