@@ -21,6 +21,9 @@ class DrShim {
   // Creates the process-wide shim for this device. False if the driver lacks vkCreateRenderPass2 (Vulkan 1.2 / KHR).
   static bool Install(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkDevice device);
   static bool Active();
+  // Create graphics pipelines one at a time (a lock around the driver call), for drivers whose compiler crashes on
+  // concurrent pipelines that share a shader module (dr_shim_policy.h). Set once, before any pipeline is created.
+  static void SetSerialCompiles(bool on);
   // A view the shim didn't see created (the presenter's): tell it the format before rendering to it.
   static void NoteView(VkImageView view, VkFormat format);
   // For code that loads its own device functions (n1ffi): the same loader with the shim's entry points swapped in.

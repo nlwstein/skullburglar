@@ -35,6 +35,9 @@ struct Shim {
   PFN_vkDestroyImage destroy_image = nullptr;
 
   std::mutex mutex;
+  // Held around vkCreateGraphicsPipelines when serial_compiles is on (dr_shim_policy.h).
+  std::mutex compile_mutex;
+  bool serial_compiles = false;
   std::unordered_map<VkImageView, ViewInfo> views;
   std::unordered_map<VkImage, VkSampleCountFlagBits> samples;
   std::map<std::string, VkRenderPass> passes;                       // key bytes -> render pass
@@ -287,7 +290,10 @@ VKAPI_ATTR VkResult VKAPI_CALL ShimCreateGraphicsPipelines(VkDevice device, VkPi
     if (prev) prev->pNext = node->pNext; else ci.pNext = node->pNext;
     unlinked[i] = {prev, node};
   }
+  std::unique_lock<std::mutex> compile_lock;
+  if (s.serial_compiles) compile_lock = std::unique_lock<std::mutex>(s.compile_mutex);
   const VkResult result = s.create_graphics_pipelines(device, cache, count, copies.data(), alloc, pipelines);
+  if (compile_lock.owns_lock()) compile_lock.unlock();
   for (uint32_t i = 0; i < count; ++i) {  // the caller's chain stays as it was
     if (unlinked[i].rendering && unlinked[i].prev) unlinked[i].prev->pNext = unlinked[i].rendering;
   }
@@ -493,6 +499,9 @@ void DrShim::NoteView(VkImageView view, VkFormat format) {
   g_shim->views[view] = {format, VK_NULL_HANDLE};
 }
 bool DrShim::Active() { return g_shim != nullptr; }
+void DrShim::SetSerialCompiles(bool on) {
+  if (g_shim) g_shim->serial_compiles = on;
+}
 PFN_vkGetInstanceProcAddr DrShim::WrappedGetInstanceProcAddr() { return g_shim ? ShimGetInstanceProcAddr : nullptr; }
 PFN_vkGetDeviceProcAddr DrShim::WrappedGetDeviceProcAddr() { return g_shim ? ShimGetDeviceProcAddr : nullptr; }
 void DrShim::Stats(unsigned& passes, unsigned& framebuffers, unsigned long long& hits) {
