@@ -7,7 +7,8 @@
 //   a graphics pipeline's VkPipelineRenderingCreateInfo into a compatible VkRenderPass (same formats and samples),
 // and track image views and images (format, samples) so a rendering info can be turned into a render pass.
 // Attachment layouts stay as the caller declared them (initial = final = the rendering info's layout), so the caller's
-// own barriers keep working exactly as with dynamic rendering.
+// own barriers keep working exactly as with dynamic rendering. Separate depth/stencil layouts are written as the
+// equivalent combined ones (dr_shim_layout.h), which need no separateDepthStencilLayouts feature.
 //
 // Not supported (logged once, then the call is passed through as is): view masks, suspend/resume, stencil resolve.
 #pragma once

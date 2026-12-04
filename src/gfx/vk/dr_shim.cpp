@@ -1,4 +1,5 @@
 #include "dr_shim.h"
+#include "dr_shim_layout.h"
 
 #include <cstdio>
 #include <cstring>
@@ -96,8 +97,26 @@ struct Att {
   VkResolveModeFlagBits resolve_mode = VK_RESOLVE_MODE_NONE;
 };
 
+static_assert(drshim::kDepthStencilAttachmentOptimal == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+static_assert(drshim::kDepthStencilReadOnlyOptimal == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+static_assert(drshim::kDepthAttachmentOptimal == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+static_assert(drshim::kDepthReadOnlyOptimal == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+static_assert(drshim::kStencilAttachmentOptimal == VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL);
+static_assert(drshim::kStencilReadOnlyOptimal == VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL);
+
+VkImageLayout PassLayout(VkImageLayout layout) { return VkImageLayout(drshim::PassLayout(uint32_t(layout))); }
+
 // Creates (or finds) the render pass for colors + depth/stencil, in the order [colors..., depth, resolves...].
-VkRenderPass GetPass(Shim& s, const std::vector<Att>& colors, const Att* depth) {
+// The depth attachment's layouts go through PassLayout (dr_shim_layout.h).
+VkRenderPass GetPass(Shim& s, const std::vector<Att>& colors, const Att* depth_in) {
+  Att depth_att;
+  const Att* depth = nullptr;
+  if (depth_in) {
+    depth_att = *depth_in;
+    depth_att.layout = PassLayout(depth_att.layout);
+    depth_att.resolve_layout = PassLayout(depth_att.resolve_layout);
+    depth = &depth_att;
+  }
   std::string key;
   Put(key, uint32_t(colors.size()));
   auto add = [&](const Att& a) {
