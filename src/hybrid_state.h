@@ -51,6 +51,8 @@ struct HybridCamera {
   float fade_scale[3] = {1, 1, 1};
   float fade_overlay[3] = {0, 0, 0};
   float fade_amount = 0;
+  float god_exposure = 0;
+  float god_screen[2] = {};  // light point in texture space for this view
 };
 
 // Fill 4 (n1, hybrid_fill.cpp): the static meshes UE3 has attached to its scene, read from the live engine objects
@@ -135,6 +137,7 @@ struct HybridScene {
     uint32_t mat_offset, mat_count;  // range in `materials` (Materials overrides; null entries keep the mesh's)
     const char* env;      // the owner's DynamicLightEnvironmentComponent path (LightEnvironment), or null
     uint32_t scene_info = 0;
+    uint32_t occluder = 0;
   };
   struct Skel {
     float transform[16];  // LocalToWorld
@@ -144,7 +147,8 @@ struct HybridScene {
     float bounds[4];                   // world bounding sphere: centre, radius
     const char* env;                   // DynamicLightEnvironmentComponent path, or null
     uint32_t lod = 0;                  // PredictedLODLevel: SpaceBases holds only this LOD's RequiredBones (B-265)
-    uint32_t flags = 0;                // bots::outline::kSkelOutline: bSpecialHighlight (B-277e)
+    static constexpr uint32_t kGodOccluder = 1u << 1;
+    uint32_t flags = 0;                // bit 0: bots::outline::kSkelOutline (B-277e). Bit 1: kGodOccluder.
   };
   // One particle emitter instance (sprite or mesh) with its live particles in `particle_rows`: `count` rows of
   // `row_floats` floats from `row_offset`, each [location 3, old_location 3, size 3, rotation, colour 4,

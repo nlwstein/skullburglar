@@ -203,6 +203,7 @@ struct Offsets {
       static_mesh_ref,
       forced_lod, skeletal_mesh_ref, space_bases, predicted_lod, template_ref, decal_material,
       special_highlight;  // B-277(e): SkeletalMeshComponent.bSpecialHighlight (the enemy outline)
+  Field use_as_occluder, depth_priority;
   Field owner_no_see, only_owner_see;  // suspect detector: view-owner-dependent hide flags of a primitive
   bool actor = false;
   Field actor_hidden;
@@ -267,6 +268,8 @@ const ClassInfo& ClassifySlow(uint32_t cls) {
       o.scene_info = FindProp(cls, "SceneInfo");
       o.local_to_world = FindProp(cls, "LocalToWorld");
       o.bounds = FindProp(cls, "Bounds");
+      o.use_as_occluder = FindProp(cls, "bUseAsOccluder");
+      o.depth_priority = FindProp(cls, "DepthPriorityGroup");
       o.hidden_game = FindProp(cls, "HiddenGame");
       o.last_render_time = FindProp(cls, "LastRenderTime");
       o.owner = FindProp(cls, "Owner");
@@ -2296,21 +2299,13 @@ uint64_t PostQuick() {
   return h;
 }
 
-// The player's post chain and blended settings (LightsPostJson's `post`), as raw numbers.
 // B-313: the hybrid frame skips FSceneRenderer::Render, so SfGodRaysEffect's per-view update never runs and its
-// vTextureSpaceLightPoint / fExposureInterpolator stay at 0. Redo it here: the nearest SfGodLight actor's location
-// projected with the camera (texture space, y down), the exposure target (Exposure on screen, half within [-0.5, 1.5],
-// else 0), and the interpolator eased toward it at ExposureSpeed per second.
-struct GodLive {
-  bool have = false;
-  float x = 0, y = 0, eased = 0;
-};
-GodLive GodUpdate(uint32_t effect, uint32_t cls, float exposure) {
-  static std::vector<uint32_t> lights;
+// vTextureSpaceLightPoint / fExposureInterpolator stay at their initial values. Project the nearest SfGodLight
+// actor's location with the same FSceneView we publish to n1 (texture space, y down).
+bool GodLightPoint(const HybridCamera& cam, float (&screen)[2], bool compare) {
+  static std::vector<std::pair<uint32_t, uint32_t>> lights;  // UObject and its slot, checked after level unloads
   static std::unordered_map<uint32_t, bool> is_light;
   static auto last_scan = std::chrono::steady_clock::time_point{};
-  static auto last_tick = std::chrono::steady_clock::time_point{};
-  static float eased = 0;
   const auto now = std::chrono::steady_clock::now();
   if (now - last_scan > std::chrono::seconds(2) && FindObjectTable()) {
     last_scan = now;
@@ -2322,71 +2317,69 @@ GodLive GodUpdate(uint32_t effect, uint32_t cls, float exposure) {
       const uint32_t c = U32(o + 0x34);
       auto [it, fresh] = is_light.try_emplace(c, false);
       if (fresh) it->second = Readable(c) && std::string_view(ClassName(o)) == "SfGodLight";
-      if (it->second && Path(o).find("Default__") == std::string::npos) lights.push_back(o);  // not the class default object
+      if (it->second && Path(o).find("Default__") == std::string::npos) lights.emplace_back(o, i);  // not the class default object
     }
   }
-  if (std::getenv("BOTS_N1_GODCMP")) {
-    static size_t seen = ~size_t(0);
-    if (seen != lights.size()) {
-      seen = lights.size();
-      static FieldEx l2;
-      for (uint32_t a : lights) {
-        if (!l2.ok()) l2 = FindEx(U32(a + 0x34), "Location");
-        REXLOG_INFO("god light {} at {} {} {}", Path(a), F32(a + l2.offset), F32(a + l2.offset + 4), F32(a + l2.offset + 8));
-      }
-      REXLOG_INFO("god lights: {}", lights.size());
-    }
+  static size_t seen = ~size_t(0);
+  const bool log_lights = compare && seen != lights.size();
+  static FieldEx loc;
+  std::array<float, 3> nearest{};
+  float best = 1e30f;
+  bool found = false;
+  for (const auto& [a, index] : lights) {
+    if (!AliveAt(a, index) || ClassName(a) != std::string_view("SfGodLight")) continue;
+    if (!loc.ok()) loc = FindEx(U32(a + 0x34), "Location");
+    if (!loc.ok()) break;
+    const std::array<float, 3> w = {F32(a + loc.offset), F32(a + loc.offset + 4), F32(a + loc.offset + 8)};
+    if (log_lights) REXLOG_INFO("god light {} at {} {} {}", Path(a), w[0], w[1], w[2]);
+    const float dx = w[0] - cam.location[0], dy = w[1] - cam.location[1], dz = w[2] - cam.location[2];
+    const float d2 = dx * dx + dy * dy + dz * dz;
+    if (!(d2 < best)) continue;
+    best = d2;
+    nearest = w;
+    found = true;
   }
-  double dt = last_tick.time_since_epoch().count() ? std::chrono::duration<double>(now - last_tick).count() : 0;
-  last_tick = now;
-  dt = std::min(dt, 0.25);
-  GodLive out;
-  Camera cam;
-  uint32_t wi = 0;
-  float target = 0;
-  if (ReadCamera(cam, wi)) {
-    static FieldEx loc;
-    float best = 1e30f;
-    for (uint32_t a : lights) {
-      if (!IsObject(a)) continue;
-      if (!loc.ok()) loc = FindEx(U32(a + 0x34), "Location");
-      if (!loc.ok()) break;
-      float w[4] = {F32(a + loc.offset), F32(a + loc.offset + 4), F32(a + loc.offset + 8), 1};
-      const float dx = w[0] - cam.location[0], dy = w[1] - cam.location[1], dz = w[2] - cam.location[2];
-      const float d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 >= best) continue;
-      float v[4], c[4];
-      for (int k = 0; k < 4; ++k) v[k] = w[0] * cam.view[k] + w[1] * cam.view[4 + k] + w[2] * cam.view[8 + k] + cam.view[12 + k];
-      for (int k = 0; k < 4; ++k) c[k] = v[0] * cam.proj[k] + v[1] * cam.proj[4 + k] + v[2] * cam.proj[8 + k] + v[3] * cam.proj[12 + k];
-      best = d2;
-      out.have = true;
-      if (std::fabs(c[3]) < 1e-6f) c[3] = 1e-6f;  // the game does not reject points behind the camera: they project mirrored
-      out.x = c[0] / c[3] * 0.5f + 0.5f;
-      out.y = 0.5f - c[1] / c[3] * 0.5f;
-    }
+  if (log_lights) {
+    seen = lights.size();
+    REXLOG_INFO("god lights: {}", seen);
   }
-  if (out.have) {
-    const bool on = out.x >= 0 && out.x <= 1 && out.y >= 0 && out.y <= 1;
-    const bool close_by = out.x >= -0.5f && out.x <= 1.5f && out.y >= -0.5f && out.y <= 1.5f;
-    target = on ? exposure : close_by ? exposure * 0.5f : 0.f;
-  }
-  float speed = FieldF(effect, FindEx(cls, "ExposureSpeed"), 1.f);
-  if (!(speed > 0)) speed = 1.f;
-  const float step = speed * float(dt);
-  eased = eased < target ? std::min(eased + step, target) : std::max(eased - step, target);
-  out.eased = eased;
-  return out;
+  if (!found) return false;
+
+  const auto& [x, y, z] = nearest;
+  const float* m = cam.view_proj;
+  const float cx = x * m[0] + y * m[4] + z * m[8] + m[12];
+  const float cy = x * m[1] + y * m[5] + z * m[9] + m[13];
+  float cw = x * m[3] + y * m[7] + z * m[11] + m[15];
+  // Retail projects points behind the camera too!
+  // Negative w mirrors the point.
+  if (std::fabs(cw) < 1e-6f) cw = 1e-6f;
+  screen[0] = cx / cw * 0.5f + 0.5f;
+  screen[1] = 0.5f - cy / cw * 0.5f;
+  return std::isfinite(screen[0]) && std::isfinite(screen[1]);
 }
 
-// BOTS_N1_GODUPDATE=0 keeps the game's own state (right when the game renders the view itself, as in dual mode).
-bool HybridGodUpdate() {
-  static const bool on = [] {
-    const char* v = std::getenv("BOTS_N1_GODUPDATE");
-    return !(v && v[0] == '0');
-  }();
-  return on;
+uint32_t GodEffect() {
+  const uint32_t chain = PlayerPostChain();
+  if (!IsObject(chain)) return 0;
+  const Field effects = Prop(chain, "Effects");
+  if (!effects.ok()) return 0;
+  const uint32_t data = U32(chain + effects.offset), n = U32(chain + effects.offset + 4);
+  uint32_t effect = 0;
+  for (uint32_t i = 0; Readable(data) && i < n && i < 32; ++i) {
+    const uint32_t e = U32(data + 4 * i);
+    if (IsObject(e) && ClassName(e) == std::string_view("SfGodRaysEffect") && PropBool(e, "Enabled")) effect = e;
+  }
+  return effect;
 }
 
+bool GodRayOccluder(uint32_t component) {
+  // The retail world prepass walks the visible static mesh bitset before testing the primitive's occluder flag
+  // (82BB0104-82BB01A4). MeshComponent and ModelComponent supply bUseAsOccluder in their cooked defaults.
+  return g_off.use_as_occluder.ok() && (U32(component + g_off.use_as_occluder.offset) & g_off.use_as_occluder.mask) &&
+         g_off.depth_priority.ok() && *Raw(component + g_off.depth_priority.offset) == 1;  // SDPG_World
+}
+
+// The player's post chain and blended settings (LightsPostJson's `post`), as raw numbers.
 void PostBin(HybridLighting& out) {
   HybridPost& p = out.post;
   std::memset(&p, 0, sizeof(p));
@@ -2454,35 +2447,12 @@ void PostBin(HybridLighting& out) {
                       FieldF(e, FindEx(cls, "vTextureSpaceLightPointY"), nan));
         if (!FieldB(e, FindEx(cls, "Enabled"))) continue;
         p.flags |= kPfGod;
-        // B-313: the port renders with the eased exposure, not Exposure. SfGodRaysEffect's per-view update
-        // (vtable +0x128) projects the nearest SfGodLight actor to texture space (vTextureSpaceLightPoint), sets
-        // fExposureTarget = Exposure with the point on screen, Exposure / 2 within [-0.5, 1.5], else 0, and moves
-        // fExposureInterpolator toward it at ExposureSpeed per second; the scene proxy takes the interpolator as
-        // its exposure and the pass is skipped at <= 0.
-        float eased = FieldF(e, FindEx(cls, "fExposureInterpolator"), nan);
-        float lx = FieldF(e, FindEx(cls, "vTextureSpaceLightPointX"), nan), ly = FieldF(e, FindEx(cls, "vTextureSpaceLightPointY"), nan);
-        if (HybridGodUpdate()) {
-          const GodLive g = GodUpdate(e, cls, FieldF(e, FindEx(cls, "Exposure"), 0.f));
-          if (std::getenv("BOTS_N1_GODCMP"))  // the game's own state next to ours (only meaningful when the game renders the view)
-            REXLOG_INFO("god cmp: game {} {} {} ours {} {} {}", eased, lx, ly, g.eased, g.x, g.y);
-          if (g.have) eased = g.eased, lx = g.x, ly = g.y;
-        }
-        p.god[0] = std::isnan(eased) ? FieldF(e, FindEx(cls, "Exposure"), nan) : std::max(eased, 0.f);
+        // The view supplies the light point and eased exposure. The post feed carries the effect's parameters.
         p.god[1] = FieldF(e, FindEx(cls, "DecayPerSample"), nan);
         p.god[2] = FieldF(e, FindEx(cls, "RayMagnitude"), nan);
         float c[3];
         Triple(e, FindEx(cls, "ModulateRayColour"), c);
         for (int k = 0; k < 3; ++k) p.god[3 + k] = std::isnan(c[k]) ? 255.f : c[k];
-        p.god[6] = lx;
-        p.god[7] = ly;
-        if (std::getenv("BOTS_N1_POST_LOG")) {  // B-313: the effect's live state, when it moves (a frozen state = no per-view update)
-          static int last[3] = {-99, -99, -99};
-          const int q[3] = {int(p.god[0] * 100.f), int(p.god[6] * 20.f), int(p.god[7] * 20.f)};
-          if (q[0] != last[0] || q[1] != last[1] || q[2] != last[2]) {
-            std::copy(q, q + 3, last);
-            REXLOG_INFO("god feed: exposure {} light {} {}", p.god[0], p.god[6], p.god[7]);
-          }
-        }
       }
     }
   }
@@ -3157,6 +3127,76 @@ bool StylizedKill() { return g_stylized_kill.load(std::memory_order_acquire); }
 
 bool StylizedKillToGame() { return g_kill_to_game.load(std::memory_order_acquire); }
 
+void UpdateGodRays(uint8_t* base, HybridCamera& cam, float delta) {
+  g_base = base;
+  cam.god_exposure = 0.f;
+  cam.god_screen[0] = cam.god_screen[1] = 0.f;
+  static uint32_t last_effect = 0;
+  static float last_time = 0, eased = 0;
+  const uint32_t effect = GodEffect();
+  if (effect != last_effect || cam.time < last_time) {
+    eased = 0;
+    last_effect = effect;
+  } else if (cam.time == last_time) {
+    delta = 0;  // a repeated view can move the light point without advancing exposure
+  }
+  last_time = cam.time;
+  if (!effect) return;
+
+  static uint32_t cls = 0;
+  static FieldEx exposure, speed, guest_eased, guest_x, guest_y;
+  if (const uint32_t c = U32(effect + 0x34); c != cls) {
+    cls = c;
+    exposure = FindEx(c, "Exposure");
+    speed = FindEx(c, "ExposureSpeed");
+    guest_eased = FindEx(c, "fExposureInterpolator");
+    guest_x = FindEx(c, "vTextureSpaceLightPointX");
+    guest_y = FindEx(c, "vTextureSpaceLightPointY");
+  }
+  static const bool compare = std::getenv("BOTS_N1_GODCMP") != nullptr;
+  // BOTS_N1_GODUPDATE=0 keeps the game's own state (right when the game renders the view itself, as in dual mode).
+  static const bool use_guest_state = [] {
+    const char* v = std::getenv("BOTS_N1_GODUPDATE");
+    return v && v[0] == '0';
+  }();
+  if (!use_guest_state) {
+    if (GodLightPoint(cam, cam.god_screen, compare)) {
+      // B-313: SfGodRaysEffect's per-view update (vtable +0x128) sets fExposureTarget = Exposure with the point on
+      // screen, Exposure / 2 within [-0.5, 1.5], else 0, and moves fExposureInterpolator toward it at ExposureSpeed
+      // per second. The scene proxy takes the interpolator as its exposure and skips the pass at <= 0.
+      const auto& [x, y] = cam.god_screen;
+      const bool on = x >= 0 && x <= 1 && y >= 0 && y <= 1;
+      const bool close_by = x >= -0.5f && x <= 1.5f && y >= -0.5f && y <= 1.5f;
+      const float amount = std::max(0.f, FieldF(effect, exposure, 0.f));
+      const float target = on ? amount : close_by ? amount * 0.5f : 0.f;
+      const float rate = FieldF(effect, speed, 1.f);
+      const float step = std::max(delta, 0.f) * (rate > 0 ? rate : 1.f);
+      eased += std::clamp(target - eased, -step, step);
+      cam.god_exposure = eased;
+    } else {
+      eased = 0;
+    }
+  } else {
+    cam.god_exposure = std::max(0.f, FieldF(effect, guest_eased, 0.f));
+    cam.god_screen[0] = FieldF(effect, guest_x, 0.f);
+    cam.god_screen[1] = FieldF(effect, guest_y, 0.f);
+  }
+  if (compare)  // the game's state next to ours (only meaningful when the game renders the view)
+    REXLOG_INFO("god cmp: game {} {} {} ours {} {} {}",
+                FieldF(effect, guest_eased, 0.f), FieldF(effect, guest_x, 0.f), FieldF(effect, guest_y, 0.f),
+                cam.god_exposure, cam.god_screen[0], cam.god_screen[1]);
+  static const bool post_log = std::getenv("BOTS_N1_POST_LOG") != nullptr;
+  if (post_log) {  // B-313: the effect's live state, when it moves
+    static std::array<float, 3> last = {-99, -99, -99};
+    const std::array q = {std::trunc(cam.god_exposure * 100.f), std::trunc(cam.god_screen[0] * 20.f),
+                          std::trunc(cam.god_screen[1] * 20.f)};
+    if (q != last) {
+      last = q;
+      REXLOG_INFO("god feed: exposure {} light {} {}", cam.god_exposure, cam.god_screen[0], cam.god_screen[1]);
+    }
+  }
+}
+
 void UpdateStylizedKill(uint8_t* base) {
   if (!StylizedKillPortOn()) return;
   g_base = base;
@@ -3414,6 +3454,7 @@ void Live(uint8_t* base) {
       sk.flags = g_off.special_highlight.ok()
                      ? bots::outline::SkelFlags(U32(c + g_off.special_highlight.offset), g_off.special_highlight.mask)
                      : 0;
+      if (GodRayOccluder(c)) sk.flags |= HybridScene::Skel::kGodOccluder;
       if (g_off.bounds.ok()) {  // FBoxSphereBounds {Origin, BoxExtent, SphereRadius}
         const uint32_t b = c + g_off.bounds.offset;
         sk.bounds[0] = F32(b), sk.bounds[1] = F32(b + 4), sk.bounds[2] = F32(b + 8), sk.bounds[3] = F32(b + 24);
@@ -3433,6 +3474,7 @@ void Live(uint8_t* base) {
     inst.light = lc.light_path;
     inst.env = lc.env_path;
     inst.scene_info = U32(c + g_off.scene_info.offset);
+    inst.occluder = GodRayOccluder(c);
     inst.mat_offset = uint32_t(out.materials.size());
     inst.mat_count = uint32_t(lc.materials.size());
     out.materials.insert(out.materials.end(), lc.materials.begin(), lc.materials.end());
