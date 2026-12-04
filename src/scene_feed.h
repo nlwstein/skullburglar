@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <string>
 
+#include "hybrid_state.h"
+
 namespace bots::scenefeed {
 
 // Game thread, from the per-frame input poll. Does nothing unless a scenefeed command asked for work.
@@ -17,6 +19,9 @@ void Live(uint8_t* base);
 // Whether Live runs at BeginRenderingViewFamily (BOTS_N1_FEED_AT_DRAW, default 1) rather than at the next input poll.
 // At the poll, the render thread could reach the frame's marker before its scene existed (stale or doubled frames).
 bool LiveAtDraw();
+
+// Game thread before FSceneView is published. delta is the view family's DeltaWorldTime.
+void UpdateGodRays(uint8_t* base, HybridCamera& cam, float delta);
 
 // B-323: game thread, once per scene view family in n1 mode. Reads the player's post chain and notes whether a stylized
 // counter-kill (a MerkYouSpace post material) is on; StylizedKill() returns the last result, StylizedKillToGame()

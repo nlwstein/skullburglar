@@ -151,6 +151,7 @@ pub struct MaterialAsset {
     pub diffuse: Option<String>,
     pub blend: String,
     pub two_sided: bool,
+    pub casts_god_rays: bool,
     /// N8's material IR (the whole graph, MIC parameters folded in), when the chain resolves to a Material.
     #[serde(skip)]
     pub def: Option<Arc<ue3::matir::MatDef>>,
@@ -813,6 +814,8 @@ impl AssetDb {
             })
             .unwrap_or_default();
         mo.two_sided = props.get("TwoSided").map(|x| x.bool_value).unwrap_or(false);
+        let casts_god_rays = props.get("bCastsGodRays").map(|x| x.bool_value);
+        mo.casts_god_rays = casts_god_rays.unwrap_or(false);
         let cands: Vec<String> = props
             .list
             .iter()
@@ -830,7 +833,8 @@ impl AssetDb {
             .map(|o| p.obj_path(o));
         if depth < 4 {
             if let Some(parent) = parent {
-                if mo.diffuse.is_none() || mo.blend.is_empty() {
+                let inherit_surface = mo.diffuse.is_none() || mo.blend.is_empty();
+                if inherit_surface || casts_god_rays.is_none() {
                     let pm = self.resolve_material(&parent, depth + 1);
                     if mo.diffuse.is_none() {
                         mo.diffuse = pm.diffuse;
@@ -838,7 +842,10 @@ impl AssetDb {
                     if mo.blend.is_empty() {
                         mo.blend = pm.blend;
                     }
-                    mo.two_sided |= pm.two_sided;
+                    if inherit_surface {
+                        mo.two_sided |= pm.two_sided;
+                    }
+                    mo.casts_god_rays = casts_god_rays.unwrap_or(pm.casts_god_rays);
                 }
             }
         }

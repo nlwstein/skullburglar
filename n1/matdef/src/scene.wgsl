@@ -312,6 +312,35 @@ fn cached_light_sum(i: VOut, cached: vec4<u32>, N: vec3<f32>, V: vec3<f32>, powe
 }
 
 {{AB_LIT_LOOP_DECLS}}
+fn material_input(i: VOut, N: vec3<f32>, T0: vec3<f32>, B: vec3<f32>, V: vec3<f32>) -> FragIn {
+    var fi: FragIn;
+    fi.uv0 = i.uv.xy;
+    fi.uv1 = i.uv.zw;
+    fi.uv2 = i.uv2_lm.xy;
+    fi.vcol = i.vcol;
+    fi.view = V;
+    fi.nrm = N;
+    // WorldPosition uses UE3's z-up axes. xy ground projections use both horizontal axes.
+    fi.wpos = i.wpos.xzy;
+    fi.view_w = 1.0 / i.pos.w;
+    // B-327: PixelDepth is the planar view depth (UE3's ScreenPosition.w); vol_n.w = 0 gives the distance to the eye.
+    fi.depth = select(length(g.cam_pos.xyz - i.wpos), fi.view_w, g.vol_n.w > 0.5);
+    fi.scene_w = SCENE_W_EXPR;
+    fi.view_ts = vec3<f32>(dot(V, T0), dot(V, B), dot(V, N));
+    // B-189: TemplateBody_Mat and other skin materials bend their normal toward LightVector (a wrap).
+    var Lk = g.sun_dir.xyz;
+    if (DYN_ON && instances[i.inst].flags == 0u) {
+        let ev0 = inst_dyn[i.inst].y;
+        if (ev0 > 0u) { Lk = envs[13u * (ev0 - 1u)].xyz; }
+    }
+    fi.light_ts = vec3<f32>(dot(Lk, T0), dot(Lk, B), dot(Lk, N));
+    fi.refl_ts = (u32(g.amb_up.w) & 16u) != 0u;
+    fi.fresnel_ts = (u32(g.amb_up.w) & 32u) != 0u;
+    return fi;
+}
+
+{{GOD_MASK}}
+
 // Two entry points: `fs` for draws whose instance has cached static lights that reach it, `fs_nomask` for every other
 // draw. The cached light code costs the T480 (UHD 620) time even where it never runs (register pressure), so the draws
 // that can't use it get a pipeline without it; their `cached` term is zero either way.
@@ -335,29 +364,7 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     let T0 = normalize(i.tan.xyz - N * dot(N, i.tan.xyz));
     let B = cross(N, T0) * i.tan.w;
     let V = normalize(g.cam_pos.xyz - i.wpos);
-    var fi: FragIn;
-    fi.uv0 = i.uv.xy;
-    fi.uv1 = i.uv.zw;
-    fi.uv2 = i.uv2_lm.xy;
-    fi.vcol = i.vcol;
-    fi.view = V;
-    fi.nrm = N;
-    // WorldPosition uses UE3's z-up axes. xy ground projections use both horizontal axes.
-    fi.wpos = i.wpos.xzy;
-    fi.view_w = 1.0 / i.pos.w;
-    // B-327: PixelDepth is the planar view depth (UE3's ScreenPosition.w); vol_n.w = 0 gives the distance to the eye.
-    fi.depth = select(length(g.cam_pos.xyz - i.wpos), fi.view_w, g.vol_n.w > 0.5);
-    fi.scene_w = SCENE_W_EXPR;
-    fi.view_ts = vec3<f32>(dot(V, T0), dot(V, B), dot(V, N));
-    // B-189: TemplateBody_Mat and other skin materials bend their normal toward LightVector (a wrap).
-    var Lk = g.sun_dir.xyz;
-    if (DYN_ON && inst.flags == 0u) {
-        let ev0 = inst_dyn[i.inst].y;
-        if (ev0 > 0u) { Lk = envs[13u * (ev0 - 1u)].xyz; }
-    }
-    fi.light_ts = vec3<f32>(dot(Lk, T0), dot(Lk, B), dot(Lk, N));
-    fi.refl_ts = (u32(g.amb_up.w) & 16u) != 0u;
-    fi.fresnel_ts = (u32(g.amb_up.w) & 32u) != 0u;
+    let fi = material_input(i, N, T0, B, V);
     let m = eval_material(fi);
     if (MASKED && m.mask < CLIP) { discard; }
 
@@ -426,9 +433,10 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
             let ids = inst_dyn[i.inst].x;
             let id0 = ids & 0xFFu;
             var f1 = fi;
-            var L1 = Lk;
-            if (id0 != 0xFFu) { L1 = normalize(dyn_lights[4u * id0].xyz - i.wpos); }
-            f1.light_ts = vec3<f32>(dot(L1, T0), dot(L1, B), dot(L1, N));
+            if (id0 != 0xFFu) {
+                let L1 = normalize(dyn_lights[4u * id0].xyz - i.wpos);
+                f1.light_ts = vec3<f32>(dot(L1, T0), dot(L1, B), dot(L1, N));
+            }
             let m1 = eval_material(f1);
             var n1 = vec3<f32>(0.0, 0.0, 1.0);
             if (m1.has_normal) { n1 = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), m1.normal, g.tune2.z)); }

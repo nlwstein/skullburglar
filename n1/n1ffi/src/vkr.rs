@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 mod ab;
 mod aa;
+mod god_mask;
 mod gprof;
 pub(crate) mod ao;
 mod msaa;
@@ -69,15 +70,13 @@ const PAUSE_SET0: usize = POST_PASSES - 1 - PAUSE_PASSES;
 const _: () = assert!(8 + POST_MATS <= PAUSE_SET0, "the pause blur's sets must not overlap a material or the damage set");
 /// The god-rays target's side: the port's ray pass and its mask are 128x128 (B-313).
 const GOD_GRID: u32 = 128;
-/// B-313: view distance (UE units) from which the god-rays mask counts a pixel as sky. The port's mask pass leaves
-/// out the sky dome; n1's depth has it, so the dome (and nothing nearer) must fall past this.
+/// B-313: sky distance used by the legacy depth-based shader in the post chain A/B tool.
 const GOD_SKY_DIST: f32 = 5.0e4;
 
 /// The post pipelines one frame draws with (`Renderer::post_set`).
 #[derive(Clone)]
 struct PostSet {
     god: vk::Pipeline,
-    god_mask: vk::Pipeline,
     grade: vk::Pipeline,
     down: vk::Pipeline,
     blur: vk::Pipeline,
@@ -98,8 +97,8 @@ fn post_leg_module(device: &ash::Device) -> Result<Option<(vk::ShaderModule, Vec
     Ok(Some((m, if shaders::split_entries() { words } else { Vec::new() })))
 }
 
-/// B-320: the composites' ray fade as shader constants [near, 1 / (far - near), 0, 0] (see `godref::depth_fade`).
-/// `BOTS_N1_GODFADE=near,far` (UE units) sets it, `BOTS_N1_GODFADE=0` turns it off (the game's own composite).
+/// B-320: the legacy composite's ray fade as shader constants [near, 1 / (far - near), 0, 0] (see `godref::depth_fade`).
+/// `BOTS_N1_GODFADE=near,far` (UE units) sets it, `BOTS_N1_GODFADE=0` turns it off.
 fn god_fade() -> [f32; 4] {
     static F: std::sync::OnceLock<[f32; 4]> = std::sync::OnceLock::new();
     *F.get_or_init(|| {
@@ -237,6 +236,7 @@ pub struct Target {
     pub anisotropic_filtering: u32,
     pub bloom: bool,
     pub depth_of_field: bool,
+    pub god_rays: bool,
 }
 
 /// Static vertex as the matdef shader reads it (76 bytes).
@@ -296,6 +296,7 @@ pub struct SkinInst {
     pub bounds: [f32; 4],
     /// B-277(e): draw the enemy outline for this instance.
     pub outline: bool,
+    pub occluder: bool,
 }
 
 /// One skinned draw: a section of a skinned mesh (`add_skin_mesh` id) for `SkinFrame::insts[instance]`.
@@ -336,6 +337,7 @@ pub struct MatInfo {
     ntex: usize,
     pub blend: Blend,
     pub two_sided: bool,
+    casts_god_rays: bool,
     /// B-327: the shader reads the scene depth (soft edge), so the draw goes in the read-only-depth pass.
     soft: bool,
 }
@@ -604,8 +606,11 @@ pub struct Renderer {
     pause: crate::pause::PauseCache,
     /// B-313: the god-rays texture, 128x128 like the port's (`GOD_GRID` in post.wgsl), whatever the render size.
     god: Option<Rt>,
-    /// B-414: the sky mask the ray pass reads (128x128, made by `fs_god_mask` each frame the rays run).
+    /// 128x128 godrays prepass, along with its independently sized depth attachment.
     god_mask: Option<Rt>,
+    god_depth: Option<Rt>,
+    god_coverage: god_mask::Coverage,
+    god_draws: Vec<(Draw, bool)>,
     /// W4: the graded scene (full res), when the level's MaterialEffect grade isn't the identity.
     graded: Option<Rt>,
     /// B-273: a copy of the HDR target taken before the sprite pass, for DestColor particle materials (the QTE ring).
@@ -933,6 +938,7 @@ impl Renderer {
             } else {
                 None
             };
+            let god_coverage = god_mask::Coverage::new(&device, set0_layout, store.cache, dyn_cull)?;
             let gprof = gprof::GpuProf::from_env(&instance, &device, ctx.physical_device);
             let post_leg = post_leg_module(&device)?;
             let ab_state = ab::AbState::from_env(&instance, &device, ctx.physical_device);
@@ -1010,6 +1016,9 @@ impl Renderer {
                 pause: Default::default(),
                 god: None,
                 god_mask: None,
+                god_depth: None,
+                god_coverage,
+                god_draws: Vec::new(),
                 graded: None,
                 destc: None,
                 near: 5.0,
@@ -1065,7 +1074,6 @@ impl Renderer {
             r.post_pipe("fs_comp", color_format)?;
             r.post_pipe("fs_copy", color_format)?;
             r.post_pipe("fs_god", HDR_FORMAT)?;
-            r.post_pipe("fs_god_mask", HDR_FORMAT)?;
             // The post materials' passes too (the damage effect's at the first hit, the gangsta-fire and death ones at
             // their first use): built on the frame that first needs them, they can stall it (a Metal compile under
             // MoltenVK). Each runs as a middle pass (HDR) or the last one (the target's format).
@@ -1653,7 +1661,7 @@ impl Renderer {
                 for &masks in crate::precompile::static_light_variants(false) {
                     self.store.prewarm_scene_pipe(SceneKey {
                         shader: id, blend, depth_read_only: crate::store::scene_depth_read_only(c.soft, blend), skin: false, cull,
-                        masks,
+                        masks, god_mask: None,
                     });
                 }
                 id
@@ -1701,6 +1709,7 @@ impl Renderer {
                     ntex: c.ntex,
                     blend: m.blend,
                     two_sided: m.two_sided,
+                    casts_god_rays: m.casts_god_rays,
                     soft: c.soft,
                 });
                 (self.materials.len() as u32 - 1, set, b)
@@ -1757,6 +1766,7 @@ impl Renderer {
         mi.skey = skey;
         mi.blend = m.blend;
         mi.two_sided = m.two_sided;
+        mi.casts_god_rays = m.casts_god_rays;
         mi.soft = c.soft;
         Ok(id)
     }
@@ -1785,8 +1795,6 @@ impl Renderer {
     /// Every post pipeline a frame can use, from the shipping post module or (`leg`) the previous one.
     fn post_set(&mut self, leg: bool, pre: Option<&'static str>, pause: bool, mats: &[&'static str]) -> Result<PostSet> {
         let cf = self.color_format;
-        // The mask pass is only in the shipping post.wgsl; the previous one (A/B feature `post`) runs it too, its rays ignore the result.
-        let god_mask = self.post_pipe_v("fs_god_mask", HDR_FORMAT, false)?;
         let mut p = |fs: &'static str, f: vk::Format| self.post_pipe_v(fs, f, leg);
         let god = p("fs_god", HDR_FORMAT)?;
         let (grade, down, blur) = (p("fs_grade", HDR_FORMAT)?, p("fs_down", HDR_FORMAT)?, p("fs_blur", HDR_FORMAT)?);
@@ -1803,7 +1811,7 @@ impl Renderer {
                 out.push(p(fs, if j + 1 == mats.len() { cf } else { HDR_FORMAT })?);
             }
         }
-        Ok(PostSet { god, god_mask, grade, down, blur, comp, copy, pre, pause, mats: out })
+        Ok(PostSet { god, grade, down, blur, comp, copy, pre, pause, mats: out })
     }
 
     /// `leg`: the pipeline of the previous post.wgsl, for the A/B feature `post` (only built when the A/B tool is on).
@@ -1899,7 +1907,7 @@ impl Renderer {
         if self.hdr.as_ref().is_some_and(|r| r.width == w && r.height == h) {
             return Ok(());
         }
-        for r in [self.hdr.take(), self.depth.take(), self.graded.take(), self.destc.take(), self.god.take(), self.god_mask.take()].into_iter().flatten() {
+        for r in [self.hdr.take(), self.depth.take(), self.graded.take(), self.destc.take()].into_iter().flatten() {
             self.defer(Garbage::Image(r.image, r.view, r.alloc));
         }
         if let Some(b) = self.bloom.take() {
@@ -1919,8 +1927,11 @@ impl Renderer {
         let c = self.rt(HDR_FORMAT, bw, bh, false, "n1 post q2")?;
         self.bloom = Some([a, b, c]);
         self.pause_rt = Some(self.rt(HDR_FORMAT, bw, bh, false, "n1 pause blur")?);
-        self.god = Some(self.rt(HDR_FORMAT, GOD_GRID, GOD_GRID, false, "n1 god rays")?);
-        self.god_mask = Some(self.rt(HDR_FORMAT, GOD_GRID, GOD_GRID, false, "n1 god mask")?);
+        if self.god.is_none() {
+            self.god = Some(self.rt(HDR_FORMAT, GOD_GRID, GOD_GRID, false, "n1 god rays")?);
+            self.god_mask = Some(self.rt(vk::Format::R8_UNORM, GOD_GRID, GOD_GRID, false, "n1 god mask")?);
+            self.god_depth = Some(self.rt(DEPTH_FORMAT, GOD_GRID, GOD_GRID, true, "n1 god mask depth")?);
+        }
         self.graded = Some(self.rt(HDR_FORMAT, w, h, false, "n1 graded")?);
         self.destc = Some(self.rt(HDR_FORMAT, w, h, false, "n1 dest color")?);
         if let Some(m) = self.outline_mask.take() {
@@ -2182,6 +2193,7 @@ impl Renderer {
             blend: k.blend,
             depth_read_only: crate::store::scene_depth_read_only(k.soft, k.blend),
             skin: k.skin,
+            god_mask: None,
             cull: if dyn_cull { 0 } else { k.two_sided as u8 | (k.mirrored as u8) << 1 },
             masks: k.masks,
         }
@@ -2265,6 +2277,7 @@ impl Renderer {
         overrides: &[u32],
         skin: &SkinFrame,
         env_map: &[u32],
+        god_on: bool,
         st: &mut FrameStats,
     ) {
         let planes = scenekit::frustum_planes(view_proj);
@@ -2278,6 +2291,7 @@ impl Renderer {
         self.inst_receiver.clear();
         self.inst_outline.clear();
         self.draws.clear();
+        self.god_draws.clear();
         st.instances = instances.len() as u32;
         let env_of = |h: u32| -> u32 {
             if h == NONE {
@@ -2371,6 +2385,7 @@ impl Renderer {
             let dist =
                 ((wc[0] - eye[0]).powi(2) + (wc[1] - eye[1]).powi(2) + (wc[2] - eye[2]).powi(2))
                     .sqrt();
+            let occluder = god_on && inst.occluder != 0;
             for (si, s) in mesh.sections.iter().enumerate() {
                 let mut mat = s.material;
                 if (si as u32) < inst.mat_count
@@ -2404,7 +2419,7 @@ impl Renderer {
                 } else {
                     ii
                 };
-                self.draws.push(Draw {
+                let draw = Draw {
                     key: Key {
                         shader: mt.shader,
                         blend,
@@ -2421,7 +2436,11 @@ impl Renderer {
                     index_count: s.index_count,
                     instance: draw_instance,
                     depth: dist,
-                });
+                };
+                if occluder && blend < 2 {
+                    self.god_draws.push((draw, mt.casts_god_rays));
+                }
+                self.draws.push(draw);
             }
         }
         let skin_base = self.gpu_insts.len() as u32;
@@ -2455,7 +2474,7 @@ impl Renderer {
             let b = skin.insts[d.instance as usize].bounds;
             let dist = ((b[0] - eye[0]).powi(2) + (b[1] - eye[1]).powi(2) + (b[2] - eye[2]).powi(2))
                 .sqrt();
-            self.draws.push(Draw {
+            let draw = Draw {
                 key: Key {
                     shader: mt.shader,
                     blend: blend_of(mt.blend),
@@ -2472,8 +2491,17 @@ impl Renderer {
                 index_count: d.index_count,
                 instance: skin_base + d.instance,
                 depth: dist,
-            });
+            };
+            if god_on && skin.insts[d.instance as usize].occluder && draw.key.blend < 2 {
+                self.god_draws.push((draw, mt.casts_god_rays));
+            }
+            self.draws.push(draw);
         }
+        // Clear the mask to zero and draw opaque occluders depth-only, then the cutouts and sky writers.
+        self.god_draws.sort_unstable_by_key(|(dr, sky)| {
+            let k = dr.key;
+            (*sky, k.blend, k.skin, k.two_sided, k.mirrored, if k.blend == 1 { k.shader } else { 0 }, dr.mesh)
+        });
         self.laps.lap("build_insts");
         self.fix_draws(grey);
         self.laps.lap("build_fix_draws");
@@ -2667,7 +2695,13 @@ impl Renderer {
             uploads,
             ..Default::default()
         };
-        self.build(view_proj, eye, instances, overrides, skin, env_map, &mut st);
+        // Debug bit 17 (131072) turns the pass off for an A/B in one session (B-313).
+        let god = if self.knobs.post && target.god_rays && self.debug_bits & 131072 == 0 {
+            self.lighting.post.god_fields()
+        } else {
+            None
+        };
+        self.build(view_proj, eye, instances, overrides, skin, env_map, god.is_some(), &mut st);
         self.laps.lap("build_tail_sort");
         self.sync_light(cmd)?;
         self.laps.lap("sync_light");
@@ -2921,8 +2955,6 @@ impl Renderer {
         }
         debug_assert!(blocks.len() < POST_PASSES, "post passes: {} blocks before the god-rays set", blocks.len());
         // B-307: the god-rays pass is the last set; the composites read its texture when it ran.
-        // Debug bit 17 (131072) turns the pass off for an A/B in one session (B-313).
-        let god = if post_on && self.debug_bits & 131072 == 0 { pp.god_fields() } else { None };
         let god_on = god.is_some();
         if let Some(ab) = self.ab.as_mut() {
             ab.god_now = god_on;
@@ -2941,21 +2973,20 @@ impl Renderer {
             if let Some((g0, g1)) = god {
                 o[5] = g0;
                 o[6] = g1;
-                // B-313 diagnostics, debug bits 18-19 (`hybrid n1debug`): 1 shows the ray texture alone, 2 the sky
-                // mask, 3 depth x 1000.
+                // B-313 diagnostics, debug bits 18-19 (`hybrid n1debug`): 1 shows the ray texture, 2 the sky mask.
                 let dbg = ((self.debug_bits >> 18) & 3) as f32;
                 o[4][3] = dbg;
-                // B-313: the sky mask's distance (UE units): past it counts as sky. Debug bits 21-23 pick another
-                // from the table for a sweep in one session (7: only where nothing was drawn, as before).
+                // Debug bits 21-23 sweep the sky distance in the legacy A/B shader (7: clear depth only).
                 const SKY: [f32; 8] = [GOD_SKY_DIST, 1.0e4, 2.0e4, 5.0e4, 1.0e5, 2.0e5, 5.0e5, f32::INFINITY];
                 o[4][0] = SKY[((self.debug_bits >> 21) & 7) as usize];
                 let on = if dbg > 0.0 { 2.0 } else { 1.0 };
                 blocks[5][14][3] = on;
                 blocks[7][14][3] = on;
-                // B-320: the composites fade the rays in with distance (taps[3]).
-                let fade = god_fade();
-                blocks[5][13] = fade;
-                blocks[7][13] = fade;
+                if self.post_leg.is_some() {
+                    let fade = god_fade();
+                    blocks[5][13] = fade;
+                    blocks[7][13] = fade;
+                }
             }
             blocks.push(o);
         }
@@ -3184,8 +3215,7 @@ impl Renderer {
             if let Some((_, _, ids, _)) = &damage_pre {
                 srcs.push((scene_orig, self.tex_view(ids[0], TEX_BLACK), self.tex_view(ids[1], TEX_BLACK)));
             }
-            // B-307: the god-rays set is last; it reads depth only (bloom[0] stands in for the texture it writes).
-            // Every other set's binding 8 is the god-rays texture.
+            // The last post set reads the sky mask at binding 8. The composite reads the resulting ray texture.
             while srcs.len() < POST_PASSES - 1 {
                 srcs.push((q0, q0, q0));
             }
@@ -3398,7 +3428,7 @@ impl Renderer {
         };
         // Feature `post`: this variant draws with the previous post.wgsl's pipelines.
         let leg_arm = ab_flags.is_some_and(|f| f & crate::ab::POST_LEGACY != 0) && set_leg.is_some();
-        let PostSet { god: p_god, god_mask: p_god_mask, grade: p_grade, down: p_down, blur: p_blur, comp: p_comp, copy: p_copy, pre: p_pre, pause: p_pause, mats: p_mats } =
+        let PostSet { god: p_god, grade: p_grade, down: p_down, blur: p_blur, comp: p_comp, copy: p_copy, pre: p_pre, pause: p_pause, mats: p_mats } =
             if leg_arm { set_leg.clone().unwrap() } else { set_n.clone() };
         let tgt = match (&ab_frame, which) {
             (Some(f), Some(i)) => Target { view: f.views[i], layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, ..*target },
@@ -3437,7 +3467,7 @@ impl Renderer {
                         | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE | resolve_write,
                 )],
             );
-            // The post chain samples depth (the grade's sky clamp, DOF, the god-rays sky mask), so the scene pass stores
+            // The post chain samples depth (the grade's sky clamp and DOF), so the scene pass stores
             // it whenever the post chain runs; with DONT_CARE its contents afterwards are undefined (B-313 found the
             // RTX 3090 keeping them anyway). Debug bit 20 (1048576) puts back the old rule (stored only for the sprite
             // pass or the outline) for an A/B.
@@ -3910,11 +3940,9 @@ impl Renderer {
                     // layout even when the pass didn't run, as the bloom targets above).
                     let god_rt = self.god.as_ref().unwrap();
                     if god_on {
-                        // B-414: the sky mask first (one depth fetch per texel), then the rays read it.
-                        let gm = self.god_mask.as_ref().unwrap();
-                        barrier(frag, cao, &[to_att(gm.image)]);
-                        pass(gm.view, catt_layout, full(GOD_GRID, GOD_GRID), p_god_mask, ps[POST_PASSES - 1]);
-                        barrier(cao, frag, &[to_read(gm.image)]);
+                        if !leg_arm {
+                            self.record_god_mask(cmd, set0);
+                        }
                         barrier(frag, cao, &[to_att(god_rt.image)]);
                         pass(god_rt.view, catt_layout, full(GOD_GRID, GOD_GRID), p_god, ps[POST_PASSES - 1]);
                         barrier(cao, frag, &[to_read(god_rt.image)]);
@@ -4384,6 +4412,7 @@ impl Renderer {
                 texture: NONE,
                 blend: Blend::Opaque,
                 two_sided: false,
+                casts_god_rays: false,
                 def: None,
                 textures: &[],
                 unpack: &[],
@@ -4631,7 +4660,7 @@ impl Drop for Renderer {
                     self.free(Garbage::Image(t.image, t.view, a));
                 }
             }
-            let mut rts: Vec<Rt> = [self.hdr.take(), self.depth.take(), self.graded.take(), self.destc.take(), self.outline_mask.take(), self.god.take(), self.god_mask.take()].into_iter().flatten().collect();
+            let mut rts: Vec<Rt> = [self.hdr.take(), self.depth.take(), self.graded.take(), self.destc.take(), self.outline_mask.take(), self.god.take(), self.god_mask.take(), self.god_depth.take()].into_iter().flatten().collect();
             if let Some(b) = self.bloom.take() {
                 rts.extend(b);
             }
@@ -4677,6 +4706,7 @@ impl Drop for Renderer {
                 self.device.destroy_shader_module(m, None);
             }
             self.shadows.destroy(&self.device, self.allocator.as_mut().unwrap());
+            self.god_coverage.destroy(&self.device);
             if let Some(mut o) = self.outline.take() {
                 o.destroy(&self.device);
             }

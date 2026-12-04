@@ -79,6 +79,8 @@ typedef struct N1Camera {
   float proj[16]; /* FSceneView ProjectionMatrix (x/y scales used) */
   float location[3];
   float near_plane; /* 5 in this game; <= 0 means 5 */
+  float god_exposure;  /* eased exposure for this view */
+  float god_screen[2]; /* light point in texture space */
 } N1Camera;
 
 typedef struct N1Target {
@@ -94,6 +96,7 @@ typedef struct N1Target {
   uint32_t anisotropic_filtering;
   uint32_t bloom;
   uint32_t depth_of_field;
+  uint32_t god_rays;
 } N1Target;
 
 typedef struct N1Instance {
@@ -104,6 +107,7 @@ typedef struct N1Instance {
   uint32_t mat_count;
   uint32_t env;        /* n1_env handle (owner's DynamicLightEnvironmentComponent) or N1_NONE */
   uint32_t scene_info; /* guest scene attachment, zero for stand-alone scenes */
+  uint32_t occluder;   /* bUseAsOccluder (SDPG_World) */
 } N1Instance;
 
 typedef struct N1UnmaskedLight {
@@ -123,7 +127,8 @@ typedef struct N1SkelInstance {
   uint32_t env;          /* n1_env handle (owner's DynamicLightEnvironmentComponent) or N1_NONE */
   uint32_t lod;          /* B-265: PredictedLODLevel. Bones outside that LOD's RequiredBones are stale in SpaceBases and
                             are rebuilt from the reference pose (0: all bones as given) */
-  uint32_t flags;        /* B-277(e): bit 0 = the owner has bSpecialHighlight, draw the red enemy outline */
+  uint32_t flags;        /* B-277(e): bit 0 = the owner has bSpecialHighlight, draw the red enemy outline.
+                            Bit 1 = god-rays occluder. */
 } N1SkelInstance;
 
 /* B-186 particles. One emitter instance (sprite or mesh) and its live particles. Rows are `row_floats` floats each,
