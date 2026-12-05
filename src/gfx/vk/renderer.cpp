@@ -2,6 +2,7 @@
 #include "resolve_size.h"
 #include "renderer.h"
 #include "dr_shim.h"
+#include "dr_shim_policy.h"
 
 #include <algorithm>
 #include <chrono>
@@ -209,6 +210,15 @@ Renderer::Renderer(const rex::ui::vulkan::VulkanDevice* device, PhysicalMemory m
       return;
     }
     REXLOG_INFO("gfx native: no dynamic rendering on this driver; drawing through render passes (BOTS_GFX_DR_SHIM)");
+    const uint32_t driver = uint32_t(device_->properties().driverID);
+    const bool keep_export = drshim::KeepColorExport(driver, std::getenv("BOTS_GFX_KEEP_COLOR_EXPORT"));
+    DrShim::SetKeepColorExport(keep_export);
+    const bool serial = drshim::SerialCompiles(driver, std::getenv("BOTS_GFX_SERIAL_COMPILES"));
+    DrShim::SetSerialCompiles(serial);
+    REXLOG_INFO("gfx native: depth-only pipelines {} (BOTS_GFX_KEEP_COLOR_EXPORT); pipelines created {} "
+                "(BOTS_GFX_SERIAL_COMPILES)",
+                keep_export ? "keep a color export (this driver's compiler crashes without one)" : "as they are",
+                serial ? "one at a time" : "in parallel");
   }
   if (!vk_.Load(*device_, use_shim ? DrShim::WrappedGetDeviceProcAddr() : nullptr)) {
     Fail("the GPU's Vulkan driver lacks functions the renderer needs");
@@ -250,7 +260,10 @@ Renderer::Renderer(const rex::ui::vulkan::VulkanDevice* device, PhysicalMemory m
   // the compiled pipelines. So MoltenVK creates without it: cold M2 Pro hold 135 s -> 35 s for 2,255 pipelines,
   // warm warm-up 4.9 s -> 2.2 s. Other drivers keep it. BOTS_GFX_PIPELINE_CACHE=0/1 overrides.
   create_with_cache_ = device_->properties().driverID != VK_DRIVER_ID_MOLTENVK;
-  if (const char* v = std::getenv("BOTS_GFX_PIPELINE_CACHE"); v && *v) create_with_cache_ = *v != '0';
+  if (const char* v = std::getenv("BOTS_GFX_PIPELINE_CACHE"); v && *v) {
+    create_with_cache_ = *v != '0';
+    REXLOG_INFO("gfx native: pipeline cache {} (BOTS_GFX_PIPELINE_CACHE={})", create_with_cache_ ? "on" : "off", v);
+  }
   VkFormatProperties bc{};
   vk_.vkGetPhysicalDeviceFormatProperties(device_->physical_device(), VK_FORMAT_BC1_RGBA_UNORM_BLOCK, &bc);
   bc_textures_ = (bc.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;

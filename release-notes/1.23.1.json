@@ -1,0 +1,3 @@
+[
+  "Older AMD Radeon cards on their last Vulkan 1.2 driver (such as the Radeon HD 7000/8000 series) should now get into the game: two driver crashes found by a player's reports are worked around, in both the Pre-1.0 and New renderers. This is best effort: we can't test those cards ourselves."
+]

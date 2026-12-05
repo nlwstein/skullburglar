@@ -1,5 +1,8 @@
 #include "dr_shim.h"
+#include "dr_shim_layout.h"
+#include "dr_shim_policy.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -35,6 +38,12 @@ struct Shim {
   PFN_vkDestroyImage destroy_image = nullptr;
 
   std::mutex mutex;
+  // Held around vkCreateGraphicsPipelines when serial_compiles is on (dr_shim_policy.h).
+  std::mutex compile_mutex;
+  bool serial_compiles = false;
+  // Depth-only pipelines keep one color export (dr_shim_policy.h, KeepColorExport).
+  bool keep_color_export = false;
+  unsigned long long kept_exports = 0;
   std::unordered_map<VkImageView, ViewInfo> views;
   std::unordered_map<VkImage, VkSampleCountFlagBits> samples;
   std::map<std::string, VkRenderPass> passes;                       // key bytes -> render pass
@@ -96,8 +105,28 @@ struct Att {
   VkResolveModeFlagBits resolve_mode = VK_RESOLVE_MODE_NONE;
 };
 
+static_assert(drshim::kDepthStencilAttachmentOptimal == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+static_assert(drshim::kDepthStencilReadOnlyOptimal == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+static_assert(drshim::kStoreOpNone == VK_ATTACHMENT_STORE_OP_NONE);
+static_assert(drshim::kLoadOpNone == VK_ATTACHMENT_LOAD_OP_NONE_EXT);
+static_assert(drshim::kDepthAttachmentOptimal == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+static_assert(drshim::kDepthReadOnlyOptimal == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+static_assert(drshim::kStencilAttachmentOptimal == VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL);
+static_assert(drshim::kStencilReadOnlyOptimal == VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL);
+
+VkImageLayout PassLayout(VkImageLayout layout) { return VkImageLayout(drshim::PassLayout(uint32_t(layout))); }
+
 // Creates (or finds) the render pass for colors + depth/stencil, in the order [colors..., depth, resolves...].
-VkRenderPass GetPass(Shim& s, const std::vector<Att>& colors, const Att* depth) {
+// The depth attachment's layouts go through PassLayout (dr_shim_layout.h).
+VkRenderPass GetPass(Shim& s, const std::vector<Att>& colors, const Att* depth_in) {
+  Att depth_att;
+  const Att* depth = nullptr;
+  if (depth_in) {
+    depth_att = *depth_in;
+    depth_att.layout = PassLayout(depth_att.layout);
+    depth_att.resolve_layout = PassLayout(depth_att.resolve_layout);
+    depth = &depth_att;
+  }
   std::string key;
   Put(key, uint32_t(colors.size()));
   auto add = [&](const Att& a) {
@@ -123,10 +152,10 @@ VkRenderPass GetPass(Shim& s, const std::vector<Att>& colors, const Att* depth) 
     VkAttachmentDescription2 d{VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2};
     d.format = a.format;
     d.samples = a.samples;
-    d.loadOp = a.load;
-    d.storeOp = a.store;
-    d.stencilLoadOp = a.stencil_load;
-    d.stencilStoreOp = a.stencil_store;
+    d.loadOp = VkAttachmentLoadOp(drshim::PassLoadOp(a.load));
+    d.storeOp = VkAttachmentStoreOp(drshim::PassStoreOp(a.store));
+    d.stencilLoadOp = VkAttachmentLoadOp(drshim::PassLoadOp(a.stencil_load));
+    d.stencilStoreOp = VkAttachmentStoreOp(drshim::PassStoreOp(a.stencil_store));
     d.initialLayout = d.finalLayout = a.layout;
     (void)is_depth;
     descs.push_back(d);
@@ -257,6 +286,9 @@ VKAPI_ATTR VkResult VKAPI_CALL ShimCreateGraphicsPipelines(VkDevice device, VkPi
     VkBaseOutStructure* rendering;
   };
   std::vector<Unlink> unlinked(count, {nullptr, nullptr});
+  // Storage for the rewritten blend states of depth-only pipelines (keep_color_export), alive for the call.
+  std::vector<VkPipelineColorBlendStateCreateInfo> blend_states(count);
+  std::vector<std::vector<VkPipelineColorBlendAttachmentState>> blend_atts(count);
   for (uint32_t i = 0; i < count; ++i) {
     VkGraphicsPipelineCreateInfo& ci = copies[i];
     if (ci.renderPass != VK_NULL_HANDLE) continue;
@@ -268,6 +300,35 @@ VKAPI_ATTR VkResult VKAPI_CALL ShimCreateGraphicsPipelines(VkDevice device, VkPi
     }
     if (!node) continue;
     const auto* r = reinterpret_cast<const VkPipelineRenderingCreateInfo*>(node);
+    if (s.keep_color_export && ci.pColorBlendState) {
+      bool fragment = false;
+      for (uint32_t st = 0; st < ci.stageCount; ++st) fragment |= ci.pStages[st].stage == VK_SHADER_STAGE_FRAGMENT_BIT;
+      const VkPipelineColorBlendStateCreateInfo& cb = *ci.pColorBlendState;
+      const uint32_t n = std::min(cb.attachmentCount, r->colorAttachmentCount);
+      std::vector<uint32_t> masks(n), formats(n);
+      for (uint32_t c = 0; c < n; ++c) {
+        masks[c] = cb.pAttachments[c].colorWriteMask;
+        formats[c] = uint32_t(r->pColorAttachmentFormats[c]);
+      }
+      const int keep = drshim::KeepExportAttachment(fragment, cb.logicOpEnable != VK_FALSE, masks.data(), formats.data(), n);
+      if (keep >= 0) {
+        blend_atts[i].assign(cb.pAttachments, cb.pAttachments + cb.attachmentCount);
+        VkPipelineColorBlendAttachmentState& a = blend_atts[i][keep];
+        // dst * 1 + src * 0: the attachment keeps its value, but the fragment shader keeps a color export.
+        a.blendEnable = VK_TRUE;
+        a.srcColorBlendFactor = a.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        a.dstColorBlendFactor = a.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        a.colorBlendOp = a.alphaBlendOp = VK_BLEND_OP_ADD;
+        a.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                           VK_COLOR_COMPONENT_A_BIT;
+        blend_states[i] = cb;
+        blend_states[i].pAttachments = blend_atts[i].data();
+        ci.pColorBlendState = &blend_states[i];
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.kept_exports++ == 0)
+          std::fprintf(stderr, "dynamic-rendering shim: depth-only pipeline keeps a color export (BOTS_GFX_KEEP_COLOR_EXPORT)\n");
+      }
+    }
     const VkSampleCountFlagBits samples =
         ci.pMultisampleState ? ci.pMultisampleState->rasterizationSamples : VK_SAMPLE_COUNT_1_BIT;
     std::vector<Att> colors(r->colorAttachmentCount);
@@ -287,7 +348,10 @@ VKAPI_ATTR VkResult VKAPI_CALL ShimCreateGraphicsPipelines(VkDevice device, VkPi
     if (prev) prev->pNext = node->pNext; else ci.pNext = node->pNext;
     unlinked[i] = {prev, node};
   }
+  std::unique_lock<std::mutex> compile_lock;
+  if (s.serial_compiles) compile_lock = std::unique_lock<std::mutex>(s.compile_mutex);
   const VkResult result = s.create_graphics_pipelines(device, cache, count, copies.data(), alloc, pipelines);
+  if (compile_lock.owns_lock()) compile_lock.unlock();
   for (uint32_t i = 0; i < count; ++i) {  // the caller's chain stays as it was
     if (unlinked[i].rendering && unlinked[i].prev) unlinked[i].prev->pNext = unlinked[i].rendering;
   }
@@ -493,6 +557,12 @@ void DrShim::NoteView(VkImageView view, VkFormat format) {
   g_shim->views[view] = {format, VK_NULL_HANDLE};
 }
 bool DrShim::Active() { return g_shim != nullptr; }
+void DrShim::SetSerialCompiles(bool on) {
+  if (g_shim) g_shim->serial_compiles = on;
+}
+void DrShim::SetKeepColorExport(bool on) {
+  if (g_shim) g_shim->keep_color_export = on;
+}
 PFN_vkGetInstanceProcAddr DrShim::WrappedGetInstanceProcAddr() { return g_shim ? ShimGetInstanceProcAddr : nullptr; }
 PFN_vkGetDeviceProcAddr DrShim::WrappedGetDeviceProcAddr() { return g_shim ? ShimGetDeviceProcAddr : nullptr; }
 void DrShim::Stats(unsigned& passes, unsigned& framebuffers, unsigned long long& hits) {
