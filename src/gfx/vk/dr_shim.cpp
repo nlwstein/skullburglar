@@ -152,10 +152,10 @@ VkRenderPass GetPass(Shim& s, const std::vector<Att>& colors, const Att* depth_i
     VkAttachmentDescription2 d{VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2};
     d.format = a.format;
     d.samples = a.samples;
-    d.loadOp = VkAttachmentLoadOp(PassLoadOp(a.load));
-    d.storeOp = VkAttachmentStoreOp(PassStoreOp(a.store));
-    d.stencilLoadOp = VkAttachmentLoadOp(PassLoadOp(a.stencil_load));
-    d.stencilStoreOp = VkAttachmentStoreOp(PassStoreOp(a.stencil_store));
+    d.loadOp = VkAttachmentLoadOp(drshim::PassLoadOp(a.load));
+    d.storeOp = VkAttachmentStoreOp(drshim::PassStoreOp(a.store));
+    d.stencilLoadOp = VkAttachmentLoadOp(drshim::PassLoadOp(a.stencil_load));
+    d.stencilStoreOp = VkAttachmentStoreOp(drshim::PassStoreOp(a.stencil_store));
     d.initialLayout = d.finalLayout = a.layout;
     (void)is_depth;
     descs.push_back(d);
