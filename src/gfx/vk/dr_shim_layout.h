@@ -31,4 +31,12 @@ constexpr uint32_t PassLayout(uint32_t layout) {
   }
 }
 
+// VK_ATTACHMENT_STORE_OP_NONE / LOAD_OP_NONE are only valid in a render pass with VK_KHR_dynamic_rendering or the
+// load/store-op-none extensions, which the devices this shim serves lack (the validation layer flags the New renderer's
+// read-only depth pass: VUID-VkAttachmentDescription2-storeOp-parameter). STORE / LOAD keep the same contents.
+inline constexpr uint32_t kStoreOpNone = 1000301000;
+inline constexpr uint32_t kLoadOpNone = 1000400000;
+constexpr uint32_t PassStoreOp(uint32_t op) { return op == kStoreOpNone ? 0u : op; }  // 0 = STORE
+constexpr uint32_t PassLoadOp(uint32_t op) { return op == kLoadOpNone ? 0u : op; }    // 0 = LOAD
+
 }  // namespace bots::gfx::vk::drshim
