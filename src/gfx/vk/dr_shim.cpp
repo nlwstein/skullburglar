@@ -107,6 +107,8 @@ struct Att {
 
 static_assert(drshim::kDepthStencilAttachmentOptimal == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
 static_assert(drshim::kDepthStencilReadOnlyOptimal == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+static_assert(drshim::kStoreOpNone == VK_ATTACHMENT_STORE_OP_NONE);
+static_assert(drshim::kLoadOpNone == VK_ATTACHMENT_LOAD_OP_NONE_EXT);
 static_assert(drshim::kDepthAttachmentOptimal == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
 static_assert(drshim::kDepthReadOnlyOptimal == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
 static_assert(drshim::kStencilAttachmentOptimal == VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL);
@@ -150,10 +152,10 @@ VkRenderPass GetPass(Shim& s, const std::vector<Att>& colors, const Att* depth_i
     VkAttachmentDescription2 d{VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2};
     d.format = a.format;
     d.samples = a.samples;
-    d.loadOp = a.load;
-    d.storeOp = a.store;
-    d.stencilLoadOp = a.stencil_load;
-    d.stencilStoreOp = a.stencil_store;
+    d.loadOp = VkAttachmentLoadOp(PassLoadOp(a.load));
+    d.storeOp = VkAttachmentStoreOp(PassStoreOp(a.store));
+    d.stencilLoadOp = VkAttachmentLoadOp(PassLoadOp(a.stencil_load));
+    d.stencilStoreOp = VkAttachmentStoreOp(PassStoreOp(a.stencil_store));
     d.initialLayout = d.finalLayout = a.layout;
     (void)is_depth;
     descs.push_back(d);
