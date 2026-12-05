@@ -781,7 +781,7 @@ impl AssetDb {
                 path = parent;
                 continue;
             }
-            let (mat, graph) = ue3::pmaterial::material_graph(&p, ei, &["EmissiveColor", "Opacity", "OpacityMask", "DiffuseColor", "SpecularColor", "SpecularPower"]).ok()?;
+            let (mat, graph) = ue3::pmaterial::material_graph(&p, ei, &["EmissiveColor", "Opacity", "OpacityMask", "DiffuseColor", "SpecularColor", "SpecularPower", "Distortion"]).ok()?;
             let overrides = serde_json::json!({
                 "scalar": params.scalar,
                 "vector": params.vector,

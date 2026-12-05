@@ -20,6 +20,8 @@ pub struct Compiled {
     /// B-327: reads the scene depth (a `SoftAlpha` node is live). The renderer draws such a material in the pass that
     /// has the depth buffer bound read-only.
     pub soft: bool,
+    pub dest: bool,
+    pub distortion: bool,
 }
 
 /// `unpack[i]` = Some((min, max)) when texture `i` needs `tex * (max - min) + min` applied (normal maps).
@@ -68,7 +70,7 @@ pub fn compile_addr(
     let mut code = String::new();
     // Which nodes are actually reachable from an output? Emit all (graphs are tiny) but skip dead ones.
     let mut live = vec![false; n];
-    let outs: Vec<u32> = [def.diffuse, def.specular, def.spec_power, def.normal, def.emissive, def.opacity, def.opacity_mask].into_iter().flatten().collect();
+    let outs: Vec<u32> = [def.diffuse, def.specular, def.spec_power, def.normal, def.emissive, def.opacity, def.opacity_mask, def.distortion].into_iter().flatten().collect();
     let mut stack = outs.clone();
     while let Some(i) = stack.pop() {
         if live[i as usize] {
@@ -265,6 +267,7 @@ pub fn compile_addr(
             }
             Node::WorldPos => ("vec4<f32>(fi.wpos, 1.0)".into(), 3),
             Node::PixelDepth => ("vec4<f32>(fi.depth)".into(), 1),
+            Node::DestColor => ("fi.dest_color".into(), 4),
             Node::SoftAlpha { alpha, bias, scale } => {
                 // UE3 MaterialTemplate (as the particle compiler reads it): DepthBias = (1 - Bias) * BiasScale, and
                 // alpha *= saturate((SceneDepth - PixelDepth) / max(DepthBias, 0.001)), both in planar view depth.
@@ -333,10 +336,15 @@ pub fn compile_addr(
     let opc = if def.opacity.is_some() { String::new() } else { format!("mp.c[{}].x", p([def.opacity_const.unwrap_or(1.0), 0.0, 0.0, 0.0])) };
     let _ = writeln!(body, "    o.opacity = {};", sc(def.opacity, &opc));
     let _ = writeln!(body, "    o.mask = {};", sc(def.opacity_mask, "1.0"));
+    if let Some(j) = def.distortion {
+        let offset = if nc[j as usize] == 1 { format!("vec2<f32>(n{j}.x)") } else { format!("n{j}.xy") };
+        let _ = writeln!(body, "    o.distortion = {offset};");
+    }
     body.push_str("    return o;\n}\n");
     let key = format!("{}#{}#{}", ntex, params.len().max(1), body);
     let soft = (0..n).any(|i| live[i] && matches!(def.nodes[i], Node::SoftAlpha { .. }));
-    Compiled { body, params, ntex, key, has_normal: def.normal.is_some(), unsupported: def.unsupported.clone(), soft }
+    let dest = (0..n).any(|i| live[i] && matches!(def.nodes[i], Node::DestColor));
+    Compiled { body, params, ntex, key, has_normal: def.normal.is_some(), unsupported: def.unsupported.clone(), soft, dest, distortion: def.distortion.is_some() }
 }
 
 /// A sample of texture `t` at `uv` with clamp-to-edge addressing on the axes in `mask` (bit 0 U, bit 1 V).

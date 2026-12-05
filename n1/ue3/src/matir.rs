@@ -657,6 +657,13 @@ impl Comp<'_> {
             }
             "WorldPosition" => self.push(Node::WorldPos),
             "PixelDepth" => self.push(Node::PixelDepth),
+            "DestColor" if matches!(self.g.blend.as_str(), "BLEND_Translucent" | "BLEND_Additive" | "BLEND_Modulate") => {
+                if std::env::var("BOTS_N1_DEST_COLOR").is_ok_and(|v| v == "0") {
+                    self.cst(0.0)
+                } else {
+                    self.push(Node::DestColor)
+                }
+            }
             "If" => {
                 let a = self.input(&e, "A").unwrap_or_else(|| self.cst(0.0));
                 let b2 = self.input(&e, "B").unwrap_or_else(|| self.cst(0.0));
@@ -722,6 +729,15 @@ fn compile(pkg: &Package, g: &MatGraph, params: &Params) -> MatDef {
     c.def.emissive = get(&mut c, "EmissiveColor");
     c.def.opacity = get(&mut c, "Opacity");
     c.def.opacity_mask = get(&mut c, "OpacityMask");
+    if g.uses_distortion {
+        c.def.distortion = get(&mut c, "Distortion");
+        if c.def.distortion.is_none() {
+            if let Some((_, i)) = g.inputs.iter().find(|(n, i)| n == "Distortion" && i.use_constant) {
+                c.def.distortion = Some(c.def.nodes.len() as u32);
+                c.def.nodes.push(Node::Const { v: i.constant, n: 2 });
+            }
+        }
+    }
     for (n, i) in &g.inputs {
         if i.expr == 0 && i.use_constant {
             match n.as_str() {

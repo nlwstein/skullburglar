@@ -56,7 +56,7 @@ pub fn texts_fingerprint<I: IntoIterator<Item = String>>(texts: I) -> u64 {
 }
 
 fn probe_material(body: &str) -> Compiled {
-    Compiled { body: body.to_string(), params: Vec::new(), ntex: 0, key: "probe".to_string(), has_normal: false, unsupported: Vec::new(), soft: false }
+    Compiled { body: body.to_string(), params: Vec::new(), ntex: 0, key: "probe".to_string(), has_normal: false, unsupported: Vec::new(), soft: false, dest: false, distortion: false }
 }
 
 /// The scene probes: a stand-in material (plain, and one that reads the scene depth) under the base flags and each
@@ -79,7 +79,12 @@ pub fn scene_probe_texts(gen_text: &dyn Fn(&Compiled, ShaderFlags, bool) -> Stri
     ];
     let plain = probe_material("fn eval_material(fi: FragIn) -> MatOut {\n    var o: MatOut;\n    return o;\n}\n");
     let soft = probe_material("fn eval_material(fi: FragIn) -> MatOut {\n    var o: MatOut;\n    let w = fi.scene_w;\n    return o;\n}\n");
+    let dest = Compiled {
+        dest: true,
+        ..probe_material("fn eval_material(fi: FragIn) -> MatOut {\n    var o: MatOut;\n    o.emissive = fi.dest_color.rgb;\n    return o;\n}\n")
+    };
     let mut out = Vec::new();
+    out.push(gen_text(&dest, ShaderFlags { translucent: true, ..base }, false));
     for f in flags {
         for ss in [false, true] {
             out.push(gen_text(&plain, f, ss));
@@ -88,6 +93,11 @@ pub fn scene_probe_texts(gen_text: &dyn Fn(&Compiled, ShaderFlags, bool) -> Stri
     for ss in [false, true] {
         out.push(gen_text(&soft, base, ss));
     }
+    let distortion = Compiled {
+        distortion: true,
+        ..probe_material("fn eval_material(fi: FragIn) -> MatOut { var o: MatOut; o.distortion = vec2<f32>(1.0); return o; }")
+    };
+    out.push(gen_text(&distortion, ShaderFlags { translucent: true, ..base }, false));
     out
 }
 
@@ -95,7 +105,7 @@ pub fn scene_probe_texts(gen_text: &dyn Fn(&Compiled, ShaderFlags, bool) -> Stri
 pub fn particle_probe_texts() -> Vec<String> {
     let mut out = Vec::new();
     for mesh in [false, true] {
-        for (soft, dest) in [(false, false), (true, false), (false, true)] {
+        for (soft, dest, distortion) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
             let c = matprog::Compiled {
                 blend: matprog::Blend::Translucent,
                 two_sided: false,
@@ -104,6 +114,7 @@ pub fn particle_probe_texts() -> Vec<String> {
                 wgsl: "return vec4<f32>(1.0);".to_string(),
                 soft,
                 dest,
+                distortion,
                 unknown: Vec::new(),
             };
             out.push(shaders::particle_source(&c, mesh));
