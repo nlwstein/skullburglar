@@ -238,7 +238,7 @@ int g_ab_seconds = 0;
 // B-240: between the projection and the view-projection, FLinearColor BackgroundColor +0xD0, OverlayColor +0xE0 and
 // ColorScale +0xF0 (dumps at 83650's fade-in: OverlayColor (0, 0, 0, 0.6558), ColorScale (1, 1, 1, 1), and the port's
 // composite multiplier c5.rgb = 0.3442 = 1 - 0.6558; after the fade, OverlayColor.a = 0).
-constexpr uint32_t kFamilyTime = 0x1C;
+constexpr uint32_t kFamilyTime = 0x1C, kFamilyDeltaTime = 0x20;
 constexpr uint32_t kOverlayColor = 0xE0, kColorScale = 0xF0;
 constexpr uint32_t kViewRect = 0x24, kViewMatrix = 0x50, kProjMatrix = 0x90, kViewProjMatrix = 0x110,
                    kInvViewProjMatrix = 0x190, kViewOrigin = 0x1D0;
@@ -631,6 +631,10 @@ extern "C" void sub_82BB3230(PPCContext& __restrict ctx, uint8_t* base) {
         if (ReadCamera(base, family, view, cam)) {
           cam.seq = seq;
           cam.time = F32(base, family + kFamilyTime);
+          if (g_state.fill.load(std::memory_order_relaxed) == 4)
+            bots::scenefeed::UpdateGodRays(base, cam, F32(base, family + kFamilyDeltaTime));
+          else
+            cam.god_exposure = 0;
           g_state.published.store(seq, std::memory_order_release);
           if (g_log_camera.exchange(false) || (g_camera_every > 0 && seq % uint32_t(g_camera_every) == 0))
             REXLOG_INFO("hybrid: camera {}", CameraJson(cam));

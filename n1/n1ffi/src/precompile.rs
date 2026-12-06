@@ -319,6 +319,7 @@ impl Stream {
                                 skin,
                                 cull,
                                 masks,
+                                god_mask: None,
                             },
                             Origin::Startup,
                         );
@@ -683,11 +684,11 @@ fn run(store: &Arc<Store>, jobs: Jobs, prog: &Arc<Progress>) -> u32 {
                         // Without dynamic cull state every combination is its own pipeline.
                         let culls: &[u8] = if dyn_cull { &[0] } else { &[0, 1, 2, 3] };
                         for &cull in culls {
-                            s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, masks }, Origin::Startup);
+                            s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, god_mask: None, masks }, Origin::Startup);
                             // The `fs` twin of every static pipeline (see `Stream::want_scene`); a pipeline that is
                             // already built is not built twice.
                             if !masks && static_light_variants(skin).contains(&true) {
-                                s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, masks: true }, Origin::Startup);
+                                s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, god_mask: None, masks: true }, Origin::Startup);
                             }
                         }
                     }
