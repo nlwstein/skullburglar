@@ -25,6 +25,7 @@ enum class LauncherPage {
   kAbout,
   kBindings,
   kAnalytics,  // opens from Updates and About & logs: ANALYTICS.md, scrolled; not in the menu, no settings
+  kAchievements,  // the profile's achievements and Reset achievements; a menu section after Co-op, no settings
 };
 
 struct Choice {

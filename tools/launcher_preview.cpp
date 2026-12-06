@@ -75,7 +75,7 @@ const char* kDefaultScript =
     "shot:main;page:graphics;shot:graphics;focus:fps_counter;shot:graphics-end;page:hdr;focus:vulkan_hdr_saturation;"
     "shot:hdr-end;page:game;shot:game;page:controls;shot:controls;focus:kbm_prompts;shot:controls-end;page:bindings;"
     "shot:bindings;focus:kbm_confirm;shot:bindings-end;page:coop;shot:coop;page:files;shot:files;page:updates;"
-    "shot:updates;page:about;shot:about;reset-confirm;shot:reset-confirm";
+    "shot:updates;page:achievements;shot:achievements;page:about;shot:about;reset-confirm;shot:reset-confirm";
 
 }  // namespace
 
@@ -224,6 +224,27 @@ int main(int argc, char** argv) {
     st.shared_note = "Using the shared game folder. You can copy it into this portable folder from Game files at any time.";
     st.can_use_default = true;
   }
+  // The Achievements page: "achievements" has some unlocked ("-repeat": Reset leaves them, so a script can press it by keyboard and controller in turn), "achievements-none" is a profile whose game hasn't run yet.
+  // The list is invented text for the picture (the game's real list is read from the player's own files).
+  if (state.rfind("achievements", 0) == 0 && state != "achievements-none") {
+    const char* names[] = {"First Blood", "Rolling Thunder", "Sharpshooter", "Hustler", "Untouchable", "Crowd Control",
+                           "Heavy Hitter", "Road Warrior", "Quiet Professional", "Bank Job", "Last Man Standing", "Big Fish"};
+    const char* about[] = {"Take down your first enemy.", "Destroy five vehicles with explosives.",
+                           "Land twenty headshots in a single mission with any rifle, from any range.", "Collect every cash stack in a chapter.",
+                           "Finish a chapter without taking damage.", "Defeat ten enemies with a single grenade.",
+                           "Win a melee fight with a heavy weapon.", "Drive the whole of the highway chapter without crashing.",
+                           "Finish a mission using only a silenced weapon.", "Rob the bank.", "Survive the final wave.",
+                           "Unlock all the other achievements."};
+    for (int i = 0; i < 12; ++i) {
+      AchievementLine a;
+      a.name = names[i], a.description = about[i], a.gamerscore = i == 11 ? 100 : 15 + 5 * (i % 4), a.unlocked = i < 5 || i == 8;
+      if (a.unlocked) a.date = i < 3 ? "2026-11-29" : "2026-12-04";
+      st.ach_score_total += a.gamerscore, st.ach_unlocked += a.unlocked, st.ach_score += a.unlocked ? a.gamerscore : 0;
+      st.ach_lines.push_back(a);
+    }
+    st.ach_total = 12, st.ach_records = st.ach_unlocked;
+  }
+  if (state.rfind("achievements", 0) == 0) st.ach_profile = "BigChunk";
   if (state == "saved") st.saved_flash = true;
   if (state == "save-failed") {
     st.save_failed = SaveErrorShort("Can't write C:\\Users\\Player\\AppData\\Local\\bots-recomp\\bots.toml (Access is denied.)");
@@ -256,6 +277,11 @@ int main(int argc, char** argv) {
       for (auto& s : settings)
         if (!s.locked && s.cvar != "check_updates") s.value = s.default_value;
       st.reset_note = "Settings reset to this version's defaults.";
+    }
+    if (a == LauncherAction::kResetAchievements && state != "achievements-repeat") {  // the window's result: every record gone, the list stays
+      for (auto& l : st.ach_lines) l.unlocked = false, l.date.clear();
+      st.ach_note = "Cleared " + std::to_string(st.ach_records) + " unlocked achievements. Your save game was not touched.";
+      st.ach_unlocked = st.ach_score = st.ach_records = 0;
     }
     if (a == LauncherAction::kSaveDiagnostics)  // the window's own result (setup_dialog.h)
       st.diagnostics_note = "Saved " + st.log_folder + "/skullburglar-diagnostics.txt. Attach it to your bug report.";

@@ -5,6 +5,7 @@
 #include "markdown_lite.h"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -483,7 +484,7 @@ LauncherAction LauncherMenu::Draw(std::vector<Setting>& settings, const Launcher
   }
   ImGui::End();
   if (capture_ >= 0) DrawCapture(settings, modal_in);
-  if (confirm_reset_ || confirm_move_ || offer_open_ || portable_offer_open_) DrawConfirm(st, modal_in);
+  if (confirm_reset_ || confirm_move_ || confirm_ach_ || offer_open_ || portable_offer_open_) DrawConfirm(st, modal_in);
   ImGui::PopStyleColor(4);
   ImGui::PopStyleVar(6);
 
@@ -839,6 +840,7 @@ void LauncherMenu::DrawPage(std::vector<Setting>& settings, const LauncherStatus
   ImGui::PushID(int(page_));
   switch (page_) {
     case LauncherPage::kGameFiles: DrawGameFilesRows(st, in, row_w); break;
+    case LauncherPage::kAchievements: DrawAchievementsRows(st, in, row_w); break;
     case LauncherPage::kUpdates: DrawUpdatesRows(settings, st, in, row_w); break;
     case LauncherPage::kAbout: DrawAboutRows(settings, st, in, row_w); break;
     case LauncherPage::kBindings: DrawBindingRows(settings, in, row_w); break;
@@ -1361,6 +1363,74 @@ void LauncherMenu::DrawGameFilesRows(const LauncherStatus& st, Intent& in, float
   }
 }
 
+// One achievement: a mark (filled gold ring with a tick once unlocked), its name and what it takes, the gamerscore and the
+// date it was unlocked. A locked one is dimmer. Every line takes focus so a controller or a remote can scroll the list.
+void LauncherMenu::AchievementRow(const AchievementLine& a, int index, float width) {
+  const float right_w = std::max(Measure(FontRole::kBody, std::to_string(a.gamerscore) + " G").x,
+                                 a.date.empty() ? 0.0f : Measure(FontRole::kSmall, a.date).x);
+  const float text_x = S(54), text_w = std::max(S(80), width - text_x - right_w - S(36));
+  const float name_h = Measure(FontRole::kLabel, a.name, text_w).y;
+  const float desc_h = a.description.empty() ? 0.0f : Measure(FontRole::kSmall, a.description, text_w).y + S(2);
+  const float h = std::max(S(56), name_h + desc_h + S(20));
+  ImGui::PushID(index);
+  RowState r = BeginRow("##ach", h, width);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 c(r.min.x + S(28), r.min.y + S(14) + Size(FontRole::kLabel) * 0.5f);
+  const float rad = S(9);
+  if (a.unlocked) {
+    dl->AddCircleFilled(c, rad, color::kGold, 24);
+    dl->AddPolyline(std::array<ImVec2, 3>{ImVec2(c.x - rad * 0.45f, c.y + rad * 0.02f), ImVec2(c.x - rad * 0.1f, c.y + rad * 0.4f),
+                                         ImVec2(c.x + rad * 0.5f, c.y - rad * 0.38f)}.data(),
+                    3, color::kOnGold, ImDrawFlags_None, std::max(1.5f, S(2)));
+  } else {
+    dl->AddCircle(c, rad, color::kTextFaint, 24, std::max(1.0f, S(1.5f)));
+  }
+  Text(dl, FontRole::kLabel, ImVec2(r.min.x + text_x, r.min.y + S(10)), a.unlocked ? color::kText : color::kTextDim, a.name, text_w);
+  if (!a.description.empty())
+    TextWrapped(dl, FontRole::kSmall, ImVec2(r.min.x + text_x, r.min.y + S(10) + name_h + S(2)),
+                a.unlocked ? color::kTextDim : color::kTextFaint, a.description, text_w);
+  const std::string score = std::to_string(a.gamerscore) + " G";
+  const float sx = r.max.x - S(18) - Measure(FontRole::kBody, score).x;
+  Text(dl, FontRole::kBody, ImVec2(sx, r.min.y + S(10)), a.unlocked ? color::kGold : color::kTextFaint, score);
+  if (!a.date.empty()) {
+    const float dx = r.max.x - S(18) - Measure(FontRole::kSmall, a.date).x;
+    Text(dl, FontRole::kSmall, ImVec2(dx, r.min.y + S(12) + Size(FontRole::kBody) * 1.2f), color::kTextFaint, a.date);
+  }
+  if (r.focused) {
+    help_title_ = a.name;
+    help_text_ = (a.description.empty() ? std::string() : a.description + "\n\n") +
+                 (a.unlocked ? "Unlocked" + (a.date.empty() ? std::string(".") : " on " + a.date + ".") : std::string("Not unlocked yet.")) +
+                 " Worth " + std::to_string(a.gamerscore) + " gamerscore.";
+  }
+  ImGui::PopID();
+}
+
+void LauncherMenu::DrawAchievementsRows(const LauncherStatus& st, Intent& in, float width) {
+  const std::string who = st.ach_profile.empty() ? "this profile" : "profile " + st.ach_profile;
+  if (st.ach_total > 0) {
+    Note(std::to_string(st.ach_unlocked) + " of " + std::to_string(st.ach_total) + " achievements unlocked on " + who + ", " +
+             std::to_string(st.ach_score) + " of " + std::to_string(st.ach_score_total) + " gamerscore.",
+         color::kText, width, FontRole::kLabel);
+  } else if (st.ach_records > 0) {
+    Note(std::to_string(st.ach_records) + " achievement" + (st.ach_records == 1 ? " is" : "s are") + " unlocked on " + who +
+             ". Start the game once and the list shows here with names.",
+         color::kText, width, FontRole::kLabel);
+  } else {
+    Note("The list of achievements shows here once the game has started on " + who + ". None are unlocked yet.", color::kTextDim,
+         width, FontRole::kLabel);
+  }
+  if (ActionRow("##reset_ach", "Reset achievements...", st.ach_records > 0 ? std::to_string(st.ach_records) + " unlocked" : "",
+                "Locks every achievement on this profile again, so the game can unlock them afresh. Asks first. Your save "
+                "game, your settings and the game files are not touched.",
+                in, width, st.ach_records > 0 && !st.extracting))
+    OpenAchievementsConfirm();
+  if (!st.ach_note.empty()) Note(st.ach_note, st.ach_note_is_error ? color::kBad : color::kGood, width);
+  if (!st.ach_lines.empty()) GroupHeading("Achievements", width);
+  for (size_t i = 0; i < st.ach_lines.size(); ++i) AchievementRow(st.ach_lines[i], int(i), width);
+  Note("Achievements are kept apart from your saved games, in the achievements folder of your saves folder.", color::kTextFaint,
+       width, FontRole::kSmall);
+}
+
 void LauncherMenu::DrawUpdatesRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width) {
   DrawUpdatesRowsInner(settings, st, in, width);
   // After everything else, so the rows above keep their places. It is the last row of the page.
@@ -1843,6 +1913,7 @@ void LauncherMenu::DrawConfirm(const LauncherStatus& st, Intent& in) {
   const bool portable_offer = portable_offer_open_ && !offer_open_;  // B-408
   const bool offer = offer_open_;
   const bool move = !offer && !portable_offer && confirm_move_;
+  const bool ach = !offer && !portable_offer && !move && confirm_ach_;
   const ImVec2 size = ImGui::GetIO().DisplaySize;
   ImGui::SetNextWindowPos(ImVec2(0, 0));
   ImGui::SetNextWindowSize(size);
@@ -1891,6 +1962,12 @@ void LauncherMenu::DrawConfirm(const LauncherStatus& st, Intent& in) {
                        color::kWarn});
   } else if (move) {
     paras.push_back({st.saves_move_text, color::kText});
+  } else if (ach) {
+    const std::string who = st.ach_profile.empty() ? "this profile" : "profile " + st.ach_profile;
+    paras.push_back({"This clears " + std::to_string(st.ach_records) + " unlocked achievement" + (st.ach_records == 1 ? "" : "s") +
+                         " on " + who + ". Your save game is not affected.",
+                     color::kText});
+    paras.push_back({"The game can unlock them again as you play.", color::kTextDim});
   } else {
     paras.push_back({"Every setting goes back to this version's defaults: display and graphics, HDR, game, controller and "
                      "co-op, and keyboard and mouse including every key binding.\n\nNot changed: the game files folder, "
@@ -1898,7 +1975,7 @@ void LauncherMenu::DrawConfirm(const LauncherStatus& st, Intent& in) {
                      "are not touched.",
                      color::kText});
   }
-  const char* title = portable_offer ? "KEEP EVERYTHING ON THIS DRIVE?" : offer ? "COPY THE GAME FILES HERE?" : move ? "MOVE YOUR SAVES AND SETTINGS?" : "RESET TO DEFAULTS?";
+  const char* title = portable_offer ? "KEEP EVERYTHING ON THIS DRIVE?" : offer ? "COPY THE GAME FILES HERE?" : move ? "MOVE YOUR SAVES AND SETTINGS?" : ach ? "RESET ACHIEVEMENTS?" : "RESET TO DEFAULTS?";
   std::vector<std::string> labels;
   std::vector<bool> enabled;
   if (portable_offer) {
@@ -1908,7 +1985,7 @@ void LauncherMenu::DrawConfirm(const LauncherStatus& st, Intent& in) {
     labels = {"COPY THEM HERE", "USE A DISC IMAGE", "NOT NOW"};
     enabled = {st.offer_enough && st.offer_error.empty(), true, true};
   } else {
-    labels = {move ? "MOVE THEM" : "RESET SETTINGS", "CANCEL"};
+    labels = {move ? "MOVE THEM" : ach ? "RESET ACHIEVEMENTS" : "RESET SETTINGS", "CANCEL"};
     enabled = {true, true};
   }
   const int nb = int(labels.size());
@@ -1982,8 +2059,8 @@ void LauncherMenu::DrawConfirm(const LauncherStatus& st, Intent& in) {
     else if (pressed == 2) action_ = LauncherAction::kOfferNotNow;
     return;  // the window closes the offer (its status stops saying offer_open)
   }
-  if (pressed == 0) action_ = move ? LauncherAction::kMoveSaves : LauncherAction::kResetAll;
-  if (pressed == 0 || pressed == 1 || cancel) confirm_reset_ = confirm_move_ = false, capture_ = -1;
+  if (pressed == 0) action_ = move ? LauncherAction::kMoveSaves : ach ? LauncherAction::kResetAchievements : LauncherAction::kResetAll;
+  if (pressed == 0 || pressed == 1 || cancel) confirm_reset_ = confirm_move_ = confirm_ach_ = false, capture_ = -1;
 }
 
 void LauncherMenu::DrawCapture(std::vector<Setting>& settings, Intent& in) {
