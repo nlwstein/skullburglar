@@ -273,6 +273,8 @@ build:macos:
   tags: [macos]
   interruptible: true
   timeout: 4h
+  before_script:
+    - tools/ci/disk_guard.sh
   script:
     - '[ "${BUILD_PUSH:-true}" = true ] || { echo "docs-only push: skipped"; exit 0; }'
     - |
@@ -303,6 +305,8 @@ build:macos:
   interruptible: true
   allow_failure: true
   timeout: 4h
+  before_script:
+    - tools/ci/disk_guard.sh   # fail fast when the internal disk has < 10 GB or Scratch < 50 GB free
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_BRANCH =~ /(^|\/)(apple|ios|tvos)/
