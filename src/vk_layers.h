@@ -45,11 +45,11 @@ struct Layer {
 struct Json {
   enum Type { kNull, kString, kNumber, kBool, kObject, kArray } type = kNull;
   std::string str;  // string value, or the number's text
-  std::vector<std::pair<std::string, Json>> members;  // object members
-  std::vector<Json> items;                            // array items
+  std::vector<std::string> keys;  // object member names (parallel to items; a vector of an incomplete type is fine, a pair isn't)
+  std::vector<Json> items;        // object member values, or array items
   const Json* Find(std::string_view key) const {
-    for (const auto& m : members)
-      if (m.first == key) return &m.second;
+    for (size_t i = 0; i < keys.size() && i < items.size(); ++i)
+      if (keys[i] == key) return &items[i];
     return nullptr;
   }
 };
@@ -120,7 +120,8 @@ struct Reader {
         }
         ++i;
         Json v = Value(depth + 1);
-        j.members.emplace_back(std::move(key), std::move(v));
+        j.keys.push_back(std::move(key));
+        j.items.push_back(std::move(v));
         Ws();
         if (i < s.size() && s[i] == ',') {
           ++i;
@@ -183,7 +184,7 @@ inline std::string Clean(std::string_view v, size_t max) {
 inline std::string StringOf(const Json* j) { return (j && (j->type == Json::kString || j->type == Json::kNumber)) ? j->str : ""; }
 
 // The first member's name of an environment object ({"NAME": "1"}), the variable the loader looks at.
-inline std::string FirstKey(const Json* j) { return (j && j->type == Json::kObject && !j->members.empty()) ? j->members[0].first : ""; }
+inline std::string FirstKey(const Json* j) { return (j && j->type == Json::kObject && !j->keys.empty()) ? j->keys[0] : std::string(); }
 
 }  // namespace detail
 
