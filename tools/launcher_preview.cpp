@@ -21,6 +21,7 @@
 
 #include <imgui.h>
 
+#include "setup/achievement_popup.h"
 #include "setup/analytics_text.h"
 #include "setup/launcher_menu.h"
 #include "setup/launcher_shot.h"
@@ -85,7 +86,7 @@ int main(int argc, char** argv) {
   std::string script = kDefaultScript;
   std::string state = "installed";
   std::filesystem::path fonts_dir = std::filesystem::path(__FILE__).parent_path().parent_path() / "assets" / "fonts";
-  bool check = false, loading = false;
+  bool check = false, loading = false, popup = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -96,9 +97,10 @@ int main(int argc, char** argv) {
     else if (a == "--fonts") fonts_dir = next();
     else if (a == "--check") check = true;
     else if (a == "--loading") loading = true;
+    else if (a == "--popup") popup = true;
     else {
       std::fprintf(stderr, "usage: launcher_preview [--out DIR] [--sizes LIST] [--script STEPS] [--state NAME] "
-                           "[--fonts DIR] [--check] [--loading]\n");
+                           "[--fonts DIR] [--check] [--loading] [--popup]\n");
       return 2;
     }
   }
@@ -124,6 +126,54 @@ int main(int argc, char** argv) {
                                               [](const std::string& line) { std::printf("%s\n", line.c_str()); });
     std::printf("launcher_preview: loading screen, %d problem(s)\n", bad);
     return (check && bad) ? 1 : 0;
+  }
+
+  if (popup) {  // the in-game achievement popup (setup/achievement_popup.h) over the launcher's backdrop, a few moments of its life
+    LauncherFontData data;
+    data.inter_regular = inter_r.data(), data.inter_regular_size = inter_r.size();
+    data.inter_semibold = inter_sb.data(), data.inter_semibold_size = inter_sb.size();
+    data.oswald_semibold = oswald.data(), data.oswald_semibold_size = oswald.size();
+    std::filesystem::create_directories(out);
+    struct Case { const char* name; const char* title; int score; float age; };
+    const Case cases[] = {{"in", "Rolling Thunder", 20, 0.12f}, {"settled", "Rolling Thunder", 20, 2.0f},
+                          {"out", "Rolling Thunder", 20, 3.75f}, {"long", "An Achievement With A Remarkably Long Name Indeed", 100, 2.0f}};
+    int problems = 0;
+    for (const ShotSize& size : ParseShotSizes(sizes)) {
+      for (const Case& c : cases) {
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr, io.LogFilename = nullptr;
+        const float lw = float(size.width) / size.dpi, lh = float(size.height) / size.dpi;
+        io.DisplaySize = ImVec2(lw, lh);
+        io.Fonts->AddFontDefault();
+        LauncherFonts fonts;
+        fonts.Build(io.Fonts, data, {LauncherMenuScale(lw, lh) * 0.85f * size.dpi});
+        unsigned char* pixels = nullptr;
+        int tw = 0, th = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &tw, &th);
+        io.Fonts->SetTexID(ImTextureID(1));
+        ImVec4 area;
+        for (int i = 0; i < 2; ++i) {
+          io.DeltaTime = 1.0f / 60.0f;
+          ImGui::NewFrame();
+          ImDrawList* dl = ImGui::GetForegroundDrawList();
+          DrawDuskBackdrop(dl, io.DisplaySize, false);
+          PopupContent pc;
+          pc.name = c.title, pc.gamerscore = c.score;
+          DrawAchievementPopup(dl, io.DisplaySize, size.dpi, fonts, pc, c.age, kPopupSeconds, &area);
+          ImGui::Render();
+        }
+        std::vector<uint8_t> rgb(size_t(size.width) * size_t(size.height) * 3, 0);
+        RasterizeDrawData(ImGui::GetDrawData(), size.dpi, size.width, size.height, io.Fonts->TexData, rgb);
+        const bool ok = WritePng(out / (std::string("popup-") + c.name + "-" + size.Name() + ".png"), size.width, size.height, rgb);
+        const bool inside = area.x >= 0 && area.z <= lw && area.w <= lh;
+        std::printf("popup %s %s: panel %.0fx%.0f at (%.0f,%.0f), %s%s\n", c.name, size.Name().c_str(), double(area.z - area.x),
+                    double(area.w - area.y), double(area.x), double(area.y), inside ? "inside" : "OUTSIDE", ok ? "" : " (NOT WRITTEN)");
+        if (!ok || !inside) ++problems;
+        ImGui::DestroyContext(ctx);
+      }
+    }
+    return (check && problems) ? 1 : 0;
   }
 
   const std::vector<Setting> pristine = [&] {
