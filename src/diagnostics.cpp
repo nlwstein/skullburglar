@@ -33,6 +33,7 @@ extern char** environ;
 #endif
 
 #include "path_utf8.h"
+#include "vk_layers.h"
 
 namespace bots::diag {
 namespace {
@@ -45,8 +46,10 @@ struct State {
   std::vector<std::string> lines;  // "summary: key: value"
   std::string graphics;            // the newest "summary: graphics: ..." line (SetGraphicsSummary)
   std::string input;               // the newest "summary: input: ..." line (SetInputSummary)
+  std::string vk_detail;           // the "Vulkan layers" section of the bundle (vk_layers.h)
   int pending = 0;                 // background probes still running
 };
+char g_vk_crash_line[1024];  // "summary: vulkan layers: ..." for the crash handlers; written once, before the game's threads run
 State& St() {
   static State* s = new State;  // leaked on purpose: a probe thread may finish during exit
   return *s;
@@ -376,8 +379,17 @@ void StartStartupSummary(const StartInfo& info, std::function<void(const std::st
   const std::string home = Home();
   if (log)
     for (const std::string& line : EnvSwitchLines(Environment(), home)) log(line);
+  {  // Before anything that could crash: which Vulkan layers will load (a third-party layer's crash leaves no trace of itself)
+    const bots::vk::Report layers = bots::vk::Detect();
+    const std::string line = "summary: vulkan layers: " + layers.line;
+    std::snprintf(g_vk_crash_line, sizeof(g_vk_crash_line), "%s", line.c_str());
+    std::lock_guard lock(St().mu);
+    St().vk_detail = layers.detail;
+  }
+  if (log) log(g_vk_crash_line);
   {
     std::lock_guard lock(St().mu);
+    St().lines.push_back(g_vk_crash_line);
     ++St().pending;
   }
   std::thread([info, log = std::move(log), home] {
@@ -426,6 +438,8 @@ void AddGameSummary(const GameInfo& info, std::function<void(const std::string&)
   }).detach();
 }
 
+const char* VulkanLayersCrashLine() { return g_vk_crash_line; }
+
 void SetGraphicsSummary(const std::string& line) {
   std::lock_guard lock(St().mu);
   St().graphics = line;
@@ -466,6 +480,10 @@ fs::path SaveBundle(const fs::path& log_folder, size_t tail_lines, std::string& 
   out += "== Summary\n";
   for (const std::string& l : lines) out += l + "\n";
   if (lines.empty()) out += "(no summary yet)\n";
+  {
+    std::lock_guard lock(St().mu);
+    if (!St().vk_detail.empty()) out += "\n== Vulkan layers\n" + St().vk_detail;
+  }
   for (size_t li = 0; li < logs.size(); ++li) {
     const fs::path& path = logs[li].second;
     const std::string text = ReadFile(path, 16 << 20);
