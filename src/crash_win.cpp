@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "diagnostics.h"
 #include "path_utf8.h"
 #include "save_backup.h"
 #include "win_accessibility.h"
@@ -92,6 +93,7 @@ LONG WINAPI UnhandledFilter(EXCEPTION_POINTERS* ep) {
                  static_cast<unsigned long long>(er->ExceptionInformation[1]));
   }
   std::fprintf(stderr, " ===\n");
+  if (*bots::diag::VulkanLayersCrashLine()) std::fprintf(stderr, "%s\n", bots::diag::VulkanLayersCrashLine());
   // PE link timestamp of bots.exe: archive each build (exe + PDB) under this stamp on the build
   // machine (e.g. ~/bots/win/archive/<stamp>/), so the frames below can be symbolized later.
   if (auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(GetModuleHandleA(nullptr))) {

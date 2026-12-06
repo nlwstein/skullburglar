@@ -38,6 +38,16 @@ constexpr bool KeepColorExport(uint32_t driver_id, const char* env) { return Env
 // BOTS_GFX_SERIAL_COMPILES: off by default (tests only).
 constexpr bool SerialCompiles(uint32_t /*driver_id*/, const char* env) { return EnvSwitch(env, false); }
 
+// Pixel-kill in translated fragment shaders: OpDemoteToHelperInvocation (VK_EXT_shader_demote_to_helper_invocation)
+// or the translator's fallback (a kill flag and OpKill at the end). AMD's GCN 1 driver crashes compiling demote: the
+// first warm-up pipelines whose fragment shader uses it are the ones it dies on (entries 21-24 of 2,280, the
+// reporter's crash at 22), and every crash dump shows such a pipeline. So on AMD's drivers without dynamic rendering
+// (the 2021 driver line) demote is off. BOTS_GFX_DEMOTE=0/1 overrides; the device must still support it for 1.
+constexpr bool UseDemote(uint32_t driver_id, bool dynamic_rendering, bool supported, const char* env) {
+  if (!supported) return false;
+  return EnvSwitch(env, !(IsAmd(driver_id) && !dynamic_rendering));
+}
+
 // Color formats whose blending every Vulkan driver must support (the spec's required format table): R8_UNORM,
 // R8G8_UNORM, R8G8B8A8_UNORM, B8G8R8A8_UNORM, A2B10G10R10_UNORM_PACK32, R16_SFLOAT, R16G16_SFLOAT,
 // R16G16B16A16_SFLOAT. Only these get the unchanged-value blend; other formats are left alone.

@@ -543,6 +543,33 @@ VkPipeline Renderer::CreateDrawPipeline(const PipelineKey& key) const {
   auto hash = [](const void* t) {
     return t ? static_cast<const ShaderCache::Translation*>(t)->shader().ucode_data_hash() : uint64_t(0);
   };
+  // Diagnostics for GitHub #64 (AMD's GCN 1 driver crashes in its compiler on depth-only pipelines: a fragment shader
+  // and every color write mask 0). BOTS_GFX_LOG_PIPELINES=1 logs each pipeline just before the driver call and
+  // flushes the log, so a crash names its pipeline even when the minidump is cut short. BOTS_GFX_DEPTH_ONLY=nofs
+  // creates depth-only pipelines without the fragment shader (alpha-tested and depth-writing shaders then draw
+  // wrong: a test, not a fix); =skip doesn't create them at all (their draws are dropped). Unset: unchanged.
+  static const bool log_pipelines = [] {
+    const char* v = std::getenv("BOTS_GFX_LOG_PIPELINES");
+    return v && *v == '1';
+  }();
+  static const int depth_only_mode = [] {
+    const char* v = std::getenv("BOTS_GFX_DEPTH_ONLY");
+    const int mode = !v ? 0 : std::strcmp(v, "nofs") == 0 ? 1 : std::strcmp(v, "skip") == 0 ? 2 : 0;
+    if (mode) REXLOG_INFO("gfx native: depth-only pipelines {} (BOTS_GFX_DEPTH_ONLY={})",
+                          mode == 1 ? "created without their fragment shader" : "not created; their draws are dropped", v);
+    return mode;
+  }();
+  const bool depth_only = key.ps && !(key.write_mask[0] | key.write_mask[1] | key.write_mask[2] | key.write_mask[3]);
+  if (log_pipelines) {
+    REXLOG_INFO("gfx native: creating pipeline vs {:016X} ps {:016X} ({}, depth {} write {} op {}, color {} {} {} {}, "
+                "masks {:X} {:X} {:X} {:X})",
+                hash(key.vs), hash(key.ps), depth_only ? "depth-only" : "color", int(key.depth), key.depth_write,
+                key.depth_op, int(key.color[0]), int(key.color[1]), int(key.color[2]), int(key.color[3]),
+                key.write_mask[0], key.write_mask[1], key.write_mask[2], key.write_mask[3]);
+    rex::FlushLogging();
+  }
+  if (depth_only && depth_only_mode == 2) return VK_NULL_HANDLE;
+  if (depth_only && depth_only_mode == 1) info.stageCount = 1;
   const auto start = std::chrono::steady_clock::now();
   if (const VkResult result = vk_.vkCreateGraphicsPipelines(device_->device(), cache, 1, &info, nullptr, &pipeline);
       result != VK_SUCCESS) {

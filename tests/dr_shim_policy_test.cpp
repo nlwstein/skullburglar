@@ -47,6 +47,14 @@ int main() {
     static_assert(KeepExportAttachment(true, false, masks, formats, 2) == 1);
     static_assert(KeepExportAttachment(true, false, masks, only32, 1) == -1);
   }
+  // Demote: off only on AMD without dynamic rendering; never on when unsupported; the env wins otherwise.
+  static_assert(!UseDemote(kDriverIdAmdProprietary, false, true, nullptr));
+  static_assert(!UseDemote(kDriverIdAmdOpenSource, false, true, ""));
+  static_assert(UseDemote(kDriverIdAmdProprietary, true, true, nullptr));  // newer AMD drivers keep it
+  static_assert(UseDemote(4, false, true, nullptr));                       // NVIDIA on the shim keeps it
+  static_assert(!UseDemote(4, true, false, "1"));                          // unsupported: never
+  static_assert(UseDemote(kDriverIdAmdProprietary, false, true, "1"));
+  static_assert(!UseDemote(4, true, true, "0"));
   std::puts("dr_shim_policy_test: ok");
   return 0;
 }

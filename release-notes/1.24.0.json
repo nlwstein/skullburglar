@@ -1,0 +1,4 @@
+[
+  "Older AMD graphics cards on their last Vulkan 1.2 driver (such as the Radeon HD 7000/8000 series): the game no longer crashes while preparing shaders. That driver's shader compiler can't handle one newer shader instruction, so the game now uses an older equivalent on those drivers only. Still best effort; other graphics cards are unchanged.",
+  "The log, the diagnostics file and crash reports now list the Vulkan layers loaded into the game (for example the Steam overlay, MangoHud or frame-generation tools), which helps track down crashes caused by add-ons."
+]

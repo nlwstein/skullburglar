@@ -386,6 +386,10 @@ void NoteInput();
 // gyro_preset field.
 void SetGyroPresetSaved(bool saved);
 
+// The "summary: vulkan layers:" text (src/vk_layers.h), kept in a fixed buffer so the crash handlers can print it
+// without allocating: empty until StartStartupSummary has run. Async-signal-safe to read.
+const char* VulkanLayersCrashLine();
+
 // The summary lines gathered so far (each "summary: key: value", the input line then the graphics line last), waiting briefly for the startup thread.
 std::vector<std::string> SummaryLines();
 
