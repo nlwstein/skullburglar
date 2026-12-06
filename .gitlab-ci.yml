@@ -122,6 +122,7 @@ checks:
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/polish --state install-finish --sizes 1920x1080,1280x800 --script @tests/launcher_input_polish.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/ach --state achievements-repeat --sizes 1920x1080,1280x800 --script @tests/launcher_input_achievements.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/achshots --state achievements --sizes 1920x1080,1280x800,1170x2532@3 --check --script "page:achievements;shot:ach;achievements-confirm;shot:conf" &&
+      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/popup --popup --check --sizes 1920x1080,1280x800,1170x2532@3 &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/cancel --state installing --sizes 1920x1080,1280x800 --script @tests/launcher_input_cancel.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/failed --state install-failed --check --script "page:files;shot:files" &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/updfail --state update-failed --check --script "page:updates;shot:updates" &&
