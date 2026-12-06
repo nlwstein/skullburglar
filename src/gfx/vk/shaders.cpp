@@ -25,6 +25,8 @@
 #include <unistd.h>
 #endif
 
+#include "dr_shim_policy.h"
+
 namespace bots::gfx::vk {
 
 namespace rg = rex::graphics;
@@ -44,6 +46,17 @@ rg::SpirvShaderTranslator::Features TranslatorFeatures(const rex::ui::vulkan::Vu
   rg::SpirvShaderTranslator::Features features(device);
   features.render_scale = RenderScale(device);
   features.fragment_contraction = EnvFlag("BOTS_GFX_PS_CONTRACTION", true);
+  // GitHub #64: AMD's GCN 1 driver crashes compiling demote-to-helper (dr_shim_policy.h, UseDemote).
+  const auto& props = device->properties();
+  features.demote_to_helper_invocation =
+      drshim::UseDemote(uint32_t(props.driverID), props.dynamicRendering, props.shaderDemoteToHelperInvocation,
+                        std::getenv("BOTS_GFX_DEMOTE"));
+  static const bool logged = [&] {
+    REXLOG_INFO("gfx native: pixel kill in shaders uses {} (BOTS_GFX_DEMOTE)",
+                features.demote_to_helper_invocation ? "demote-to-helper" : "a kill flag (no demote on this driver)");
+    return true;
+  }();
+  (void)logged;
 #ifdef __APPLE__
   features.vertex_contraction = EnvFlag("BOTS_GFX_VS_CONTRACTION", true);
 #else
