@@ -9,7 +9,8 @@ struct Instance {
     flags: u32,           // 0 none (dynamic), 1 directional vertex light, 2 texture lightmap
     p1: u32,
     p2: u32,
-    sc0: vec4<f32>,       // RGB scale per light coefficient (vertex light or lightmap)
+    sc0: vec4<f32>,       // RGB scale per light coefficient (vertex light or lightmap), or upper sky for an unbaked mesh
+    // sc1.w is 1 when sc0.rgb and sc1.rgb carry the upper and lower skies from the mesh's guest scene attachment.
     sc1: vec4<f32>,
     sc2: vec4<f32>,
     lm_xf: vec4<f32>,     // lightmap uv scale and bias
@@ -389,13 +390,15 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     } else {
         let hemi = mix(g.amb_dn.rgb, g.amb_up.rgb, Nw.y * 0.5 + 0.5);
         irr = hemi + g.sun_col.rgb * g.sun_dir.w * max(dot(Nw, g.sun_dir.xyz), 0.0);
-        if (g.dsky_up.w > 0.5 && (u32(g.amb_up.w) & 64u) != 0u) {
+        let guest_sky = inst.sc1.w == 1.0;
+        if (guest_sky || (g.dsky_up.w > 0.5 && (u32(g.amb_up.w) & 64u) != 0u)) {
             // B-328: the port's base pass for an object with no baked light and no light environment: only the lights that
             // reach dynamic objects. The skies by the squared half-Lambert of the normal against up, plus the sun's N.L
             // when it reaches them (`lightfeed::lightless_irradiance`). The sun's shadow map is not modelled.
             let wu = Nw.y * 0.5 + 0.5;
             let wd = 0.5 - Nw.y * 0.5;
-            irr = wu * wu * g.dsky_up.rgb + wd * wd * g.dsky_dn.rgb
+            irr = wu * wu * select(g.dsky_up.rgb, inst.sc0.rgb, guest_sky)
+                + wd * wd * select(g.dsky_dn.rgb, inst.sc1.rgb, guest_sky)
                 + g.sun_col.rgb * g.sun_dir.w * select(g.dsky_dn.w, 1.0, inst.p1 == 1u) * max(dot(Nw, g.sun_dir.xyz), 0.0);
         }
         if (DYN_ON) {

@@ -2335,8 +2335,15 @@ impl Renderer {
                     g.lm_xf = *xf;
                     lm = *set;
                 }
-                // Static instances don't read `p1` (the first bone of a skinned one): 1 = unbaked static mesh.
-                Some(LightInfo::Unbaked) => g.p1 = 1,
+                Some(LightInfo::Unbaked) => {
+                    // Static instances don't read `p1` (the first bone of a skinned one): 1 = unbaked static mesh.
+                    g.p1 = 1;
+                    if inst.scene_info != 0 {
+                        g.sc[0][..3].copy_from_slice(&inst.sky[0]);
+                        g.sc[1][..3].copy_from_slice(&inst.sky[1]);
+                        g.sc[1][3] = 1.0;
+                    }
+                }
                 _ => {}
             }
             if let Some(cached) = self.cached_shadows.get(&inst.light) {

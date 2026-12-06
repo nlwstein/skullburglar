@@ -104,6 +104,7 @@ typedef struct N1Instance {
   uint32_t mat_count;
   uint32_t env;        /* n1_env handle (owner's DynamicLightEnvironmentComponent) or N1_NONE */
   uint32_t scene_info; /* guest scene attachment, zero for stand-alone scenes */
+  float sky[2][3]; /* upper and lower sky colors from the guest scene attachment */
 } N1Instance;
 
 typedef struct N1UnmaskedLight {

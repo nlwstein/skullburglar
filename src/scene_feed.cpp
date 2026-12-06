@@ -3433,6 +3433,14 @@ void Live(uint8_t* base) {
     inst.light = lc.light_path;
     inst.env = lc.env_path;
     inst.scene_info = U32(c + g_off.scene_info.offset);
+    // FPrimitiveSceneInfo::UpperSkyLightColor and LowerSkyLightColor (0x74 and +0x84).
+    // UE3 updates these as skylights attach/detach after the primitive's channel and volume tests.
+    if (inst.scene_info) {
+      for (uint32_t i = 0; i < 3; ++i) {
+        inst.sky[0][i] = F32(inst.scene_info + 0x74 + 4 * i);
+        inst.sky[1][i] = F32(inst.scene_info + 0x84 + 4 * i);
+      }
+    }
     inst.mat_offset = uint32_t(out.materials.size());
     inst.mat_count = uint32_t(lc.materials.size());
     out.materials.insert(out.materials.end(), lc.materials.begin(), lc.materials.end());

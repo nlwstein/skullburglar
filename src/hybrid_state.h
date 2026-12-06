@@ -135,6 +135,7 @@ struct HybridScene {
     uint32_t mat_offset, mat_count;  // range in `materials` (Materials overrides; null entries keep the mesh's)
     const char* env;      // the owner's DynamicLightEnvironmentComponent path (LightEnvironment), or null
     uint32_t scene_info = 0;
+    float sky[2][3]{};    // SceneInfo's upper and lower sky colors
   };
   struct Skel {
     float transform[16];  // LocalToWorld
