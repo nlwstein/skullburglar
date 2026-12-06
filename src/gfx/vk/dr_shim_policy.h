@@ -48,6 +48,18 @@ constexpr bool UseDemote(uint32_t driver_id, bool dynamic_rendering, bool suppor
   return EnvSwitch(env, !(IsAmd(driver_id) && !dynamic_rendering));
 }
 
+// Sample-rate shading in translated fragment shaders. With it, the translator gives every fragment shader that
+// writes render target 0 a gl_SampleMask output for alpha-to-coverage. On AMD's GCN 1 driver, after demote was
+// turned off (1.24.0), the same family of pipelines still crashed in the compiler: depth-only alpha-tested ones
+// whose fragment shaders export SampleMask without FragDepth. The working depth-only shader of the title screen
+// exports SampleMask with FragDepth. So on AMD's drivers without dynamic rendering it is off; the game renders
+// with 1 sample, where alpha-to-coverage is not available anyway (pipelines are created with 1 sample).
+// BOTS_GFX_SAMPLE_SHADING=0/1 overrides; never on when the device lacks it.
+constexpr bool UseSampleRateShading(uint32_t driver_id, bool dynamic_rendering, bool supported, const char* env) {
+  if (!supported) return false;
+  return EnvSwitch(env, !(IsAmd(driver_id) && !dynamic_rendering));
+}
+
 // Color formats whose blending every Vulkan driver must support (the spec's required format table): R8_UNORM,
 // R8G8_UNORM, R8G8B8A8_UNORM, B8G8R8A8_UNORM, A2B10G10R10_UNORM_PACK32, R16_SFLOAT, R16G16_SFLOAT,
 // R16G16B16A16_SFLOAT. Only these get the unchanged-value blend; other formats are left alone.

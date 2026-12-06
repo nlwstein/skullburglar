@@ -55,6 +55,12 @@ int main() {
   static_assert(!UseDemote(4, true, false, "1"));                          // unsupported: never
   static_assert(UseDemote(kDriverIdAmdProprietary, false, true, "1"));
   static_assert(!UseDemote(4, true, true, "0"));
+  // Sample-rate shading: same gating as demote.
+  static_assert(!UseSampleRateShading(kDriverIdAmdProprietary, false, true, nullptr));
+  static_assert(UseSampleRateShading(kDriverIdAmdProprietary, true, true, nullptr));
+  static_assert(UseSampleRateShading(4, false, true, nullptr));
+  static_assert(!UseSampleRateShading(4, true, false, "1"));
+  static_assert(UseSampleRateShading(kDriverIdAmdProprietary, false, true, "1"));
   std::puts("dr_shim_policy_test: ok");
   return 0;
 }
