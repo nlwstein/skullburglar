@@ -637,10 +637,20 @@ class BotsApp : public rex::ReXApp {
 #endif
     int len = snprintf(buf, sizeof(buf), "\n=== bots crash: signal %d, load addr 0x%lx ===\n", sig, load);
     write(2, buf, len);
+    const char* vk = bots::diag::VulkanLayersCrashLine();  // which Vulkan layers were loaded (third-party ones crash us too)
+    const size_t vk_len = strlen(vk);
+    if (vk_len) {
+      write(2, vk, vk_len);
+      write(2, "\n", 1);
+    }
     backtrace_symbols_fd(frames, n, 2);
     // B-065: the same backtrace and this session's log, kept under crashes/<stamp> beside the user data root.
     if (const int fd = bots::savebackup::OpenBacktrace(); fd >= 0) {
       write(fd, buf, len);
+      if (vk_len) {
+        write(fd, vk, vk_len);
+        write(fd, "\n", 1);
+      }
       backtrace_symbols_fd(frames, n, fd);
       close(fd);
       bots::savebackup::CopyLog();
