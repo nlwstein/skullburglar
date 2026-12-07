@@ -178,7 +178,7 @@ fn batch(draws: &[(Draw, bool)], insts: &mut Vec<GpuInstance>, out: &mut Vec<(Dr
                 base
             };
             let draw = Draw {
-                key: Key { shader: NO_SHADER, blend: 0, two_sided, mirrored, skin, soft: false },
+                key: Key { shader: NO_SHADER, blend: 0, two_sided, mirrored, skin, soft: false, masks: false },
                 mat: NONE,
                 lm: vk::DescriptorSet::null(),
                 mesh,
@@ -273,6 +273,7 @@ impl Renderer {
                     let mut key = Self::scene_key(&k, self.dyn_cull);
                     key.god_mask = Some(sky);
                     key.depth_read_only = false;
+                    key.masks = false; // the mask's fragment entry doesn't read cached static lights: one pipeline per material (the one the loading screen builds)
                     key.masks = false;
                     let Some(p) = self.store.pipe_lookup(crate::store::AnyKeyRef::Scene(key)) else {
                         self.store.want_scene_pipe(key);
@@ -333,12 +334,12 @@ mod batch_tests {
     fn inst(tag: f32) -> GpuInstance {
         let mut model = [0.0; 16];
         model[0] = tag;
-        GpuInstance { model, light_base: 0, flags: 0, p1: tag as u32, p2: 0, sc: [[0.0; 4]; 3], lm_xf: [0.0; 4] }
+        GpuInstance { model, light_base: 0, flags: 0, p1: tag as u32, p2: 0, sc: [[0.0; 4]; 3], lm_xf: [0.0; 4], cached_shadow: [0; 4] }
     }
 
     fn draw(mesh: u32, first: u32, count: u32, instance: u32, blend: u8, two_sided: bool) -> Draw {
         Draw {
-            key: Key { shader: 7, blend, two_sided, mirrored: false, skin: false, soft: false },
+            key: Key { shader: 7, blend, two_sided, mirrored: false, skin: false, soft: false, masks: false },
             mat: 3,
             lm: vk::DescriptorSet::null(),
             mesh,
