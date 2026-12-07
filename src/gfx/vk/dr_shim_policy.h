@@ -49,12 +49,13 @@ constexpr bool UseDemote(uint32_t driver_id, bool dynamic_rendering, bool suppor
 }
 
 // Sample-rate shading in translated fragment shaders. With it, the translator gives every fragment shader that
-// writes render target 0 a gl_SampleMask output for alpha-to-coverage. On AMD's GCN 1 driver, after demote was
-// turned off (1.24.0), the same family of pipelines still crashed in the compiler: depth-only alpha-tested ones
-// whose fragment shaders export SampleMask without FragDepth. The working depth-only shader of the title screen
-// exports SampleMask with FragDepth. So on AMD's drivers without dynamic rendering it is off; the game renders
-// with 1 sample, where alpha-to-coverage is not available anyway (pipelines are created with 1 sample).
-// BOTS_GFX_SAMPLE_SHADING=0/1 overrides; never on when the device lacks it.
+// writes render target 0 without early depth tests (in this game: the alpha-tested ones) a gl_SampleMask output for
+// alpha-to-coverage. AMD's GCN 1 driver crashes compiling such a shader when it doesn't also write gl_FragDepth:
+// with every pipeline created on one thread (GitHub #64, test4) it still died on the first one, and with
+// depth-only pipelines skipped (test5) it died on the same fragment shaders in color pipelines. The title screen's
+// shaders either have early depth tests (no SampleMask) or write FragDepth, and build fine. So on AMD's drivers
+// without dynamic rendering it is off; the game renders with 1 sample. BOTS_GFX_SAMPLE_SHADING=0/1 overrides;
+// never on when the device lacks it.
 constexpr bool UseSampleRateShading(uint32_t driver_id, bool dynamic_rendering, bool supported, const char* env) {
   if (!supported) return false;
   return EnvSwitch(env, !(IsAmd(driver_id) && !dynamic_rendering));
