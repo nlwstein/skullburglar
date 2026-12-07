@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -413,6 +414,17 @@ class NativeCommandProcessor final : public rg::CommandProcessor {
     if (frame_marked_) {
       const double ms = std::chrono::duration<double, std::milli>(now.time - frame_mark_.time).count();
       if (InstrState* is = FindInstrState()) is->Frame(ms);
+      // Test switch (never set by the launcher): BOTS_FRAMELOG=<file> writes one "<wall-clock ms> <frame ms>" line per frame.
+      static std::FILE* framelog = [] {
+        const char* path = std::getenv("BOTS_FRAMELOG");
+        return path && *path ? std::fopen(path, "w") : nullptr;
+      }();
+      if (framelog) {
+        std::fprintf(framelog, "%lld %.3f\n",
+                     (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::system_clock::now().time_since_epoch()).count(), ms);
+        std::fflush(framelog);
+      }
       LogN1Hitch(ms, now, n1);
       static constexpr double kEdges[] = {20, 25, 33.4, 50, 100, 250};
       size_t bucket = 0;

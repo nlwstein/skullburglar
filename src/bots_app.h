@@ -603,6 +603,9 @@ class BotsApp : public rex::ReXApp {
   // `achievement_popups` turns it off (unlocks are still recorded, listed in the launcher and in the F7 overlay).
   std::unique_ptr<rex::ui::AchievementNotificationDialog> CreateAchievementNotificationDialog() override {
     if (!rex::cvar::Query<bool>("achievement_popups")) return nullptr;
+    // Test switch (never set by the launcher): BOTS_ACH_SDK_TOAST=1 shows the SDK's own toast, to compare frame pacing.
+    if (const char* sdk = std::getenv("BOTS_ACH_SDK_TOAST"); sdk && *sdk == '1')
+      return rex::ReXApp::CreateAchievementNotificationDialog();
     if (!imgui_drawer() || !immediate_drawer() || !runtime()) return nullptr;
     return std::make_unique<bots::AchievementPopupDialog>(imgui_drawer(), immediate_drawer(), runtime());
   }
