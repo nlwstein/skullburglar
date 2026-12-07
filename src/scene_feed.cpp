@@ -204,6 +204,7 @@ struct Offsets {
       static_mesh_ref,
       forced_lod, skeletal_mesh_ref, space_bases, predicted_lod, template_ref, decal_material,
       special_highlight;  // B-277(e): SkeletalMeshComponent.bSpecialHighlight (the enemy outline)
+  Field irrelevant_lights;
   Field owner_no_see, only_owner_see;  // suspect detector: view-owner-dependent hide flags of a primitive
   bool actor = false;
   Field actor_hidden;
@@ -291,6 +292,7 @@ const ClassInfo& ClassifySlow(uint32_t cls) {
       o.static_mesh = true;
       o.static_mesh_ref = FindProp(cls, "StaticMesh");
       o.forced_lod = FindProp(cls, "ForcedLodModel");
+      o.irrelevant_lights = FindProp(cls, "IrrelevantLights");
       REXLOG_INFO("scenefeed: StaticMeshComponent StaticMesh +{:X} ForcedLodModel +{:X}", o.static_mesh_ref.offset,
                   o.forced_lod.offset);
     }
@@ -1503,6 +1505,7 @@ struct LiveState {
     return v && v[0] == '1';
   }();
   std::vector<LightVolume> sun_inclusions, sun_exclusions;
+  std::array<uint32_t, 4> sun_guid{};
   HybridLighting next_light, last_light;  // the build in progress; the last state the renderer was given
   HybridFog last_fog = {};
   HybridPost last_post = {};
@@ -1751,7 +1754,7 @@ constexpr uint32_t kLfEnabled = 1, kLfBaked = 2, kLfCast = 4, kLfStatic = 8, kLf
 struct LightLayout {
   int kind = -1;  // HybridLight::kind, -1: not a class the renderer reads
   FieldEx l2w, brightness, color, affects, channels, direct, lower_b, lower_c, wsil, env, enabled, radius, falloff,
-      inner, outer, cast, ch_static, ch_dynamic, ch_initialized, use_volumes, inclusions, exclusions, guid;
+      inner, outer, cast, ch_static, ch_dynamic, ch_initialized, use_volumes, inclusions, exclusions, guid, force_dynamic;
   // B-205: the shadow light's fields (modulated shadows). `modulate`: LightShadowMode's value for
   // LightShadow_Modulate, -1 if the enum has none.
   FieldEx cast_shadows, shadow_mode, mod_color, mod_r, mod_g, mod_b, mod_fade, shadow_falloff, min_falloff;
@@ -1782,6 +1785,7 @@ const LightLayout& LayoutFor(uint32_t light) {
   L.l2w = FindEx(cls, "LightToWorld"), L.brightness = FindEx(cls, "Brightness"), L.color = FindEx(cls, "LightColor");
   L.affects = FindEx(cls, "LightAffectsClassification"), L.channels = FindEx(cls, "LightingChannels");
   L.guid = FindEx(cls, "LightGuid");
+  L.force_dynamic = FindEx(cls, "bForceDynamicLight");
   L.direct = FindEx(cls, "UseDirectLightMap"), L.lower_b = FindEx(cls, "LowerBrightness");
   L.lower_c = FindEx(cls, "LowerColor"), L.wsil = FindEx(cls, "WorldSpaceIncidentLighting");
   L.env = FindEx(cls, "LightEnvironment"), L.enabled = FindEx(cls, "bEnabled"), L.radius = FindEx(cls, "Radius");
@@ -1868,6 +1872,22 @@ bool SunReachesBounds(const LiveState& st, uint32_t c) {
          (st.sun_inclusions.empty() || std::ranges::any_of(st.sun_inclusions, intersects));
 }
 
+// UE3's static mesh light cache checks IrrelevantLights even when the component has no lightmap.
+bool SunIsIrrelevant(const LiveState& st, uint32_t c) {
+  if (!g_off.irrelevant_lights.ok() || st.sun_guid == std::array<uint32_t, 4>{}) return false;
+  const uint32_t at = c + g_off.irrelevant_lights.offset;
+  const uint32_t count = U32(at + 4), data = U32(at);
+  if (!count || !Readable(data) || count > (0xA0000000u - data) / 16u) return false;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t guid = data + i * 16u;
+    if (U32(guid) == st.sun_guid[0] && U32(guid + 4) == st.sun_guid[1] &&
+        U32(guid + 8) == st.sun_guid[2] && U32(guid + 12) == st.sun_guid[3]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The renderer's cut of the feed's lights (see LightsPostJson): baked or disabled level point and spot lights are
 // the lightmaps' business and left out.
 void LightsBin(HybridLighting& out, LiveState& st) {
@@ -1952,7 +1972,11 @@ void LightsBin(HybridLighting& out, LiveState& st) {
   }
   // Mark the same light whose volumes we use below.
   // Older feeds still pick the brightest directional on the Rust side.
-  if (sun) out.lights[sun_index].flags |= kLfSun;
+  st.sun_guid = {};
+  if (sun) {
+    out.lights[sun_index].flags |= kLfSun;
+    if (!FieldB(sun, LayoutFor(sun).force_dynamic)) st.sun_guid = out.light_guids[sun_index];
+  }
   if (sun && (out.lights[sun_index].flags & kLfUseVolumes)) {
     const LightLayout& layout = LayoutFor(sun);
     ReadLightVolumes(st.sun_inclusions, sun, layout.inclusions);
@@ -3526,7 +3550,7 @@ void Live(uint8_t* base) {
     static const auto channels = FindEx(U32(c + 0x34), "LightingChannels");
     static const auto initialized = Member(channels, "bInitialized");
     inst.light_channels = LightingChannels(c, channels, initialized);
-    inst.sun_excluded = !SunReachesBounds(st, c);
+    inst.sun_excluded = !SunReachesBounds(st, c) || SunIsIrrelevant(st, c);
     inst.mat_offset = uint32_t(out.materials.size());
     inst.mat_count = uint32_t(lc.materials.size());
     out.materials.insert(out.materials.end(), lc.materials.begin(), lc.materials.end());

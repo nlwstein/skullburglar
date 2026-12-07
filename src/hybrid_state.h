@@ -139,7 +139,7 @@ struct HybridScene {
     uint32_t scene_info = 0;
     uint32_t light_channels = ~0u;
     float sky[2][3]{};    // SceneInfo's upper and lower sky colors
-    uint32_t sun_excluded = 0;  // outside the selected directional light's volumes
+    uint32_t sun_excluded = 0;  // light volumes or the mesh's cooked IrrelevantLights exclude the sun
   };
   struct Skel {
     float transform[16];  // LocalToWorld
