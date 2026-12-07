@@ -57,6 +57,11 @@ std::vector<Setting> SettingsCatalog();
 // The curated list, with current values read from the cvar registry.
 std::vector<Setting> LoadSettings();
 
+// The file the renderer leaves with the kind of GPU it ran on (gpu_class.txt, beside bots.toml). LoadSettings reads it to
+// say in the God rays list what Automatic means on this machine (setup/god_rays_choice.h). Optional: without the file the
+// label says it for both kinds of GPU.
+void SetGpuHintFile(const std::filesystem::path& file);
+
 // Applies every unlocked setting as a runtime cvar value and writes them to `config_path`.
 // Returns an error message, empty on success.
 std::string SaveSettings(const std::vector<Setting>& settings,

@@ -3,6 +3,7 @@
 #include "settings.h"
 
 #include "../renderer_choice.h"
+#include "god_rays_choice.h"
 #include "settings_logic.h"
 #include "update_check.h"
 
@@ -64,10 +65,16 @@ REXCVAR_DEFINE_DOUBLE(vulkan_hdr_shadows, 1.0, "bots/HDR", "Scene shadows");
 REXCVAR_DEFINE_DOUBLE(vulkan_hdr_saturation, 1.0, "bots/HDR", "Scene saturation");
 REXCVAR_DEFINE_BOOL(ambient_occlusion, false, "bots/Display", "Soft contact shading with the new renderer");
 REXCVAR_DEFINE_DOUBLE(ambient_occlusion_strength, 3.0, "bots/Display", "Ambient occlusion strength");
+<<<<<<< HEAD
 REXCVAR_DEFINE_BOOL(high_character_shadows, false, "bots/Display", "Higher quality character self-shadowing with the new renderer");
 REXCVAR_DEFINE_BOOL(bloom, true, "bots/Display", "Glow around bright parts of the scene with the new renderer");
 REXCVAR_DEFINE_BOOL(depth_of_field, true, "bots/Display", "The game's focus blur with the new renderer");
 REXCVAR_DEFINE_BOOL(god_rays, true, "bots/Display", "The game's light shafts with the new renderer");
+=======
+REXCVAR_DEFINE_STRING(god_rays, "auto", "bots/Display",
+                      "The game's light shafts with the new renderer (auto, on, off). auto is on with a dedicated graphics "
+                      "card or Apple graphics, off with other integrated graphics");
+>>>>>>> 1554db6 (feat: Turn God rays on by default for dedicated GPUs and off for integrated ones)
 REXCVAR_DEFINE_BOOL(pause_blur, true, "bots/Display", "Blur the game behind the pause menu (new renderer)");
 
 namespace bots::setup {
@@ -113,6 +120,15 @@ void RegisterAppDefault(const std::string& cvar, const std::string& value) {
   AppDefaultValues().emplace_back(cvar, value);
 }
 
+namespace {
+fs::path& GpuHintPath() {
+  static fs::path path;
+  return path;
+}
+}  // namespace
+
+void SetGpuHintFile(const fs::path& file) { GpuHintPath() = file; }
+
 std::vector<Setting> LoadSettings() {
   auto settings = SettingsCatalog();
   // Settings whose cvar the GPU plugin didn't register aren't shown; the renderer choice needs a build with n1.
@@ -129,6 +145,16 @@ std::vector<Setting> LoadSettings() {
       if (cvar == s.cvar) s.default_value = value;
     }
     s.default_value = Normalize(s, info, s.default_value);
+    if (s.cvar == "god_rays") {
+      GpuKind kind = GpuKind::kUnknown;
+      if (std::ifstream in(GpuHintPath()); in) {
+        std::string text;
+        std::getline(in, text);
+        kind = ParseGpuKind(text);
+      }
+      for (auto& c : s.choices)
+        if (c.value == "auto") c.label = AutoGodRaysLabel(kind);
+    }
   }
   return settings;
 }

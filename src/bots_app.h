@@ -244,6 +244,7 @@ class BotsApp : public rex::ReXApp {
     paths.config_path = bots::LongPath(paths.config_path);
     if (!fs::exists(paths.config_path, ec)) paths.config_path = paths.user_data_root / "bots.toml";
     config_path_ = paths.config_path;
+    bots::setup::SetGpuHintFile(config_path_.parent_path() / "gpu_class.txt");  // what "Automatic" means for God rays here
     bots::setup::MigrateOldDefaults(config_path_);  // before the SDK reads the file (B-360)
     UseBundleLogDir();
     game_root_given_ = !paths.game_data_root.empty();
