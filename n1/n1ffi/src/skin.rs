@@ -38,6 +38,7 @@ pub struct SkelInstance {
     pub flags: u32,
     pub scene_info: u32,
     pub sky: [[f32; 3]; 2],
+    pub motion_blur_scale: f32,
 }
 
 /// `SkelInstance::flags` bit 0 (`bots::outline::kSkelOutline` on the C++ side).
@@ -368,6 +369,11 @@ impl Skins {
                 .then_some(inst.sky);
             f.insts.push(SkinInst {
                 bone_base: base,
+                bone_count: n as u32,
+                lod,
+                transform: inst.transform,
+                mesh: inst.mesh,
+                motion_blur_scale: inst.motion_blur_scale,
                 env,
                 scene_info: inst.scene_info,
                 sky,
@@ -594,6 +600,7 @@ mod tests {
             flags: FLAG_CASTS_DYNAMIC_SHADOW,
             scene_info: 0,
             sky: [[0.0; 3]; 2],
+            motion_blur_scale: 1.0,
         }
     }
 

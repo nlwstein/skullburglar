@@ -54,6 +54,7 @@ pub struct SceneKey {
     pub distortion: bool,
     /// The godray mask prepass uses the scene material's cutout shader. Some (true) writes sky.
     pub god_mask: Option<bool>,
+    pub velocity: bool,
     /// Static cull state when the device can't switch it per draw: bit 0 two-sided, bit 1 mirrored. Always 0 with
     /// dynamic cull state.
     pub cull: u8,
@@ -115,6 +116,7 @@ pub enum Origin {
 #[derive(Default)]
 struct Inner {
     layouts: HashMap<usize, (vk::DescriptorSetLayout, vk::PipelineLayout)>,
+    velocity_layouts: HashMap<usize, vk::PipelineLayout>,
     mods: Vec<ModEntry>,
     by_key: HashMap<u64, MState>,
     pipes: HashMap<AnyKey, PState>,
@@ -480,6 +482,9 @@ impl Store {
             for m in i.mods.drain(..) {
                 self.device.destroy_shader_module(m.module, None);
             }
+            for (_, layout) in i.velocity_layouts.drain() {
+                self.device.destroy_pipeline_layout(layout, None);
+            }
             for (_, (sl, pl)) in i.layouts.drain() {
                 self.device.destroy_pipeline_layout(pl, None);
                 self.device.destroy_descriptor_set_layout(sl, None);
@@ -536,6 +541,21 @@ impl Store {
             i.layouts.insert(ntex, (sl, pl));
             Ok((sl, pl))
         }
+    }
+
+    pub fn velocity_layout(&self, ntex: usize) -> Result<vk::PipelineLayout> {
+        let (material, _) = self.mat_layout(ntex)?;
+        let mut i = self.inner.lock().unwrap();
+        if let Some(&layout) = i.velocity_layouts.get(&ntex) {
+            return Ok(layout);
+        }
+        let ranges = [crate::vkr::motion::PUSH_RANGE];
+        let layout = unsafe {
+            self.device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default()
+                .set_layouts(&[self.set0_layout, self.lm_layout, material]).push_constant_ranges(&ranges), None)?
+        };
+        i.velocity_layouts.insert(ntex, layout);
+        Ok(layout)
     }
 
     // ---- shader modules ----
@@ -673,9 +693,14 @@ impl Store {
         let t = std::time::Instant::now();
         let r = (|| {
             let sample_shading = self.sgssaa && !flags.translucent && !c.soft;
-            let src = shaders::scene_source(c, flags, sample_shading);
+            let mut src = shaders::scene_source(c, flags, sample_shading);
             let mut caps = shaders::ab_caps();
             caps.set(naga::valid::Capabilities::MULTISAMPLED_SHADING, sample_shading);
+            if flags.masked && !crate::ab::enabled() {
+                src.push_str(include_str!("velocity_vertex.wgsl"));
+                src.push_str(include_str!("velocity_masked.wgsl"));
+                caps.insert(naga::valid::Capabilities::IMMEDIATES);
+            }
             let (words, h) = self.spirv_cached(&src, caps)?;
             Ok(((self.make_module(&words)?, c.ntex, h), words))
         })();
@@ -759,7 +784,7 @@ impl Store {
             Box::new(move |s| {
                 if let Some(id) = s.build_scene_shader_claimed(key, &c, flags, Origin::Live) {
                     for (blend, skin) in after {
-                        s.build_scene_pipe(SceneKey { shader: id, blend, depth_read_only: scene_depth_read_only(c.soft, blend), skin, distortion: false, god_mask: None, cull: 0, masks: false }, Origin::Live);
+                        s.build_scene_pipe(SceneKey { shader: id, blend, depth_read_only: scene_depth_read_only(c.soft, blend), skin, distortion: false, velocity: false, god_mask: None, cull: 0, masks: false }, Origin::Live);
                     }
                 }
             }),
@@ -900,19 +925,26 @@ impl Store {
 
     fn create_scene_pipe(&self, key: SceneKey) -> Result<vk::Pipeline> {
         let ntex = self.ntex_of(key.shader);
-        let (_, layout) = self.mat_layout(ntex)?;
+        let layout = if key.velocity { self.velocity_layout(ntex)? } else { self.mat_layout(ntex)?.1 };
         unsafe {
-            let vs_entry = if key.skin { c"vs_skin" } else { c"vs" };
+            let vs_entry = match (key.velocity, key.skin) {
+                (false, false) => c"vs",
+                (false, true) => c"vs_skin",
+                (true, false) => c"vs_velocity_masked",
+                (true, true) => c"vs_velocity_masked_skin",
+            };
             let (vs_module, vs_own) = self.stage(key.shader, vs_entry)?;
             let fs_entry = match key.god_mask {
+                None if key.velocity => c"fs_velocity_masked",
                 None if key.distortion => c"fs_distortion",
                 None => if key.masks { c"fs" } else { c"fs_nomask" },
                 Some(false) => c"fs_god_block",
                 Some(true) => c"fs_god_sky",
             };
             let (fs_module, fs_own) = self.stage(key.shader, fs_entry)?;
-            let blend = if key.distortion { Some(distortion_blend()) } else { blend_state(key.blend) };
-            let depth_write = key.blend < 2 && !key.depth_read_only && !key.distortion;
+            let blend = if key.velocity { Some(crate::vkr::motion::velocity_blend()) }
+                else if key.distortion { Some(distortion_blend()) } else { blend_state(key.blend) };
+            let depth_write = key.blend < 2 && !key.depth_read_only && !key.distortion && !key.velocity;
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::VERTEX)
@@ -964,8 +996,8 @@ impl Store {
             // naga flips clip-space Y, so wgpu's Ccw is COUNTER_CLOCKWISE here; a mirrored transform flips it.
             let rs = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(vk::PolygonMode::FILL)
-                .cull_mode(if key.cull & 1 != 0 { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK })
-                .front_face(if key.cull & 2 != 0 { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE })
+                .cull_mode(crate::vkr::cull_mode(key.cull & 1 != 0))
+                .front_face(crate::vkr::front_face(key.cull & 2 != 0))
                 .line_width(1.0);
             let multisampled = depth_write && key.god_mask.is_none();
             let mut ms = vk::PipelineMultisampleStateCreateInfo::default()
@@ -976,7 +1008,7 @@ impl Store {
             let ds = vk::PipelineDepthStencilStateCreateInfo::default()
                 .depth_test_enable(true)
                 .depth_write_enable(depth_write)
-                .depth_compare_op(if key.distortion || key.god_mask.is_some() { vk::CompareOp::GREATER_OR_EQUAL } else { vk::CompareOp::GREATER }); // reverse Z
+                .depth_compare_op(if key.velocity || key.distortion || key.god_mask.is_some() { vk::CompareOp::GREATER_OR_EQUAL } else { vk::CompareOp::GREATER }); // reverse Z
             let att = [blend
                 .unwrap_or(vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA))];
             let cb = vk::PipelineColorBlendStateCreateInfo::default().attachments(&att);
@@ -988,7 +1020,7 @@ impl Store {
             ];
             let n_dyn = if self.dyn_cull { 4 } else { 2 };
             let dy = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyns[..n_dyn]);
-            let formats = [if key.distortion { DISTORTION_FORMAT } else if key.god_mask.is_some() { vk::Format::R8_UNORM } else { HDR_FORMAT }];
+            let formats = [if key.velocity { crate::vkr::motion::FORMAT } else if key.distortion { DISTORTION_FORMAT } else if key.god_mask.is_some() { vk::Format::R8_UNORM } else { HDR_FORMAT }];
             let mut rendering = vk::PipelineRenderingCreateInfo::default()
                 .color_attachment_formats(&formats)
                 .depth_attachment_format(DEPTH_FORMAT);
@@ -1200,7 +1232,7 @@ impl Store {
             match k {
                 // Read-only-depth (soft-edge) pipelines too: they are the ones play asks for, and a manifest without
                 // them replayed the wrong variant and left these to be built in play (PR #57 review note, B-198).
-                AnyKey::Scene(k) if !k.distortion => sn.scene_pipes.push((i.mods[k.shader as usize].key, k.blend, k.skin, k.depth_read_only, k.masks)),
+                AnyKey::Scene(k) if !k.distortion && !k.velocity => sn.scene_pipes.push((i.mods[k.shader as usize].key, k.blend, k.skin, k.depth_read_only, k.masks)),
                 AnyKey::Part(k) if !k.distortion => sn.part_pipes.push((i.mods[k.module as usize].key, k.blend, k.two_sided, k.variant)),
                 _ => {}
             }

@@ -4,6 +4,7 @@
 
 #include "../renderer_choice.h"
 #include "god_rays_choice.h"
+#include "../motion_blur.h"
 #include "settings_logic.h"
 #include "update_check.h"
 
@@ -100,6 +101,7 @@ std::vector<std::pair<std::string, std::string>>& AppDefaultValues() {
 std::string Normalize(const Setting& s, const rex::cvar::FlagEntry* info, std::string text) {
   if (s.cvar == "renderer" && text != "pre1") return "new";
   if (s.cvar == "god_rays") return GodRaysOn(text) ? "on" : "off";
+  if (s.cvar == "motion_blur") return MotionBlurName(ParseMotionBlur(text));
   if (info && info->type == rex::cvar::FlagType::Double) {
     for (const auto& choice : s.choices) {
       if (SameValue(choice.value, text)) return choice.value;

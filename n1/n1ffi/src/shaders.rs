@@ -22,6 +22,11 @@ const SKIN_WGSL: &str = r#"
 fn vs_skin(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) uv: vec2<f32>,
            @location(3) bi: vec4<u32>, @location(4) bw: vec4<f32>, @location(5) tn: vec4<f32>,
            @builtin(instance_index) ii: u32) -> VOut {
+    return skin_vertex(pos, nrm, uv, bi, bw, tn, ii);
+}
+
+fn skin_vertex(pos: vec3<f32>, nrm: vec3<f32>, uv: vec2<f32>, bi: vec4<u32>, bw: vec4<f32>,
+               tn: vec4<f32>, ii: u32) -> VOut {
     let inst = instances[ii];
     let base = inst.p1;
     let m = bones[base + bi.x] * bw.x + bones[base + bi.y] * bw.y + bones[base + bi.z] * bw.z + bones[base + bi.w] * bw.w;
