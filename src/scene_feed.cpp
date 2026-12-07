@@ -41,6 +41,7 @@
 //   LightToWorld (row 2, its Z axis, is the direction light travels: the owner's forward axis), Brightness, LightColor [R, G, B, A],
 //   Radius, FalloffExponent, CastShadows, CastDynamicShadows, LightEnvironment, LightShadowMode, Inner/OuterConeAngle
 //   (spot), LowerBrightness/LowerColor (sky), WorldSpaceIncidentLighting (spherical-harmonic environment lights).
+//   Live n1 checks the light and mesh masks before applying the sun.
 //   post: {chain [{class, name, props}] (the local player's PlayerPostProcess effects, e.g. SfUberPostProcessEffect,
 //   SfGodRaysEffect, MaterialEffect), chain_name, current (LocalPlayer.CurrentPPInfo: LastSettings, the blended
 //   PostProcessSettings the renderer uses, and LastVolumeUsed), world_default (WorldInfo.DefaultPostProcessSettings),
@@ -801,11 +802,13 @@ void CompactLightJson(std::string& s, uint32_t light) {
     const char* name = NameText(U32(f + 0x2C));
     Str(s, name);
     s += ':';
-    if (!std::strcmp(name, "LightingChannels")) {  // a struct of ~30 bools; the renderer reads two
+    if (!std::strcmp(name, "LightingChannels")) {
       static const Field st = FindProp(U32(f + 0x84), "Static"), dy = FindProp(U32(f + 0x84), "Dynamic");
+      static const Field initialized = FindProp(U32(f + 0x84), "bInitialized");
       const uint32_t at = light + U32(f + 0x64);
-      fmt::format_to(std::back_inserter(s), "{{\"Static\":{},\"Dynamic\":{}}}",
-                     st.ok() && (U32(at + st.offset) & st.mask), dy.ok() && (U32(at + dy.offset) & dy.mask));
+      fmt::format_to(std::back_inserter(s), "{{\"Static\":{},\"Dynamic\":{},\"Mask\":{}}}",
+                     st.ok() && (U32(at + st.offset) & st.mask), dy.ok() && (U32(at + dy.offset) & dy.mask),
+                     U32(at) & ~initialized.mask);
     } else {
       Value(s, f, light + U32(f + 0x64), 0);
     }
@@ -1439,6 +1442,8 @@ struct LiveDecal {
   bool runtime = false;  // the material was made at run time (MaterialPath): re-read its parameters every frame
   const char* material = nullptr;
 };
+using LightVolume = std::vector<std::array<float, 4>>;
+
 struct LiveState {
   std::vector<Primitive> prims;
   // B-228 decals (BOTS_N1_DECALS=0: none). Tracked like lights (the walks; no hook adds them), sent while attached.
@@ -1497,6 +1502,7 @@ struct LiveState {
     const char* v = std::getenv("BOTS_N1_FEED_VERIFY");
     return v && v[0] == '1';
   }();
+  std::vector<LightVolume> sun_inclusions, sun_exclusions;
   HybridLighting next_light, last_light;  // the build in progress; the last state the renderer was given
   HybridFog last_fog = {};
   HybridPost last_post = {};
@@ -1740,12 +1746,12 @@ struct ColorLayout {
 };
 
 constexpr uint32_t kLfEnabled = 1, kLfBaked = 2, kLfCast = 4, kLfStatic = 8, kLfDynamic = 16, kLfCastShadows = 32,
-                   kLfModulated = 64, kLfSkyRaw = 128, kLfUseVolumes = 256;
+                   kLfModulated = 64, kLfSkyRaw = 128, kLfUseVolumes = 256, kLfSun = 512;
 
 struct LightLayout {
   int kind = -1;  // HybridLight::kind, -1: not a class the renderer reads
   FieldEx l2w, brightness, color, affects, channels, direct, lower_b, lower_c, wsil, env, enabled, radius, falloff,
-      inner, outer, cast, ch_static, ch_dynamic, use_volumes, guid;
+      inner, outer, cast, ch_static, ch_dynamic, ch_initialized, use_volumes, inclusions, exclusions, guid;
   // B-205: the shadow light's fields (modulated shadows). `modulate`: LightShadowMode's value for
   // LightShadow_Modulate, -1 if the enum has none.
   FieldEx cast_shadows, shadow_mode, mod_color, mod_r, mod_g, mod_b, mod_fade, shadow_falloff, min_falloff;
@@ -1753,6 +1759,11 @@ struct LightLayout {
   ColorLayout color_l, lower_l;
   FieldEx sh_r, sh_g, sh_b, sh_rv, sh_gv, sh_bv;
 };
+
+// bInitialized is masked out before testing whether a light and primitive component share a channel.
+uint32_t LightingChannels(uint32_t component, const FieldEx& channels, const FieldEx& initialized) {
+  return channels.ok() ? U32(component + channels.offset) & ~initialized.mask : ~0u;
+}
 
 const LightLayout& LayoutFor(uint32_t light) {
   static std::unordered_map<uint32_t, LightLayout> layouts;
@@ -1777,7 +1788,12 @@ const LightLayout& LayoutFor(uint32_t light) {
   L.falloff = FindEx(cls, "FalloffExponent"), L.inner = FindEx(cls, "InnerConeAngle");
   L.outer = FindEx(cls, "OuterConeAngle"), L.cast = FindEx(cls, "CastDynamicShadows");
   L.ch_static = Member(L.channels, "Static"), L.ch_dynamic = Member(L.channels, "Dynamic");
+  L.ch_initialized = Member(L.channels, "bInitialized");
   L.use_volumes = FindEx(cls, "bUseVolumes");
+  if (L.kind == 2) {
+    L.inclusions = FindEx(cls, "InclusionConvexVolumes");
+    L.exclusions = FindEx(cls, "ExclusionConvexVolumes");
+  }
   L.cast_shadows = FindEx(cls, "CastShadows"), L.shadow_mode = FindEx(cls, "LightShadowMode");
   L.mod_color = FindEx(cls, "ModShadowColor"), L.mod_fade = FindEx(cls, "ModShadowFadeoutExponent");
   L.shadow_falloff = FindEx(cls, "ShadowFalloffExponent"), L.min_falloff = FindEx(cls, "MinShadowFalloffRadius");
@@ -1816,9 +1832,49 @@ uint32_t EnvIndex(HybridLighting& out, uint32_t dle, uint32_t stamp) {
   return d.index;
 }
 
+// FConvexVolume has two 12-byte arrays, planes and SIMD permuted planes.
+// We only need the ordinary planes for the UE3 bounds test.
+void ReadLightVolumes(std::vector<LightVolume>& out, uint32_t light, const FieldEx& field) {
+  const uint32_t at = light + field.offset;
+  const uint32_t count = field.ok() ? U32(at + 4) : 0;
+  const uint32_t data = count ? U32(at) : 0;
+  out.resize(count <= 1024 && Readable(data) ? count : 0);
+  for (size_t i = 0; i < out.size(); ++i) {
+    const uint32_t hull = data + uint32_t(i) * 24;
+    const uint32_t planes = U32(hull), n = U32(hull + 4);
+    auto& volume = out[i];
+    volume.resize(n <= 1024 && Readable(planes) ? n : 0);
+    for (size_t j = 0; j < volume.size(); ++j)
+      for (uint32_t k = 0; k < 4; ++k) volume[j][k] = F32(planes + uint32_t(j) * 16 + k * 4);
+  }
+  std::erase_if(out, [](const LightVolume& volume) { return volume.empty(); });
+}
+
+// As in FLightSceneInfoCompact::AffectsPrimitive, a box touching an exclusion hull loses the light.
+// A light with no inclusion hulls reaches the rest of the level.
+bool SunReachesBounds(const LiveState& st, uint32_t c) {
+  if (!g_off.bounds.ok() || (st.sun_inclusions.empty() && st.sun_exclusions.empty())) return true;
+  const uint32_t b = c + g_off.bounds.offset;
+  const std::array<float, 3> center{F32(b), F32(b + 4), F32(b + 8)};
+  const std::array<float, 3> extent{F32(b + 12), F32(b + 16), F32(b + 20)};
+  const auto intersects = [&](const LightVolume& volume) {
+    return std::ranges::none_of(volume, [&](const auto& p) {
+      const float distance = p[0] * center[0] + p[1] * center[1] + p[2] * center[2] - p[3];
+      const float radius = std::abs(p[0]) * extent[0] + std::abs(p[1]) * extent[1] + std::abs(p[2]) * extent[2];
+      return distance > radius;
+    });
+  };
+  return std::ranges::none_of(st.sun_exclusions, intersects) &&
+         (st.sun_inclusions.empty() || std::ranges::any_of(st.sun_inclusions, intersects));
+}
+
 // The renderer's cut of the feed's lights (see LightsPostJson): baked or disabled level point and spot lights are
 // the lightmaps' business and left out.
-void LightsBin(HybridLighting& out, uint32_t stamp) {
+void LightsBin(HybridLighting& out, LiveState& st) {
+  const uint32_t stamp = ++st.env_stamp;
+  uint32_t sun = 0;
+  size_t sun_index = 0;
+  float sun_luma = 0.0f;
   for (uint32_t l : g_extras.lights) {
     if (!IsObject(l)) continue;
     const LightLayout& L = LayoutFor(l);
@@ -1835,6 +1891,7 @@ void LightsBin(HybridLighting& out, uint32_t stamp) {
       for (size_t k = 0; k < guid.size(); ++k) guid[k] = U32(l + L.guid.offset + uint32_t(k * sizeof(uint32_t)));
     }
     out.light_guids.push_back(guid);
+    out.light_channels.push_back(LightingChannels(l, L.channels, L.ch_initialized));
     h.flags = (FieldB(l, L.enabled) ? kLfEnabled : 0) | (baked ? kLfBaked : 0) | (FieldB(l, L.cast) ? kLfCast : 0) |
               (!L.channels.ok() || (L.ch_static.ok() && (U32(l + L.channels.offset + L.ch_static.offset) & L.ch_static.mask))
                    ? kLfStatic
@@ -1862,6 +1919,14 @@ void LightsBin(HybridLighting& out, uint32_t stamp) {
     float c[3] = {0, 0, 0};
     if (L.color.ok()) L.color_l.Bytes(l, L.color, c);
     for (int k = 0; k < 3; ++k) h.color[k] = (c[k] / 255.f) * brightness;
+    if (L.kind == 2 && !has_env && (h.flags & (kLfEnabled | kLfCast)) == (kLfEnabled | kLfCast)) {
+      const float luma = h.color[0] * 0.3f + h.color[1] * 0.59f + h.color[2] * 0.11f;
+      if (!sun || luma >= sun_luma) {
+        sun = l;
+        sun_index = out.lights.size() - 1;
+        sun_luma = luma;
+      }
+    }
     const float lower_b = FieldF(l, L.lower_b, 0.f);
     float lc[3] = {0, 0, 0};
     if (L.lower_c.ok()) L.lower_l.Bytes(l, L.lower_c, lc);
@@ -1884,6 +1949,17 @@ void LightsBin(HybridLighting& out, uint32_t stamp) {
       for (const auto& [m, v] : {std::pair{&L.sh_r, &L.sh_rv}, {&L.sh_g, &L.sh_gv}, {&L.sh_b, &L.sh_bv}})
         for (int k = 0; k < 9; ++k) out.sh.push_back(F32(w + m->offset + v->offset + 4 * k));
     }
+  }
+  // Mark the same light whose volumes we use below.
+  // Older feeds still pick the brightest directional on the Rust side.
+  if (sun) out.lights[sun_index].flags |= kLfSun;
+  if (sun && (out.lights[sun_index].flags & kLfUseVolumes)) {
+    const LightLayout& layout = LayoutFor(sun);
+    ReadLightVolumes(st.sun_inclusions, sun, layout.inclusions);
+    ReadLightVolumes(st.sun_exclusions, sun, layout.exclusions);
+  } else {
+    st.sun_inclusions.clear();
+    st.sun_exclusions.clear();
   }
 }
 
@@ -2530,6 +2606,7 @@ void PostBin(HybridLighting& out) {
 
 bool SameLights(const HybridLighting& a, const HybridLighting& b) {
   return a.lights.size() == b.lights.size() && a.sh == b.sh && a.paths == b.paths && a.light_guids == b.light_guids &&
+         a.light_channels == b.light_channels &&
          (a.lights.empty() || !std::memcmp(a.lights.data(), b.lights.data(), a.lights.size() * sizeof(HybridLight)));
 }
 }  // namespace
@@ -3266,9 +3343,14 @@ void Live(uint8_t* base) {
   const bool feed_fog_post = feed_lighting &&
                             (st.lighting_builds++ % 16 == 0 ||
                              (PostMatsOn() && st.have_fog_post && PostQuick() != st.post_quick));
+  float lights_ms = 0.0f;
   if (feed_lighting && !st.json_feed) {
+    const auto start = std::chrono::steady_clock::now();
     st.next_light.Clear();
+    LightsBin(st.next_light, st);
     if (feed_fog_post) FogVolumesBin(st.next_light.fogvols, st.fog_volume_prims);
+    lights_ms = float(Ms(start, std::chrono::steady_clock::now()));
+    lap(g_prof.lighting);
   }
   // B-345: in a stylized counter-kill n1 draws (native), only what the game's view of it draws: the primitives whose
   // LastRenderTime is the newest any has (KeepInKill).
@@ -3441,6 +3523,10 @@ void Live(uint8_t* base) {
         inst.sky[1][i] = F32(inst.scene_info + 0x84 + 4 * i);
       }
     }
+    static const auto channels = FindEx(U32(c + 0x34), "LightingChannels");
+    static const auto initialized = Member(channels, "bInitialized");
+    inst.light_channels = LightingChannels(c, channels, initialized);
+    inst.sun_excluded = !SunReachesBounds(st, c);
     inst.mat_offset = uint32_t(out.materials.size());
     inst.mat_count = uint32_t(lc.materials.size());
     out.materials.insert(out.materials.end(), lc.materials.begin(), lc.materials.end());
@@ -3513,7 +3599,7 @@ void Live(uint8_t* base) {
   // (B-188) unless BOTS_N1_FEED=json; both with BOTS_N1_FEED_VERIFY=1.
   lap(g_prof.particles);
   out.lighting.clear();
-  out.lighting_ms = 0;
+  out.lighting_ms = lights_ms;
   out.light_pending = false;
   if (feed_lighting) {
     const auto tl = std::chrono::steady_clock::now();
@@ -3524,7 +3610,6 @@ void Live(uint8_t* base) {
     }
     if (!st.json_feed) {
       HybridLighting& nl = st.next_light;
-      LightsBin(nl, ++st.env_stamp);
       bool post_changed = false;
       if (feed_fog_post) {
         if (std::getenv("BOTS_N1_FOGLOG")) {  // B-297: every attached fog component and its properties, as JSON
@@ -3561,11 +3646,12 @@ void Live(uint8_t* base) {
         st.have_fog_post |= post_changed;
         st.last_light.lights = nl.lights, st.last_light.sh = nl.sh, st.last_light.paths = nl.paths;
         st.last_light.light_guids = nl.light_guids;
+        st.last_light.light_channels = nl.light_channels;
         out.light = nl;
         out.light_pending = true;
       }
     }
-    out.lighting_ms = float(Ms(tl, std::chrono::steady_clock::now()));
+    out.lighting_ms += float(Ms(tl, std::chrono::steady_clock::now()));
   }
   lap(g_prof.lighting);
   out.frame = ++st.frame;

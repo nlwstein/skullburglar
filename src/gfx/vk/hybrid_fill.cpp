@@ -657,6 +657,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     fb.lights = reinterpret_cast<const N1FeedLight*>(l.lights.data());
     fb.sh = l.sh.data();
     fb.light_guids = l.light_guids.empty() ? nullptr : l.light_guids.front().data();
+    fb.light_channels = l.light_channels.data();
     std::memcpy(&fb.fog, &l.fog, sizeof(fb.fog));
     std::memcpy(&fb.post, &l.post, sizeof(fb.post));
     if (l.has_fog_post && !l.post_materials.empty()) {  // consecutive paths, the count in post flags bits 24..27
@@ -708,7 +709,9 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     out.mesh = Handle(host->meshes, in.mesh, host->r, n1_mesh);
     out.env = Handle(host->envs, in.env, host->r, n1_env);
     out.scene_info = in.scene_info;
+    out.light_channels = in.light_channels;
     std::memcpy(out.sky, in.sky, sizeof(out.sky));
+    out.sun_excluded = in.sun_excluded;
     out.mat_offset = uint32_t(host->material_handles.size());
     out.mat_count = in.mat_count;
     for (uint32_t i = 0; i < in.mat_count; ++i)

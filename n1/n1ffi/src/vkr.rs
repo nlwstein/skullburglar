@@ -2336,8 +2336,10 @@ impl Renderer {
                     lm = *set;
                 }
                 Some(LightInfo::Unbaked) => {
-                    // Static instances don't read `p1` (the first bone of a skinned one): 1 = unbaked static mesh.
-                    g.p1 = 1;
+                    // Unbaked C1InterpActors match the sun's Dynamic channel, and their bounds fall inside its
+                    // exclusion brush, so direct sunlight is skipped in retail.
+                    let sun = inst.light_channels & self.lighting.sun_channels != 0 && inst.sun_excluded == 0;
+                    g.sc[0][3] = if sun { 1.0 } else { 2.0 };
                     if inst.scene_info != 0 {
                         g.sc[0][..3].copy_from_slice(&inst.sky[0]);
                         g.sc[1][..3].copy_from_slice(&inst.sky[1]);

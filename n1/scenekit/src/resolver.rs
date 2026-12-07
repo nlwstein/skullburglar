@@ -1301,7 +1301,9 @@ impl Resolver {
                 mat_count,
                 env: inst.env,
                 scene_info: inst.scene_info,
+                light_channels: inst.light_channels,
                 sky: inst.sky,
+                sun_excluded: inst.sun_excluded,
             });
         }
         self.out_instances = out_i;

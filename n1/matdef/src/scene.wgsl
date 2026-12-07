@@ -9,6 +9,10 @@ struct Instance {
     flags: u32,           // 0 none (dynamic), 1 directional vertex light, 2 texture lightmap
     p1: u32,
     p2: u32,
+    // sc0.w records whether the fallback sun can light this mesh.
+    // 0 uses regular lighting.
+    // Unbaked meshes use 1 when the channels and light volumes admit the sun, even if it doesn't reach
+    // dynamic objects in general, or 2 to drop its diff & spec light.
     sc0: vec4<f32>,       // RGB scale per light coefficient (vertex light or lightmap), or upper sky for an unbaked mesh
     // sc1.w is 1 when sc0.rgb and sc1.rgb carry the upper and lower skies from the mesh's guest scene attachment.
     sc1: vec4<f32>,
@@ -374,7 +378,7 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     var sun_vis = 1.0;
     // Specular key light: the sun, or the light environment's directional for env-lit objects (N12).
     var key_dir = g.sun_dir.xyz;
-    var key_col = g.sun_col.rgb * g.sun_dir.w;
+    var key_col = g.sun_col.rgb * g.sun_dir.w * select(1.0, 0.0, inst.sc0.w == 2.0);
     var key_env = false;  // B-245: the key light is a light environment's directional
     if (!LM_ON) {
         irr = vec3<f32>(0.55);
@@ -389,7 +393,7 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
         sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0);
     } else {
         let hemi = mix(g.amb_dn.rgb, g.amb_up.rgb, Nw.y * 0.5 + 0.5);
-        irr = hemi + g.sun_col.rgb * g.sun_dir.w * max(dot(Nw, g.sun_dir.xyz), 0.0);
+        irr = hemi + key_col * max(dot(Nw, key_dir), 0.0);
         let guest_sky = inst.sc1.w == 1.0;
         if (guest_sky || (g.dsky_up.w > 0.5 && (u32(g.amb_up.w) & 64u) != 0u)) {
             // B-328: the port's base pass for an object with no baked light and no light environment: only the lights that
@@ -399,7 +403,7 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
             let wd = 0.5 - Nw.y * 0.5;
             irr = wu * wu * select(g.dsky_up.rgb, inst.sc0.rgb, guest_sky)
                 + wd * wd * select(g.dsky_dn.rgb, inst.sc1.rgb, guest_sky)
-                + g.sun_col.rgb * g.sun_dir.w * select(g.dsky_dn.w, 1.0, inst.p1 == 1u) * max(dot(Nw, g.sun_dir.xyz), 0.0);
+                + key_col * select(g.dsky_dn.w, 1.0, inst.sc0.w == 1.0) * max(dot(Nw, key_dir), 0.0);
         }
         if (DYN_ON) {
             let ev = inst_dyn[i.inst].y;

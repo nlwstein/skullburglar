@@ -40,6 +40,8 @@ impl Kind {
 #[derive(Clone, Debug)]
 pub struct Light {
     pub guid: [u32; 4],
+    /// The feed's packed lighting channels, except bInitialized. Feeds without a mask allow all channels.
+    pub channels: u32,
     pub kind: Kind,
     pub name: String,
     /// `LightEnvironment` component path when this is one of a dynamic light environment's composite lights.
@@ -58,6 +60,8 @@ pub struct Light {
     /// Built into lightmaps / vertex light: must not be applied again to static meshes.
     pub baked: bool,
     pub cast_dynamic_shadows: bool,
+    /// Marks the directional light used for the feed's per-primitive volume checks.
+    pub selected_sun: bool,
     pub affects_static: bool,
     pub affects_dynamic: bool,
     /// B-328: `bUseVolumes`: a sky light that only lights primitives inside its light volumes (the level's other skies
@@ -152,6 +156,7 @@ impl Light {
             Some(out)
         });
         Some(Light {
+            channels: ch.and_then(|c| c.get("Mask")).and_then(Value::as_u64).map_or(u32::MAX, |m| m as u32),
             guid: ["A", "B", "C", "D"].map(|k| {
                 p.get("LightGuid").and_then(|g| g.get(k)).and_then(Value::as_i64).unwrap_or(0) as u32
             }),
@@ -169,6 +174,7 @@ impl Light {
             outer_deg: f(p, "OuterConeAngle", 44.0),
             baked,
             cast_dynamic_shadows: b(p, "CastDynamicShadows"),
+            selected_sun: false,
             affects_static: chan("Static"),
             affects_dynamic: chan("Dynamic"),
             use_volumes: b(p, "bUseVolumes"),
@@ -494,12 +500,13 @@ impl Frame {
             }
         }
         fr.envs = envs.into_values().collect();
-        // The sun is the brightest enabled shadow-casting level directional light.
+        // The feed marks the sun so the volume tests and shader use the same light.
+        // The brightest enabled shadow-casting level directional light is picked for dumps and older feeds.
         let sun_idx = level
             .iter()
             .enumerate()
             .filter(|(_, l)| l.kind == Kind::Directional && l.enabled && l.cast_dynamic_shadows)
-            .max_by(|a, b| a.1.luma().total_cmp(&b.1.luma()))
+            .max_by(|a, b| a.1.selected_sun.cmp(&b.1.selected_sun).then_with(|| a.1.luma().total_cmp(&b.1.luma())))
             .map(|(i, _)| i);
         for (i, l) in level.into_iter().enumerate() {
             match l.kind {

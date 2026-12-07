@@ -139,8 +139,10 @@ pub struct Instance {
     /// Light environment index in the frame's lighting (`n1_set_lighting`), or NONE.
     pub env: u32,
     pub scene_info: u32,
+    pub light_channels: u32,
     /// Upper and lower sky colors from the guest scene attachment.
     pub sky: [[f32; 3]; 2],
+    pub sun_excluded: u32,
 }
 
 /// Interleaved vertex as both backends upload it.

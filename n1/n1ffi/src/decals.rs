@@ -183,7 +183,9 @@ impl Decals {
                     mat_count: 1,
                     env: inst.env,
                     scene_info: 0,
+                    light_channels: u32::MAX,
                     sky: [[0.0; 3]; 2],
+                    sun_excluded: 0,
                 });
                 out_o.push(mat);
                 drawn += 1;
@@ -607,7 +609,9 @@ mod tests {
             mat_count: 0,
             env: NONE,
             scene_info: 0,
+            light_channels: u32::MAX,
             sky: [[0.0; 3]; 2],
+            sun_excluded: 0,
         };
         (m, inst)
     }
