@@ -230,6 +230,7 @@ fn dyn_light_one(id: u32, wpos: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     let b = dyn_lights[4u * id + 1u];
     let c = dyn_lights[4u * id + 2u];
     let e = dyn_lights[4u * id + 3u];
+    if (e.x == 2.0) { return b.rgb * max(dot(N, -c.xyz), 0.0); }
     var t = point_term(a, b, wpos, N);
     if (e.x > 0.5) {
         let L = normalize(a.xyz - wpos);
@@ -249,6 +250,8 @@ fn dyn_light_spec(id: u32, wpos: vec3<f32>, N: vec3<f32>, V: vec3<f32>, power: f
     let b = dyn_lights[4u * id + 1u];
     let c = dyn_lights[4u * id + 2u];
     let e = dyn_lights[4u * id + 3u];
+    let R = reflect(-V, N);
+    if (e.x == 2.0) { return b.rgb * pow(max(dot(R, -c.xyz), 1e-4), max(power, 1.0)); }
     let d = a.xyz - wpos;
     let x = dot(d, d) * a.w * a.w;
     if (x >= 1.0) { return vec3<f32>(0.0); }
@@ -259,7 +262,6 @@ fn dyn_light_spec(id: u32, wpos: vec3<f32>, N: vec3<f32>, V: vec3<f32>, power: f
         let r = clamp((dot(-L, c.xyz) - c.w) * e.y, 0.0, 1.0);
         att = att * r * r;
     }
-    let R = reflect(-V, N);
     return b.rgb * att * pow(max(dot(R, L), 1e-4), max(power, 1.0));
 }
 
@@ -434,7 +436,11 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
             let id0 = ids & 0xFFu;
             var f1 = fi;
             var L1 = Lk;
-            if (id0 != 0xFFu) { L1 = normalize(dyn_lights[4u * id0].xyz - i.wpos); }
+            if (id0 != 0xFFu) {
+                let at = 4u * id0;
+                L1 = select(normalize(dyn_lights[at].xyz - i.wpos), -dyn_lights[at + 2u].xyz,
+                            dyn_lights[at + 3u].x == 2.0);
+            }
             f1.light_ts = vec3<f32>(dot(L1, T0), dot(L1, B), dot(L1, N));
             let m1 = eval_material(f1);
             var n1 = vec3<f32>(0.0, 0.0, 1.0);

@@ -808,10 +808,15 @@ impl Lighting {
         }
     }
 
-    pub(crate) fn unmasked_ids(&self, receiver: u32) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn is_fill(&self, id: usize) -> bool {
+        id.checked_sub(self.dyn_frame.lights.len()).and_then(|i| self.extra_lights.get(i))
+            .is_some_and(|light| light[12] == lightfeed::pack::DIRECTIONAL)
+    }
+
+    pub(crate) fn unmasked_ids(&self, receiver: u32, guest_sky: bool) -> impl Iterator<Item = usize> + '_ {
         self.unmasked_lights.get(&receiver).into_iter().flatten()
             .filter_map(|guid| self.level_light_ids.get(guid).map(|&id| id as usize))
-            .filter(|&id| id >= self.dyn_frame.lights.len())
+            .filter(move |&id| id >= self.dyn_frame.lights.len() && (guest_sky || !self.is_fill(id)))
     }
 
     pub fn set_feed(&mut self, fr: &lightfeed::Frame, k: &Knobs) {
@@ -845,7 +850,9 @@ impl Lighting {
         if k.dyn_lights {
             // GetInteraction looks up the cooked mask by LightGuid. CastShadows controls
             // projected shadows and isn't part of that lookup.
-            for l in fr.dynamic.iter().filter(|l| l.guid != [0; 4]) {
+            // The guest's unmasked draw list already checks lighting channels and convex volumes.
+            // Per-primitive skies don't include the fallback ambient fill, so give those draws their own directions.
+            for l in fr.dynamic.iter().chain(&fr.fills).filter(|l| l.guid != [0; 4]) {
                 if let Some(i) = self.dyn_frame.light_guids.iter().position(|g| *g == l.guid) {
                     self.level_light_ids.insert(l.guid, i as u32);
                 } else if !self.level_light_ids.contains_key(&l.guid) {

@@ -2354,7 +2354,9 @@ impl Renderer {
                     if vertices.is_some_and(|n| n != mesh.vertex_count as usize) {
                         continue;
                     }
-                    if let Some(&id) = self.lighting.level_light_ids.get(guid) {
+                    if let Some(&id) = self.lighting.level_light_ids.get(guid)
+                        && !self.lighting.is_fill(id as usize)
+                    {
                         let shift = (i % 4) * 8;
                         ids[i / 4] = (ids[i / 4] & !(0xff << shift)) | (id << shift);
                     }
@@ -2369,7 +2371,7 @@ impl Renderer {
             // `fs` only where a cached light can reach (any masked slot at all under the same-frame A/B, whose `litall` A
             // arm evaluates every slot); `fs_nomask` for the rest.
             let masks = if crate::ab::enabled() { g.cached_shadow[1] & 0xff != 0 } else { g.cached_shadow[1] >> 8 != 0 };
-            let has_unmasked = self.lighting.unmasked_ids(inst.scene_info).next().is_some();
+            let has_unmasked = self.lighting.unmasked_ids(inst.scene_info, g.sc[1][3] == 1.0).next().is_some();
             let ii = self.gpu_insts.len() as u32;
             self.gpu_insts.push(g);
             self.spheres.push(([wc[0], wc[2], wc[1]], radius));
@@ -2694,7 +2696,7 @@ impl Renderer {
                     count != 0 && [low, high].into_iter().flat_map(u32::to_le_bytes).any(|slot| slot as usize == id)
                 },
                 &self.lighting.extra_lights,
-                |i| self.lighting.unmasked_ids(self.inst_receiver[i]),
+                |i| self.lighting.unmasked_ids(self.inst_receiver[i], self.gpu_insts[i].sc[1][3] == 1.0),
                 if self.knobs.dyn_lights { self.knobs.listed } else { 0 },
             )
         } else {
