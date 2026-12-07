@@ -32,6 +32,9 @@ struct P {
     hdr: vec4<f32>,     // game white, peak, UI white (nits), exposure multiplier
     grade: vec4<f32>,   // contrast, highlights, shadows, saturation. 1 = unchanged
     gray: vec4<f32>,    // x output for 18% gray
+    motion_reproject: mat4x4<f32>,
+    motion: vec4<f32>, // x = camera amount at a 30 Hz shutter, yz = velocity limits, w = 1 if the velocity texture is bound
+    motion_sample: vec4<f32>, // xy = depth sample offset from pixel center, z = 1 for Enhanced
 };
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var smp: sampler;
@@ -45,6 +48,7 @@ struct P {
 {{HDR_BEGIN}}
 @group(0) @binding(9) var<uniform> gamma_ramp: array<vec4<u32>, 64>;
 {{HDR_END}}
+@group(0) @binding(10) var velocity: texture_2d<f32>;
 
 {{AB_POST_DECLS}}
 struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
@@ -317,8 +321,89 @@ fn fs_god(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(v, 1.0);
 }
 
+fn object_motion(px: vec2<i32>, scale: vec2<f32>) -> vec2<f32> {
+    let encoded = textureLoad(velocity, px, 0).xy;
+    return select(vec2<f32>(0.0), (2.0 * encoded - 1.0) * scale, encoded.x > 0.0);
+}
+
+fn motion_depth_slope(px: vec2<i32>, center: f32, axis: vec2<i32>, edge: vec2<i32>) -> f32 {
+    let left = center - textureLoad(depth, max(px - axis, vec2<i32>(0)), 0);
+    let right = textureLoad(depth, min(px + axis, edge), 0) - center;
+    return select(0.0, sign(left) * min(abs(left), abs(right)), left * right > 0.0);
+}
+
+fn enhanced_motion_color(px: vec2<i32>, center: vec3<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(src));
+    let scale = p.motion.yz * size * vec2<f32>(1.0, -1.0);
+    let v = object_motion(px, scale);
+    let radius = length(v);
+    if (radius < 0.75) { return center; }
+    let edge = vec2<i32>(size) - 1;
+    let z = textureLoad(depth, px, 0);
+    let slope = vec2<f32>(motion_depth_slope(px, z, vec2<i32>(1, 0), edge),
+                          motion_depth_slope(px, z, vec2<i32>(0, 1), edge));
+    var color = center * 2.0;
+    var total = 2.0;
+    let taps = select(5, 8, size.x > 2304.0);
+    for (var dir = -1.0; dir <= 1.0; dir += 2.0) {
+        var last = px;
+        for (var i = 1; i <= taps; i++) {
+            let t = f32(i) / f32(taps);
+            let q = vec2<i32>(round(vec2<f32>(px) + v * t * dir));
+            if (any(q < vec2<i32>(0)) || any(q > edge)) { break; }
+            if (all(q == last)) { continue; }
+            last = q;
+            let tap = textureLoad(depth, q, 0);
+            // On a slope, neighboring pixels on the same triangle have different depths.
+            // Use the local depth gradient to estimate where this surface should be at the tap so the blur doesn't bleed across edges.
+            let expected = max(z + dot(slope, vec2<f32>(q - px)), 1e-7);
+            let error = abs(tap - expected) / max(tap, expected);
+            if (error >= 0.055) { continue; }
+            let other = object_motion(q, scale);
+            let agreement = 1.0 - smoothstep(0.3 * radius + 0.5, radius + 0.5, length(v - other));
+            let w = (1.0 - smoothstep(0.01, 0.055, error)) * agreement * (1.0 - 0.65 * t);
+            color += textureLoad(src, q, 0).rgb * w;
+            total += w;
+        }
+    }
+    return mix(center, color / total, smoothstep(0.75, 1.5, radius));
+}
+
+// Swordfish's Uber PS 9632ab8ada7fb106.
+// Averages five equal scene-color samples. Low-res DoF, bloom and rays are handled separately.
+fn motion_color(px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
+    let center = textureLoad(src, px, 0).rgb;
+    if (p.motion.x <= 0.0) { return center; }
+    if (p.motion_sample.z > 0.5) { return enhanced_motion_color(px, center); }
+    let limits = p.motion.yz;
+    var encoded = vec2<f32>(0.0);
+    if (p.motion.w > 0.0) { encoded = textureLoad(velocity, px, 0).xy; }
+    var n: vec2<f32>;
+    if (encoded.x > 0.0) {
+        n = (2.0 * encoded - 1.0) * vec2<f32>(1.0, -1.0);
+    } else {
+        let z = min(view_z(px), 65504.0);
+        let screen_uv = (vec2<f32>(px) + 0.5 + p.motion_sample.xy) / vec2<f32>(textureDimensions(src));
+        let screen = screen_uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+        let prev = p.motion_reproject * vec4<f32>(screen, p.dof2.z / select(z, 65504.0, z < 14.0), 1.0);
+        if (prev.w <= 0.0001) { return center; }
+        let delta = (screen - prev.xy / prev.w) * vec2<f32>(p.motion.x, -p.motion.x);
+        n = clamp(delta / limits, vec2<f32>(-1.0), vec2<f32>(1.0));
+    }
+    let step = n * limits * (dot(n, n) * 0.2);
+    if (dot(step, step) < 1e-14) { return center; }
+    let edge = 0.5 / vec2<f32>(textureDimensions(src));
+    var c = center;
+    for (var k = -2; k <= 2; k++) {
+        if (k != 0) {
+            c += textureSampleLevel(src, smp, clamp(uv + f32(k) * step, edge, 1.0 - edge), 0.0).rgb;
+        }
+    }
+    return c * 0.2;
+}
+
 fn composite(px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
-    var c = textureLoad(src, px, 0).rgb;
+    var c = motion_color(px, uv);
     if (p.comp.z > 0.5) {
         let u = blur_amount(px);
         let a = textureSample(bloom, smp, uv);

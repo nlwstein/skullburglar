@@ -85,6 +85,11 @@ typedef struct N1Camera {
   float near_plane; /* 5 in this game; <= 0 means 5 */
   float god_exposure;  /* eased exposure for this view */
   float god_screen[2]; /* light point in texture space */
+  uint32_t motion_seq, motion_state, motion_scene;
+  float motion_time, motion_world_time;
+  float motion_blur[4]; /* amount, max velocity, camera cut thresholds */
+  uint32_t motion_stretch;
+  uint32_t motion_mode; /* 0 off, 1 classic, 2 enhanced */
 } N1Camera;
 
 typedef struct N1Target {
@@ -116,6 +121,7 @@ typedef struct N1Instance {
   float sky[2][3]; /* upper and lower sky colors from the guest scene attachment */
   uint32_t sun_excluded; /* selected directional light is excluded by its volumes */
   uint32_t occluder;   /* bUseAsOccluder (SDPG_World) */
+  float motion_blur_scale;
 } N1Instance;
 
 typedef struct N1UnmaskedLight {
@@ -139,6 +145,7 @@ typedef struct N1SkelInstance {
                             Bit 1 = god-rays occluder. Bit 2 = casts dynamic shadows. */
   uint32_t scene_info;
   float sky[2][3];       /* upper and lower sky colors from the guest scene attachment */
+  float motion_blur_scale;
 } N1SkelInstance;
 
 /* B-186 particles. One emitter instance (sprite or mesh) and its live particles. Rows are `row_floats` floats each,

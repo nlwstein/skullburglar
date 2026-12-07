@@ -1,29 +1,28 @@
 // Motion blur on/off (GitHub #11).
 //
-// The blur the player sees is not UE3's stock MotionBlurEffect: it is part of Swordfish's uber post-process
-// (USfUberPostProcessEffect), whose final composite pass also does bloom, depth of field, tone mapping and gamma, and
-// blurs the scene along the velocity buffer and the camera's motion. UE3's own switch (SystemSettings MotionBlur,
-// bAllowMotionBlur) only turns off the stock effect and leaves this blur on, so it can't be used.
+// The blur the player sees is not UE3's stock MotionBlurEffect. Swordfish's Uber composite (82D7E850) reads the object velocity
+// buffer or reconstructs camera motion from depth, then filters the sharp scene before the DoF mix. UE3's own switch
+// (SystemSettings MotionBlur, bAllowMotionBlur) only turns off the stock effect and leaves this blur on, so it can't be used.
 //
-// sub_82D7DDD0 sets the composite's motion blur constants (the uber render, sub_82D7E850, is its only caller):
-//   (this = shader parameters, r4 = view, r5 = shader, f1 = MotionBlurAmount, f2 = MaxVelocity)
-// Every term of StaticVelocityParameters (camera blur) and DynamicVelocityParameters (moving objects) is scaled by
-// one of the two, so with both 0 every blur sample lands on the pixel itself: the composite still runs and the
-// other effects are untouched.
+// The guest upload at 82D7DDD0 takes Amount in f1 and MaxVelocity in f2.
+// The object draw has already applied Amount and the primitive's MotionBlurScale, so the composite also needs a zero decode range.
+// n1 reads the active Uber effect from the view and skips the velocity pass when blur is off.
 #include <cstdint>
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 
-REXCVAR_DEFINE_BOOL(motion_blur, true, "bots/Display",
-                    "The game's motion blur (the smear when the camera turns or things move fast). Off keeps every "
-                    "other effect: bloom, depth of field, colour and tone mapping");
+#include "motion_blur.h"
+
+REXCVAR_DEFINE_STRING(motion_blur, "classic", "bots/Display",
+                      "Motion blur: off, classic (the game's original blur), or enhanced (depth-aware object and animation "
+                      "blur on the new renderer). The old renderer defaults to Classic when Enhanced is selected.");
 
 extern "C" void __imp__sub_82D7DDD0(PPCContext& __restrict ctx, uint8_t* base);
 
 extern "C" void sub_82D7DDD0(PPCContext& __restrict ctx, uint8_t* base) {
-  if (!REXCVAR_GET(motion_blur)) {
+  if (bots::ParseMotionBlur(rex::cvar::GetFlagByName("motion_blur")) == bots::MotionBlurMode::kOff) {
     static bool logged = false;
     if (!logged) {
       logged = true;

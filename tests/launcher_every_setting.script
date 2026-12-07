@@ -58,7 +58,7 @@ pad:Right
 focus:vulkan_hdr_saturation
 key:Right
 focus:motion_blur
-pad:A
+key:Right
 focus:screen_shake
 key:Left
 focus:movie_volume

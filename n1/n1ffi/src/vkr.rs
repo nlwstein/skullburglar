@@ -42,6 +42,7 @@ pub(crate) mod god_mask;
 mod gprof;
 pub(crate) mod ao;
 mod msaa;
+pub(crate) mod motion;
 mod outline;
 mod pgpu;
 use pgpu::ParticlePass;
@@ -244,6 +245,7 @@ pub struct Target {
     pub bloom: bool,
     pub depth_of_field: bool,
     pub god_rays: bool,
+    pub motion: Option<motion::View>,
 }
 
 /// Static vertex as the matdef shader reads it (76 bytes).
@@ -297,6 +299,11 @@ pub struct GpuInstance {
 #[derive(Clone, Copy, Debug)]
 pub struct SkinInst {
     pub bone_base: u32,
+    pub bone_count: u32,
+    pub lod: u32,
+    pub transform: [f32; 16],
+    pub mesh: u32,
+    pub motion_blur_scale: f32,
     /// Light environment index (N1 env handle already mapped), or NONE.
     pub env: u32,
     pub scene_info: u32,
@@ -421,6 +428,14 @@ struct Draw {
     instance: u32,
     depth: f32,
     casts_shadow: bool,
+}
+
+pub(crate) fn cull_mode(two_sided: bool) -> vk::CullModeFlags {
+    if two_sided { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK }
+}
+
+pub(crate) fn front_face(mirrored: bool) -> vk::FrontFace {
+    if mirrored { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE }
 }
 
 pub(crate) fn blend_of(b: Blend) -> u8 {
@@ -673,6 +688,8 @@ pub struct Renderer {
     // per frame
     /// The scene's instances (one per `spheres` entry), then the god-ray mask's batched copies (`god_mask::batch`).
     gpu_insts: Vec<GpuInstance>,
+    motion_objects: Vec<Option<(motion::Key, motion::Pose)>>,
+    motion: motion::MotionBlur,
     spheres: Vec<([f32; 3], f32)>,
     inst_env: Vec<u32>,
     inst_receiver: Vec<u32>,
@@ -877,6 +894,7 @@ impl Renderer {
                 b(7, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(8, vk::DescriptorType::SAMPLED_IMAGE, fr),
                 b(9, vk::DescriptorType::UNIFORM_BUFFER, fr),
+                b(10, vk::DescriptorType::SAMPLED_IMAGE, fr),
             ];
             let post_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&post),
@@ -1069,6 +1087,8 @@ impl Renderer {
                 dbg_planar: !planar_depth_off(),
                 dyn_logged: false,
                 gpu_insts: Vec::new(),
+                motion_objects: Vec::new(),
+                motion: motion::MotionBlur::default(),
                 spheres: Vec::new(),
                 inst_env: Vec::new(),
                 inst_receiver: Vec::new(),
@@ -1692,7 +1712,7 @@ impl Renderer {
                 for &masks in crate::precompile::static_light_variants(false) {
                     self.store.prewarm_scene_pipe(SceneKey {
                         shader: id, blend, depth_read_only: crate::store::scene_depth_read_only(c.soft, blend), skin: false, cull,
-                        masks, distortion: false, god_mask: None,
+                        masks, distortion: false, velocity: false, god_mask: None,
                     });
                 }
                 id
@@ -2231,6 +2251,7 @@ impl Renderer {
             skin: k.skin,
             distortion: false,
             god_mask: None,
+            velocity: false,
             cull: if dyn_cull { 0 } else { k.two_sided as u8 | (k.mirrored as u8) << 1 },
             masks: k.masks,
         }
@@ -2319,6 +2340,7 @@ impl Renderer {
         skin: &SkinFrame,
         env_map: &[u32],
         god_on: bool,
+        motion_on: bool,
         st: &mut FrameStats,
     ) {
         let planes = scenekit::frustum_planes(view_proj);
@@ -2327,6 +2349,7 @@ impl Renderer {
         self.resolve_shaders();
         self.laps.lap("build_resolve_shaders");
         self.gpu_insts.clear();
+        self.motion_objects.clear();
         self.spheres.clear();
         self.inst_env.clear();
         self.inst_receiver.clear();
@@ -2429,6 +2452,13 @@ impl Renderer {
             let has_unmasked = self.lighting.unmasked_ids(inst.scene_info, g.sc[1][3] == 1.0).next().is_some();
             let ii = self.gpu_insts.len() as u32;
             self.gpu_insts.push(g);
+            if motion_on {
+                self.motion_objects.push((inst.scene_info != 0).then_some((
+                    motion::Key { attachment: inst.scene_info, mesh: inst.mesh, skin: false },
+                    motion::Pose { transform: inst.transform, scale: inst.motion_blur_scale,
+                        bounds: ([wc[0], wc[2], wc[1]], radius), ..Default::default() },
+                )));
+            }
             self.spheres.push(([wc[0], wc[2], wc[1]], radius));
             self.inst_env.push(env_of(inst.env));
             self.inst_receiver.push(inst.scene_info);
@@ -2462,6 +2492,7 @@ impl Renderer {
                     *translucent_instance.get_or_insert_with(|| {
                         let id = self.gpu_insts.len() as u32;
                         self.gpu_insts.push(g);
+                        if motion_on { self.motion_objects.push(None); }
                         self.spheres.push(self.spheres[ii as usize]);
                         self.inst_env.push(self.inst_env[ii as usize]);
                         self.inst_receiver.push(0);
@@ -2521,6 +2552,13 @@ impl Renderer {
                 cached_shadow: [0; 4],
             });
             let b = si.bounds;
+            if motion_on {
+                self.motion_objects.push((si.scene_info != 0).then_some((
+                    motion::Key { attachment: si.scene_info, mesh: si.mesh, skin: true },
+                    motion::Pose { transform: si.transform, scale: si.motion_blur_scale,
+                        bounds: ([b[0], b[2], b[1]], b[3]), bones: [si.bone_base, si.bone_count], lod: si.lod },
+                )));
+            }
             self.spheres.push(([b[0], b[2], b[1]], b[3]));
             // B-345: in a stylized counter-kill n1 draws, the fighters' environments are empty; they take the kill's lights.
             self.inst_env.push(if self.lighting.merk { NONE } else { si.env });
@@ -2790,7 +2828,10 @@ impl Renderer {
         } else {
             None
         };
-        self.build(view_proj, eye, instances, overrides, skin, env_map, god.is_some(), &mut st);
+        let motion_view = target.motion.filter(|_| self.knobs.post);
+        self.build(view_proj, eye, instances, overrides, skin, env_map, god.is_some(), motion_view.is_some(), &mut st);
+        let mut motion = self.motion.frame(motion_view, target.rect, &self.motion_objects,
+            &skin.bones, serial);
         self.laps.lap("build_tail_sort");
         self.sync_light(cmd)?;
         self.laps.lap("sync_light");
@@ -2866,7 +2907,8 @@ impl Renderer {
         let lights_at = align(idyn_at + n_inst * 8);
         let envs_at = align(lights_at + (lw.len() as u64).max(64));
         let bones_at = align(envs_at + (ew.len() as u64).max(208));
-        let end_bones = bones_at + skin.bones.len().max(1) as u64 * 64;
+        let previous_bones = motion.as_ref().map_or(0, |f| f.previous_bones.len());
+        let end_bones = bones_at + (skin.bones.len() + previous_bones).max(1) as u64 * 64;
         let (rw, rh) = (target.rect.extent.width.max(1), target.rect.extent.height.max(1));
         // B-189: this frame's shadows, after the bones.
         // HQ Character Shadows toggled while playing: the 1024 atlas exists only while it is on.
@@ -2888,6 +2930,13 @@ impl Renderer {
         self.laps.lap("slot");
 
         self.ensure_targets(rw, rh)?;
+        if motion.as_ref().is_some_and(motion::Frame::objects) {
+            if let Err(e) = self.ensure_velocity(rw, rh) {
+                n1log!(log::WARN, "n1ffi: motion blur disabled: {e:#}");
+                self.motion.disable();
+                motion = None;
+            }
+        }
         if self.samples != vk::SampleCountFlags::TYPE_1 {
             self.ensure_msaa(rw, rh)?;
         }
@@ -3081,6 +3130,11 @@ impl Renderer {
             }
             blocks.push(o);
         }
+        if let Some(frame) = &motion {
+            let offset = self.depth_sample_offset();
+            frame.write_post(&mut blocks[5], offset);
+            frame.write_post(&mut blocks[7], offset);
+        }
         if pause_step == crate::pause::PauseStep::Fill {
             // The blur's width is the fitted sigma (8 px at 720 lines), less what the 4x4 box already blurs (variance 15/12 px),
             // in quarter-resolution texels. The vertical pass applies the tint's gain.
@@ -3167,6 +3221,9 @@ impl Renderer {
             put(b, lights_at, &lw);
             put(b, envs_at, &ew);
             put(b, bones_at, bytemuck::cast_slice(&skin.bones));
+            if let Some(frame) = &motion {
+                put(b, bones_at + skin.bones.len() as u64 * 64, bytemuck::cast_slice(&frame.previous_bones));
+            }
             put(b, shadows_at, bytemuck::cast_slice(&self.shadows.frame));
         }
         self.laps.lap("globals_put");
@@ -3361,7 +3418,18 @@ impl Renderer {
                 let set = s.post_sets[k];
                 let i5 = img(self.outline_mask.as_ref().map_or(*src, |m| m.view));
                 let i6 = img(if k == POST_PASSES - 1 { gmv } else { gv });
+                let vel = if (k == 5 || k == 7) && motion.as_ref().is_some_and(motion::Frame::objects) {
+                    self.motion.image().unwrap().view
+                } else {
+                    *src
+                };
+                let i7 = img(vel);
                 let writes = [
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(10)
+                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .image_info(&i7),
                     vk::WriteDescriptorSet::default()
                         .dst_set(set)
                         .dst_binding(9)
@@ -3579,7 +3647,7 @@ impl Renderer {
             // RTX 3090 keeping them anyway). Debug bit 20 (1048576) puts back the old rule (stored only for the sprite
             // pass or the outline) for an A/B.
             let depth_kept = ao_on || late_pass || copy_for_translucency || distortion.is_some()
-                || outline_on || (post_on && self.debug_bits & 1048576 == 0);
+                || outline_on || motion.is_some() || (post_on && self.debug_bits & 1048576 == 0);
             let cc = target.clear.unwrap_or([0.0, 0.0, 0.0, 1.0]);
             let clear = [
                 srgb_to_linear(cc[0]),
@@ -3959,7 +4027,19 @@ impl Renderer {
                 vk::AccessFlags::SHADER_READ,
             );
             if post_on {
-                barrier(tests, frag, &[dep]);
+                let write_depth = tests | if msaa { cao } else { vk::PipelineStageFlags::empty() };
+                let mut dep = dep;
+                if msaa { dep.src_access_mask |= vk::AccessFlags::COLOR_ATTACHMENT_WRITE; }
+                if let Some(frame) = motion.as_ref().filter(|m| m.objects() && !leg_arm) {
+                    let image = self.motion.image().unwrap().image;
+                    dep.dst_access_mask |= vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ;
+                    barrier(write_depth | frag, tests | frag | cao, &[dep, to_att(image)]);
+                    st.draws += self.record_velocity(cmd, set0, frame, full(rw, rh));
+                    barrier(cao, frag, &[to_read(image)]);
+                } else {
+                    barrier(write_depth, frag, &[dep]);
+                }
+                if let Some(g) = &self.gprof { g.mark(d, cmd, 12); }
                 if grade_on {
                     barrier(frag, cao, &[to_att(graded.image)]);
                     pass(graded.view, catt_layout, full(rw, rh), p_grade, ps[0]);
@@ -4069,6 +4149,7 @@ impl Renderer {
                     }
                 }
             } else {
+                if let Some(g) = &self.gprof { g.mark(d, cmd, 12); }
                 pass(dst_view, dst_layout, dst_rect, p_copy, ps[6]);
                 if let Some(g) = &self.gprof {
                     g.mark(d, cmd, 6);
@@ -4716,6 +4797,9 @@ impl Drop for Renderer {
                 g.destroy(&self.device);
             }
             self.ab_free();
+            if let Some(rt) = self.motion.destroy(&self.device) {
+                self.free(Garbage::Image(rt.image, rt.view, rt.alloc));
+            }
             for s in std::mem::take(&mut self.slots) {
                 self.free(Garbage::Buffer(s.buf));
                 self.free(Garbage::Buffer(s.pbuf));

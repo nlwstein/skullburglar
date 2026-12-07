@@ -188,6 +188,7 @@ impl Decals {
                     sky: [[0.0; 3]; 2],
                     sun_excluded: 0,
                     occluder: 0,
+                    motion_blur_scale: 1.0,
                 });
                 out_o.push(mat);
                 drawn += 1;
@@ -616,6 +617,7 @@ mod tests {
             sky: [[0.0; 3]; 2],
             sun_excluded: 0,
             occluder: 0,
+            motion_blur_scale: 1.0,
         };
         (m, inst)
     }

@@ -126,8 +126,9 @@ std::vector<Setting> SettingsCatalog() {
   s.back().slider_min = 0, s.back().slider_max = 200, s.back().slider_linear = true, s.back().slider_format = "%.0f%%";
   // Page Game: Effects
   add(LauncherPage::kGame, "Effects", {"motion_blur", "", "Motion blur",
-               "The smear when the camera turns or things move fast. Off keeps every other effect.",
-               {}});
+               "Classic uses the game's blur. Enhanced blurs moving objects and animations while keeping camera turns sharp "
+               "(new renderer). Off keeps every other effect.",
+               {{"off", "Off"}, {"classic", "Classic"}, {"enhanced", "Enhanced"}}});
   add(LauncherPage::kGame, "Effects", {"god_rays", "", "God rays",
                "Light shafts around buildings and other scenery, as in the original game. They cost a few frames a second "
                "in sunny scenes on integrated graphics; Off gives that speed back. Requires the new renderer.",

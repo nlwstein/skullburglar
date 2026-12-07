@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "split_renderer.h"
+#include "motion_blur.h"
 
 namespace bots::diag {
 
@@ -78,7 +79,7 @@ struct GraphicsApplied {
   double hdr_exposure = 0, hdr_middle_gray = 0.18, hdr_contrast = 1, hdr_highlights = 1, hdr_shadows = 1, hdr_saturation = 1;
   // Other.
   bool fullscreen = false;
-  bool motion_blur = true;
+  MotionBlurMode motion_blur = MotionBlurMode::kClassic;
   std::string pre1_occlusion = "auto";
 };
 
@@ -220,7 +221,8 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"pause_blur", PauseBlurText(g)},
       {"distortion", g.n1_active ? OnOff(g.distortion) : "original"},
       {"fullscreen", OnOff(g.fullscreen)},
-      {"motion_blur", OnOff(g.motion_blur)},
+      {"motion_blur", MotionBlurName(!g.n1_active && g.motion_blur == MotionBlurMode::kEnhanced
+                                        ? MotionBlurMode::kClassic : g.motion_blur)},
       {"god_rays", g.n1_active ? OnOff(g.god_rays) : "original"},
       {"weapon_kick", WeaponKickText(g)},
       {"pre1_occlusion", g.pre1_occlusion + (g.n1_active ? " (only the pre-1.0 renderer uses it)" : "")},

@@ -51,6 +51,10 @@ struct HybridCamera {
   float fade_scale[3] = {1, 1, 1};
   float fade_overlay[3] = {0, 0, 0};
   float fade_amount = 0;
+  float real_time = 0;    // ViewFamily CurrentRealTime, the clock used by retail motion blur
+  uint32_t view_state = 0, scene = 0;
+  std::array<float, 4> motion_blur{};  // amount, max velocity, rotation and translation thresholds
+  bool motion_stretch = false;
   float god_exposure = 0;
   float god_screen[2] = {};  // light point in texture space for this view
 };
@@ -144,6 +148,7 @@ struct HybridScene {
     float sky[2][3]{};    // SceneInfo's upper and lower sky colors
     uint32_t sun_excluded = 0;  // light volumes or the mesh's cooked IrrelevantLights exclude the sun
     uint32_t occluder = 0;
+    float motion_blur_scale = 1;
   };
   struct Skel {
     float transform[16];  // LocalToWorld
@@ -155,6 +160,7 @@ struct HybridScene {
     uint32_t lod = 0;                  // PredictedLODLevel: SpaceBases holds only this LOD's RequiredBones (B-265)
     uint32_t scene_info = 0;
     float sky[2][3]{};                 // SceneInfo's upper and lower sky colors
+    float motion_blur_scale = 1;
     static constexpr uint32_t kGodOccluder = 1u << 1;
     static constexpr uint32_t kCastsDynamicShadow = 1u << 2;
     uint32_t flags = kCastsDynamicShadow;  // bots::outline::kSkelOutline: bSpecialHighlight (B-277e)
