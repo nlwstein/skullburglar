@@ -1595,8 +1595,9 @@ double Renderer::n1_seconds_since_resume() const { return -1; }
 #endif
 
 bots::setup::GpuKind Renderer::gpu_kind() const {
-  const VkPhysicalDeviceProperties& p = device_->properties();
-  return bots::setup::ClassifyGpu(uint32_t(p.deviceType), p.vendorID);
+  const VkPhysicalDeviceProperties* p = nullptr;
+  vmaGetPhysicalDeviceProperties(allocator_, &p);
+  return p ? bots::setup::ClassifyGpu(uint32_t(p->deviceType), p->vendorID) : bots::setup::GpuKind::kUnknown;
 }
 
 void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
