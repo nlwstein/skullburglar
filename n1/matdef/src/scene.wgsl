@@ -214,12 +214,16 @@ fn rotate_uv(uv: vec2<f32>, center: vec2<f32>, angle: f32) -> vec2<f32> {
     return center + vec2<f32>(d.x * c - d.y * s, d.x * s + d.y * c);
 }
 
-fn dir_light(c0: vec3<f32>, c1: vec3<f32>, c2: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+fn lightmap_basis(v: vec3<f32>) -> vec3<f32> {
     let b0 = vec3<f32>(0.0, 0.81649658, 0.57735027);
     let b1 = vec3<f32>(-0.70710678, -0.40824829, 0.57735027);
     let b2 = vec3<f32>(0.70710678, -0.40824829, 0.57735027);
-    var w = vec3<f32>(max(dot(n, b0), 0.0), max(dot(n, b1), 0.0), max(dot(n, b2), 0.0));
-    w = w * w;
+    return vec3<f32>(dot(v, b0), dot(v, b1), dot(v, b2));
+}
+
+fn dir_light(c0: vec3<f32>, c1: vec3<f32>, c2: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let d = max(lightmap_basis(n), vec3<f32>(0.0));
+    let w = d * d;
     return c0 * w.x + c1 * w.y + c2 * w.z;
 }
 
@@ -386,7 +390,6 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
         irr = vec3<f32>(0.55);
     } else if (inst.flags == 1u) {
         irr = dir_light(i.l0, i.l1, i.l2, nts) * g.tune.z;
-        sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0);
     } else if (inst.flags == 2u) {
         let c0 = lm_sample(lm0, i.uv2_lm.zw) * inst.sc0.xyz;
         let c1 = lm_sample(lm1, i.uv2_lm.zw) * inst.sc1.xyz;
@@ -460,7 +463,8 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
         // Flag bit 0: the port draws the dynamic-light passes after its modulated shadows, so they are not shadowed.
         if ((dflags & 1u) != 0u) { irr_post = irr_post + dyn; } else { irr = irr + dyn; dyn_shadowed = true; }
     }
-    if (g.tune.w > 0.5 && g.tune.w < 1.5) { irr = vec3<f32>(0.55); irr_post = vec3<f32>(0.0); sun_vis = 0.0; }  // debug 1: flat light (materials only)
+    let flat_light = g.tune.w > 0.5 && g.tune.w < 1.5;
+    if (flat_light) { irr = vec3<f32>(0.55); irr_post = vec3<f32>(0.0); }  // debug 1: flat light (materials only)
     // B-189: the port's modulated shadows multiply the scene colour drawn so far (opaque and masked only; translucency
     // comes after them). `shadow_mod` is 1 unless the renderer splices shadows in. B-205: it gets the pixel position
     // too, to skip shadows whose screen rectangle doesn't hold the pixel.
@@ -471,7 +475,13 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     if (g.tune.w > 1.5 && g.tune.w < 2.5) { col = (irr * shm + irr_post) * 0.5; }  // debug 2: the lighting alone (no material)
     if (g.tune.w > 2.5 && g.tune.w < 3.5) { col = Nw * 0.5 + 0.5; }  // debug 3: shading normal (Y-up world)
     if (g.tune.w > 3.5 && g.tune.w < 4.5) { col = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), ff); }  // debug 4: front faces green
-    if (!UNLIT && SPEC_ON) {
+    if (!UNLIT && SPEC_ON && !flat_light && LM_ON && inst.flags == 1u) {
+        // MallExterior_MAT's retail base pass lights the reflection from all three vertex lightmap coefficients.
+        // It projects the tangent reflection on the same basis as diffuse and raises each weight to SpecularPower + 1.
+        let r = reflect(-fi.view_ts, nts);
+        let w = pow(clamp(lightmap_basis(r), vec3<f32>(1e-4), vec3<f32>(1.0)), vec3<f32>(m.spec_power + 1.0));
+        col += m.specular * (i.l0 * w.x + i.l1 * w.y + i.l2 * w.z) * g.tune.z * g.tune.y * shm;
+    } else if (!UNLIT && SPEC_ON && !flat_light) {
         let H = normalize(key_dir + V);
         var sp = pow(max(dot(Nw, H), 0.0), max(m.spec_power, 1.0)) * max(dot(Nw, key_dir), 0.0);
         // B-245 (flag bit 3): a light environment's directional pass in the port (PS 8a36feff, TemplateBody_Mat) is
