@@ -52,17 +52,13 @@ struct GraphicsApplied {
   double weapon_kick_setting = 100;   // the `weapon_kick` setting (percent; Controls page, shown here with the picture settings)
   bool ambient_occlusion_setting = false;
   double ambient_occlusion_strength = 3.0;
-<<<<<<< HEAD
   bool high_character_shadows = false;
   bool bloom = true;
   bool depth_of_field = true;
-  bool god_rays = true;
-=======
   bool god_rays = true;             // resolved: what the renderer applies
   bool god_rays_auto = true;        // the setting is "auto" (god_rays is then the GPU's default)
   std::string god_rays_setting = "auto";  // the `god_rays` setting as written
   std::string gpu_kind = "unknown";  // discrete, integrated, apple, other (setup/god_rays_choice.h)
->>>>>>> 1554db6 (feat: Turn God rays on by default for dedicated GPUs and off for integrated ones)
   // What the new renderer reports it applied (valid only when n1_reported).
   bool n1_reported = false;
   uint32_t n1_aa_mode = 0;  // 0 off, 1 FXAA, 2 SMAA

@@ -123,18 +123,14 @@ std::vector<Setting> SettingsCatalog() {
                "The smear when the camera turns or things move fast. Off keeps every other effect.",
                {}});
   add(LauncherPage::kGame, "Effects", {"god_rays", "", "God rays",
-<<<<<<< HEAD
-               "Light shafts around buildings and other scenery. Requires the new renderer.", {}});
-  add(LauncherPage::kGame, "Effects", {"bloom", "", "Bloom",
-               "Glow around bright parts of the scene. Requires the new renderer.", {}});
-  add(LauncherPage::kGame, "Effects", {"depth_of_field", "", "Depth of field",
-               "Blurs parts of the scene outside the game's focus distance. Requires the new renderer.", {}});
-=======
                "Light shafts around buildings and other scenery. Automatic turns them on with a dedicated graphics "
                "card or Apple graphics and off with other integrated graphics, where they cost a few frames a "
                "second in bright scenes. Requires the new renderer.",
                {{"auto", "Automatic"}, {"on", "On"}, {"off", "Off"}}});
->>>>>>> 1554db6 (feat: Turn God rays on by default for dedicated GPUs and off for integrated ones)
+  add(LauncherPage::kGame, "Effects", {"bloom", "", "Bloom",
+               "Glow around bright parts of the scene. Requires the new renderer.", {}});
+  add(LauncherPage::kGame, "Effects", {"depth_of_field", "", "Depth of field",
+               "Blurs parts of the scene outside the game's focus distance. Requires the new renderer.", {}});
   add(LauncherPage::kGame, "Effects", {"screen_shake", "", "Screen shake",
                "How much the camera shakes from explosions, gunfire and hits, as a share of the game's own. 100% is "
                "as shipped; 0% turns it off.",
