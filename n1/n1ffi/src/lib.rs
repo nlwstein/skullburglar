@@ -81,6 +81,8 @@ pub struct N1Camera {
     pub location: [f32; 3],
     /// Near plane (UE3: 5 in this game's FSceneView).
     pub near_plane: f32,
+    pub god_exposure: f32,
+    pub god_screen: [f32; 2],
 }
 
 #[repr(C)]
@@ -191,6 +193,7 @@ pub struct N1Target {
     pub anisotropic_filtering: u32,
     pub bloom: u32,
     pub depth_of_field: u32,
+    pub god_rays: u32,
 }
 
 /// One primitive this frame: handles from `n1_mesh` / `n1_light` (or N1_NONE), and a range in the frame's material
@@ -1775,6 +1778,7 @@ pub unsafe extern "C" fn n1_record(
             anisotropic_filtering: t.anisotropic_filtering,
             bloom: t.bloom != 0,
             depth_of_field: t.depth_of_field != 0,
+            god_rays: t.god_rays != 0,
         };
         i.env_map.clear();
         for p in &i.env_paths {
@@ -1807,6 +1811,10 @@ pub unsafe extern "C" fn n1_record(
         i.renderer.near = near;
         let skel_count = i.skel_instances.len() as u32;
         i.skel_instances.clear();
+        if let Some(god) = &mut i.renderer.lighting.post.god {
+            god.exposure = c.god_exposure;
+            god.screen = c.god_screen;
+        }
         let res = i.renderer.record(
             cmd,
             &target,

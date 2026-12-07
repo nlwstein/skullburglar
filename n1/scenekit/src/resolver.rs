@@ -706,6 +706,7 @@ impl Resolver {
             texture,
             blend: Blend::from_ue3(def.map(|d| d.blend.as_str()).filter(|b| !b.is_empty()).unwrap_or(&m.blend)),
             two_sided: m.two_sided || def.is_some_and(|d| d.two_sided),
+            casts_god_rays: m.casts_god_rays,
             def,
             textures: &textures,
             unpack: &unpack,
@@ -1301,6 +1302,7 @@ impl Resolver {
                 mat_count,
                 env: inst.env,
                 scene_info: inst.scene_info,
+                occluder: inst.occluder,
             });
         }
         self.out_instances = out_i;

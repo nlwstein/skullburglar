@@ -708,6 +708,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     out.mesh = Handle(host->meshes, in.mesh, host->r, n1_mesh);
     out.env = Handle(host->envs, in.env, host->r, n1_env);
     out.scene_info = in.scene_info;
+    out.occluder = in.occluder;
     out.mat_offset = uint32_t(host->material_handles.size());
     out.mat_count = in.mat_count;
     for (uint32_t i = 0; i < in.mat_count; ++i)
@@ -908,6 +909,8 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   std::memcpy(camera.view, view_cam->view, sizeof(camera.view));
   std::memcpy(camera.proj, view_cam->proj, sizeof(camera.proj));
   std::memcpy(camera.location, view_cam->location, sizeof(camera.location));
+  camera.god_exposure = view_cam->god_exposure;
+  std::memcpy(camera.god_screen, view_cam->god_screen, sizeof(camera.god_screen));
   // UE3's infinite perspective: proj[14] = -near * proj[10].
   camera.near_plane = view_cam->proj[10] != 0 ? -view_cam->proj[14] / view_cam->proj[10] : 5.0f;
   N1Target t{};
@@ -918,6 +921,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   t.anisotropic_filtering = uint32_t(rex::cvar::Query<int32_t>("anisotropic_filtering"));
   t.bloom = rex::cvar::Query<bool>("bloom");
   t.depth_of_field = rex::cvar::Query<bool>("depth_of_field");
+  t.god_rays = rex::cvar::Query<bool>("god_rays");
   t.view = target.view;
   t.layout = VK_IMAGE_LAYOUT_GENERAL;
   t.width = target.width, t.height = target.height;
@@ -1613,6 +1617,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.high_character_shadows = Query<bool>("high_character_shadows");
   g.bloom = Query<bool>("bloom");
   g.depth_of_field = Query<bool>("depth_of_field");
+  g.god_rays = Query<bool>("god_rays");
   g.framerate_limit = Query<uint32_t>("framerate_limit");
   g.present_vsync = Query<bool>("present_vsync");
   for (const char* cvar : {"vulkan_allow_present_mode_immediate", "vulkan_allow_present_mode_mailbox",

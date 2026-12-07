@@ -9,6 +9,29 @@ pub const POST_WGSL: &str = include_str!("post.wgsl");
 /// B-189: the scene shader's shadow hook. The ash renderer (n1ffi) replaces this stub with real modulated shadows.
 pub const SHADOW_STUB: &str = "fn shadow_mod(ii: u32, wpos: vec3<f32>, n: vec3<f32>, fp: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }\n";
 
+const GOD_MASK: &str = r#"
+fn god_mask_alpha(i: VOut, ff: bool) -> f32 {
+    let N = select(-normalize(i.nrm), normalize(i.nrm), ff);
+    let T = normalize(i.tan.xyz - N * dot(N, i.tan.xyz));
+    let B = cross(N, T) * i.tan.w;
+    let V = normalize(g.cam_pos.xyz - i.wpos);
+    return eval_material(material_input(i, N, T, B, V)).mask;
+}
+
+@fragment
+fn fs_god_block(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) f32 {
+    if (god_mask_alpha(i, ff) < CLIP) { discard; }
+    return 0.0;
+}
+
+@fragment
+fn fs_god_sky(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) f32 {
+    if (god_mask_alpha(i, ff) < CLIP) { discard; }
+    return 1.0;
+}
+
+"#;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ShaderFlags {
     pub masked: bool,
@@ -71,6 +94,7 @@ pub fn assemble(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> String {
         .replace("SHADOW_RX", if f.translucent { "false" } else { "true" })
         .replace("{{BODY}}", &body)
         .replace("UV_SETS_ON", if body.contains("fi.uv1") || body.contains("fi.uv2") { "true" } else { "false" })
+        .replace("{{GOD_MASK}}", if f.masked { GOD_MASK } else { "" })
         .replace("LM_PWL", if f.lm_pwl { "true" } else { "false" })
         .replace("LM_ON", if f.lm { "true" } else { "false" })
         .replace("NMAP_ON", if f.nmap { "true" } else { "false" })

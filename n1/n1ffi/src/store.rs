@@ -50,6 +50,8 @@ pub struct SceneKey {
     /// Opaque and masked material whose shader samples the read-only depth attachment.
     pub depth_read_only: bool,
     pub skin: bool,
+    /// The godray mask prepass uses the scene material's cutout shader. Some (true) writes sky.
+    pub god_mask: Option<bool>,
     /// Static cull state when the device can't switch it per draw: bit 0 two-sided, bit 1 mirrored. Always 0 with
     /// dynamic cull state.
     pub cull: u8,
@@ -742,7 +744,7 @@ impl Store {
             Box::new(move |s| {
                 if let Some(id) = s.build_scene_shader_claimed(key, &c, flags, Origin::Live) {
                     for (blend, skin) in after {
-                        s.build_scene_pipe(SceneKey { shader: id, blend, depth_read_only: scene_depth_read_only(c.soft, blend), skin, cull: 0, masks: false }, Origin::Live);
+                        s.build_scene_pipe(SceneKey { shader: id, blend, depth_read_only: scene_depth_read_only(c.soft, blend), skin, god_mask: None, cull: 0, masks: false }, Origin::Live);
                     }
                 }
             }),
@@ -875,7 +877,11 @@ impl Store {
         unsafe {
             let vs_entry = if key.skin { c"vs_skin" } else { c"vs" };
             let (vs_module, vs_own) = self.stage(key.shader, vs_entry)?;
-            let fs_entry = if key.masks { c"fs" } else { c"fs_nomask" };
+            let fs_entry = match key.god_mask {
+                None => if key.masks { c"fs" } else { c"fs_nomask" },
+                Some(false) => c"fs_god_block",
+                Some(true) => c"fs_god_sky",
+            };
             let (fs_module, fs_own) = self.stage(key.shader, fs_entry)?;
             let blend = blend_state(key.blend);
             let depth_write = key.blend < 2 && !key.depth_read_only;
@@ -933,15 +939,16 @@ impl Store {
                 .cull_mode(if key.cull & 1 != 0 { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK })
                 .front_face(if key.cull & 2 != 0 { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE })
                 .line_width(1.0);
+            let multisampled = depth_write && key.god_mask.is_none();
             let mut ms = vk::PipelineMultisampleStateCreateInfo::default()
-                .rasterization_samples(if depth_write { self.samples } else { vk::SampleCountFlags::TYPE_1 });
-            if depth_write && self.sgssaa {
+                .rasterization_samples(if multisampled { self.samples } else { vk::SampleCountFlags::TYPE_1 });
+            if multisampled && self.sgssaa {
                 ms = ms.sample_shading_enable(true).min_sample_shading(1.0);
             }
             let ds = vk::PipelineDepthStencilStateCreateInfo::default()
                 .depth_test_enable(true)
                 .depth_write_enable(depth_write)
-                .depth_compare_op(vk::CompareOp::GREATER); // reverse Z
+                .depth_compare_op(if key.god_mask.is_some() { vk::CompareOp::GREATER_OR_EQUAL } else { vk::CompareOp::GREATER });
             let att = [blend
                 .unwrap_or(vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA))];
             let cb = vk::PipelineColorBlendStateCreateInfo::default().attachments(&att);
@@ -953,7 +960,7 @@ impl Store {
             ];
             let n_dyn = if self.dyn_cull { 4 } else { 2 };
             let dy = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyns[..n_dyn]);
-            let formats = [HDR_FORMAT];
+            let formats = [if key.god_mask.is_some() { vk::Format::R8_UNORM } else { HDR_FORMAT }];
             let mut rendering = vk::PipelineRenderingCreateInfo::default()
                 .color_attachment_formats(&formats)
                 .depth_attachment_format(DEPTH_FORMAT);

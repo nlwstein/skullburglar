@@ -401,7 +401,7 @@ impl PostParams {
         }
         self.grade = p.grade.clone().filter(|g| !g.is_identity());
         self.mats = crate::postmat::effects(p);
-        self.god = p.god_rays.clone().filter(|g| g.magnitude > 0.0 && g.exposure > 0.0);
+        self.god = p.god_rays.clone().filter(|g| g.magnitude > 0.0);
         self
     }
 
