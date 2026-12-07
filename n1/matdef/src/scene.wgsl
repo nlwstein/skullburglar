@@ -61,6 +61,7 @@ struct VOut {
     @location(9) {{SCENE_INTERPOLATION}}uv2_lm: vec4<f32>,
     @location(10) {{SCENE_INTERPOLATION}}shadow_uv01: vec4<f32>, // raw lightmap UV, then visibility for maps 0 and 1
     @location(11) {{SCENE_INTERPOLATION}}shadow_234: vec3<f32>,
+    @location(12) {{SCENE_INTERPOLATION}}view_ts: vec3<f32>,
 };
 
 // B-235: Xenos's piecewise-linear gamma-to-linear curve on a raw (UNORM) sample, for textures the original fetches with
@@ -146,6 +147,20 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
     let m3 = mat3x3<f32>(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz);
     o.nrm = normalize(m3 * nrm);
     o.tan = vec4<f32>(normalize(m3 * tan.xyz), tan.w);
+    // UE3's local vertex factory applies WorldToLocal to the camera ray before dotting it with the packed
+    // tangent basis. Keep the ray unnormalized until after interpolation. The determinant's magnitude is
+    // constant across the mesh and cancels there, but its sign matters for mirrored transforms.
+    let c0 = cross(m3[1], m3[2]);
+    let det = dot(c0, m3[0]);
+    let ray = g.cam_pos.xyz - wp.xyz;
+    if (det == 0.0) {
+        o.view_ts = vec3<f32>(dot(ray, o.tan.xyz), dot(ray, cross(o.nrm, o.tan.xyz) * tan.w), dot(ray, o.nrm));
+    } else {
+        let local_ray = vec3<f32>(dot(ray, c0), dot(ray, cross(m3[2], m3[0])), dot(ray, cross(m3[0], m3[1]))) * sign(det);
+        // The upload flips tan.w for the Y/Z swizzle. Here the cross product is still in UE3 local space.
+        let binormal = cross(nrm, tan.xyz) * -tan.w;
+        o.view_ts = vec3<f32>(dot(local_ray, tan.xyz), dot(local_ray, binormal), dot(local_ray, nrm));
+    }
     // Material UV sets 1 and 2 (location 6) are read only by materials that sample them (UV_SETS_ON), so the other
     // draws fetch the same 60 bytes per vertex as before; the lightmap coordinates (location 4) are always read.
     let lm = lm_uv * inst.lm_xf.xy + inst.lm_xf.zw;
@@ -359,7 +374,7 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     // B-327: PixelDepth is the planar view depth (UE3's ScreenPosition.w); vol_n.w = 0 gives the distance to the eye.
     fi.depth = select(length(g.cam_pos.xyz - i.wpos), fi.view_w, g.vol_n.w > 0.5);
     fi.scene_w = SCENE_W_EXPR;
-    fi.view_ts = vec3<f32>(dot(V, T0), dot(V, B), dot(V, N));
+    fi.view_ts = normalize(i.view_ts);
     // B-189: TemplateBody_Mat and other skin materials bend their normal toward LightVector (a wrap).
     var Lk = g.sun_dir.xyz;
     if (DYN_ON && inst.flags == 0u) {

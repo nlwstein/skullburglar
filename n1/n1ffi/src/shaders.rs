@@ -31,15 +31,20 @@ fn vs_skin(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2
     o.wpos = vec3<f32>(pu.x, pu.z, pu.y);
     o.pos = g.view_proj * vec4<f32>(o.wpos, 1.0);
     let n = normalize(vec3<f32>(nu.x, nu.z, nu.y) + vec3<f32>(0.0, 1e-6, 0.0));
+    let ray = g.cam_pos.xyz - o.wpos;
     o.nrm = n;
     if ({{SKIN_TANGENT}}) {
         // Skin the mesh's UV tangent with the same bones as its normal. Swapping Y and Z
         // reflects the basis, so flip the bitangent sign before reconstructing it in the fragment shader.
         let tu = (m * vec4<f32>(tn.xyz, 0.0)).xyz;
         o.tan = vec4<f32>(normalize(vec3<f32>(tu.x, tu.z, tu.y) + vec3<f32>(0.0, 1e-6, 0.0)), -tn.w);
+        // The GPU skin vertex factory skins all three tangent axes, including the mesh-space binormal.
+        let bu = (m * vec4<f32>(cross(nrm, tn.xyz) * tn.w, 0.0)).xyz;
+        o.view_ts = vec3<f32>(dot(ray.xzy, tu), dot(ray.xzy, bu), dot(ray.xzy, nu));
     } else {
         let a = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(n.x) > 0.9);
         o.tan = vec4<f32>(normalize(cross(a, n)), 1.0);
+        o.view_ts = vec3<f32>(dot(ray, o.tan.xyz), dot(ray, cross(n, o.tan.xyz)), dot(ray, n));
     }
     o.uv = vec4<f32>(uv, uv);
     o.uv2_lm = vec4<f32>(uv, 0.0, 0.0);
