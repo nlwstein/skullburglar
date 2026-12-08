@@ -701,6 +701,7 @@ pub struct Lighting {
     /// B-249: `env` with the sun, fill and sky colours in the other mode (`debug_bits` bit 11 swaps it in).
     pub env_alt: Env,
     pub sun_channels: u32,
+    sun_guid: [u32; 4],
     pub base_post: PostParams,
     pub post: PostParams,
     pub dyn_frame: DynFrame,
@@ -783,6 +784,7 @@ impl Lighting {
             env: base_env.clone(),
             env_alt: base_env.clone(),
             sun_channels: u32::MAX,
+            sun_guid: [0; 4],
             base_env,
             post: base_post.clone(),
             base_post,
@@ -819,9 +821,15 @@ impl Lighting {
             .filter(move |&id| id >= self.dyn_frame.lights.len() && (guest_sky || !self.is_fill(id)))
     }
 
+    pub(crate) fn receives_sun(&self, receiver: u32) -> bool {
+        self.sun_guid != [0; 4]
+            && self.unmasked_lights.get(&receiver).is_some_and(|lights| lights.contains(&self.sun_guid))
+    }
+
     pub fn set_feed(&mut self, fr: &lightfeed::Frame, k: &Knobs) {
         self.env = Env::from_feed(fr, &self.base_env, k.sky_gamma);
         self.sun_channels = fr.sun.as_ref().map_or(u32::MAX, |sun| sun.channels);
+        self.sun_guid = fr.sun.as_ref().map_or([0; 4], |sun| sun.guid);
         // B-249 debug A/B (`n1_set_debug_bits` bit 11): the sun, fills and sky in the other colour mode.
         self.env_alt = Env::from_feed(fr, &self.base_env, !k.sky_gamma);
         self.post = self.base_post.clone().with_feed(&fr.post);

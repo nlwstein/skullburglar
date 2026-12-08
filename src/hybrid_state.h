@@ -150,6 +150,8 @@ struct HybridScene {
     float bounds[4];                   // world bounding sphere: centre, radius
     const char* env;                   // DynamicLightEnvironmentComponent path, or null
     uint32_t lod = 0;                  // PredictedLODLevel: SpaceBases holds only this LOD's RequiredBones (B-265)
+    uint32_t scene_info = 0;
+    float sky[2][3]{};                 // SceneInfo's upper and lower sky colors
     static constexpr uint32_t kCastsDynamicShadow = 1u << 2;
     uint32_t flags = kCastsDynamicShadow;  // bots::outline::kSkelOutline: bSpecialHighlight (B-277e)
   };

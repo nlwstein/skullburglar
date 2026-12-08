@@ -203,7 +203,7 @@ pub struct N1UnmaskedLight {
     pub guid: [u32; 4],
 }
 
-/// Replaces the guest's unmasked light assignments for static receivers.
+/// Replaces the guest's unmasked light assignments.
 ///
 /// # Safety
 /// `lights` must be readable for `count` entries, or null if empty.

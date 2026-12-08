@@ -4,7 +4,7 @@
 //! rebuilt from the reference pose.
 
 use crate::log::{self, n1log};
-use crate::vkr::{Renderer, SkinDraw, SkinFrame, SkinInst};
+use crate::vkr::{Renderer, SkinDraw, SkinFrame, SkinInst, blend_of};
 use assetdb::{AssetDb, SkelAsset};
 use scenekit::{NONE, Resolver};
 use std::collections::HashMap;
@@ -35,6 +35,8 @@ pub struct SkelInstance {
     /// B-277(e): bit 0 = the owner has `bSpecialHighlight` (the engine outlines it in red).
     /// Bit 2 = casts dynamic shadows.
     pub flags: u32,
+    pub scene_info: u32,
+    pub sky: [[f32; 3]; 2],
 }
 
 /// `SkelInstance::flags` bit 0 (`bots::outline::kSkelOutline` on the C++ side).
@@ -355,13 +357,23 @@ impl Skins {
                     env,
                 });
             }
+            // The component can name a light environment without receiving any of its composite lights.
+            // Without a live environment, the base pass uses the primitive's sky colors and the direct
+            // light passes use its scene light links.
+            let sky = (env == NONE && inst.scene_info != 0 && !r.lighting.merk &&
+                (inst.sky.iter().flatten().any(|&c| c != 0.0) || r.lighting.receives_sun(inst.scene_info) ||
+                 r.lighting.unmasked_ids(inst.scene_info, true).any(|id| r.lighting.is_fill(id))))
+                .then_some(inst.sky);
             f.insts.push(SkinInst {
                 bone_base: base,
                 env,
+                scene_info: inst.scene_info,
+                sky,
                 bounds: inst.bounds,
                 outline: inst.flags & FLAG_OUTLINE != 0,
                 casts_dynamic_shadow: inst.flags & FLAG_CASTS_DYNAMIC_SHADOW != 0,
             });
+            let mut blended_instance = None;
             for s in &asset.sections {
                 let over = if (s.material as u32) < inst.mat_count {
                     materials
@@ -404,12 +416,24 @@ impl Skins {
                 } else if traced {
                     trace_sig += &format!(" s{}:{}", s.material, id);
                 }
+                // UE3's dynamic light drawing policy only submits opaque and masked sections.
+                let instance = if sky.is_some() && blend_of(r.materials[id as usize].blend) > 1 {
+                    *blended_instance.get_or_insert_with(|| {
+                        let instance = f.insts.len() as u32;
+                        let mut unlit = f.insts[ii as usize];
+                        unlit.sky = None;
+                        f.insts.push(unlit);
+                        instance
+                    })
+                } else {
+                    ii
+                };
                 f.draws.push(SkinDraw {
                     material: id,
                     mesh: *gpu,
                     first_index: s.first_index,
                     index_count: s.index_count,
-                    instance: ii,
+                    instance,
                 });
             }
             if traced {
@@ -565,6 +589,8 @@ mod tests {
             env: NONE,
             lod,
             flags: FLAG_CASTS_DYNAMIC_SHADOW,
+            scene_info: 0,
+            sky: [[0.0; 3]; 2],
         }
     }
 

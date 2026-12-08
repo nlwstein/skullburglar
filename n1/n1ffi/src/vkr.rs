@@ -292,6 +292,8 @@ pub struct SkinInst {
     pub bone_base: u32,
     /// Light environment index (N1 env handle already mapped), or NONE.
     pub env: u32,
+    pub scene_info: u32,
+    pub sky: Option<[[f32; 3]; 2]>,
     /// World bounds, UE3 axes.
     pub bounds: [f32; 4],
     /// B-277(e): draw the enemy outline for this instance.
@@ -2445,13 +2447,20 @@ impl Renderer {
             model[5] = 1.0;
             model[10] = 1.0;
             model[15] = 1.0;
+            let mut sc = [[0.0; 4]; 3];
+            if let Some(sky) = si.sky {
+                sc[0][..3].copy_from_slice(&sky[0]);
+                sc[1][..3].copy_from_slice(&sky[1]);
+                sc[0][3] = if self.lighting.receives_sun(si.scene_info) { 1.0 } else { 2.0 };
+                sc[1][3] = 1.0;
+            }
             self.gpu_insts.push(GpuInstance {
                 model,
                 light_base: 0,
                 flags: 0,
                 p1: si.bone_base,
                 p2: 0,
-                sc: [[0.0; 4]; 3],
+                sc,
                 lm_xf: [1.0, 1.0, 0.0, 0.0],
                 cached_shadow: [0; 4],
             });
@@ -2459,7 +2468,7 @@ impl Renderer {
             self.spheres.push(([b[0], b[2], b[1]], b[3]));
             // B-345: in a stylized counter-kill n1 draws, the fighters' environments are empty; they take the kill's lights.
             self.inst_env.push(if self.lighting.merk { NONE } else { si.env });
-            self.inst_receiver.push(0);
+            self.inst_receiver.push(if si.sky.is_some() { si.scene_info } else { 0 });
             self.inst_outline.push(si.outline);
         }
         for d in &skin.draws {
@@ -2715,10 +2724,12 @@ impl Renderer {
         self.laps.lap("sync_light");
 
         // Per-instance light lists and environments.
+        let skin_base = self.gpu_insts.len() - skin.insts.len();
         let dynl = self.knobs.features & 16 != 0;
         let inst_words: Vec<[u32; 2]> = if dynl {
             let env = &self.inst_env;
-            self.lighting.dyn_frame.instance_words(
+            let lighting = &self.lighting;
+            lighting.dyn_frame.instance_words(
                 &self.spheres,
                 |i| (env[i] != NONE).then_some(env[i] as usize),
                 |i, id| {
@@ -2726,8 +2737,9 @@ impl Renderer {
                     let [_, count, low, high] = self.gpu_insts[i].cached_shadow;
                     count != 0 && [low, high].into_iter().flat_map(u32::to_le_bytes).any(|slot| slot as usize == id)
                 },
-                &self.lighting.extra_lights,
-                |i| self.lighting.unmasked_ids(self.inst_receiver[i], self.gpu_insts[i].sc[1][3] == 1.0),
+                &lighting.extra_lights,
+                |i| lighting.unmasked_ids(self.inst_receiver[i], self.gpu_insts[i].sc[1][3] == 1.0)
+                    .filter(move |&id| i < skin_base || lighting.is_fill(id)),
                 if self.knobs.dyn_lights { self.knobs.listed } else { 0 },
             )
         } else {
@@ -2747,7 +2759,6 @@ impl Renderer {
                         l[0], l[1], l[2], 1.0 / l[3], l[4], l[5], l[6], l[7], l[12]
                     );
                 }
-                let skin_base = self.gpu_insts.len() - skin.insts.len();
                 for (k, si) in skin.insts.iter().enumerate() {
                     let ii = skin_base + k;
                     let (c, r) = self.spheres[ii];
@@ -2785,7 +2796,6 @@ impl Renderer {
         let end_bones = bones_at + skin.bones.len().max(1) as u64 * 64;
         let (rw, rh) = (target.rect.extent.width.max(1), target.rect.extent.height.max(1));
         // B-189: this frame's shadows, after the bones.
-        let skin_base = self.gpu_insts.len() - skin.insts.len();
         // HQ Character Shadows toggled while playing: the 1024 atlas exists only while it is on.
         if self.knobs.shadows {
             let res = shadow::atlas_res(self.knobs.shadow_res, target.high_character_shadows);

@@ -3510,10 +3510,22 @@ void Live(uint8_t* base) {
     };
     const bool casts_dynamic_shadow = !lc.env_path ||
         (allows_shadow(g_off.cast_shadow) && allows_shadow(g_off.cast_dynamic_shadow));
+    const uint32_t scene_info = U32(c + g_off.scene_info.offset);
+    // FPrimitiveSceneInfo::UpperSkyLightColor and LowerSkyLightColor (0x74 and +0x84).
+    // UE3 updates these as skylights attach/detach after the primitive's channel and volume tests.
+    const auto read_sky = [scene_info](float (&sky)[2][3]) {
+      if (!scene_info) return;
+      for (uint32_t i = 0; i < 3; ++i) {
+        sky[0][i] = F32(scene_info + 0x74 + 4 * i);
+        sky[1][i] = F32(scene_info + 0x84 + 4 * i);
+      }
+    };
     if (skel) {  // culled by bounds in n1 (the feed's `rendered` flag flickers)
       HybridScene::Skel& sk = out.skeletal.emplace_back();
       for (int i = 0; i < 16; ++i) sk.transform[i] = F32(c + g_off.local_to_world.offset + 4 * i);
       sk.mesh = lc.mesh_path;
+      sk.scene_info = scene_info;
+      read_sky(sk.sky);
       sk.bone_offset = uint32_t(out.bones.size() / 16);
       sk.bone_count = 0;
       if (g_off.space_bases.ok()) {
@@ -3548,16 +3560,9 @@ void Live(uint8_t* base) {
     inst.mesh = lc.mesh_path;
     inst.light = lc.light_path;
     inst.env = lc.env_path;
-    inst.scene_info = U32(c + g_off.scene_info.offset);
+    inst.scene_info = scene_info;
     inst.casts_dynamic_shadow = casts_dynamic_shadow;
-    // FPrimitiveSceneInfo::UpperSkyLightColor and LowerSkyLightColor (0x74 and +0x84).
-    // UE3 updates these as skylights attach/detach after the primitive's channel and volume tests.
-    if (inst.scene_info) {
-      for (uint32_t i = 0; i < 3; ++i) {
-        inst.sky[0][i] = F32(inst.scene_info + 0x74 + 4 * i);
-        inst.sky[1][i] = F32(inst.scene_info + 0x84 + 4 * i);
-      }
-    }
+    read_sky(inst.sky);
     static const auto channels = FindEx(U32(c + 0x34), "LightingChannels");
     static const auto initialized = Member(channels, "bInitialized");
     inst.light_channels = LightingChannels(c, channels, initialized);
