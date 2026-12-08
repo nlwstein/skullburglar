@@ -2493,6 +2493,7 @@ impl Renderer {
         }
         self.laps.lap("build_insts");
         self.fix_draws(grey);
+        self.prefer_lightmapped_draws();
         self.laps.lap("build_fix_draws");
         // Opaque/masked by state; blended back to front. B-231 experiment (`BOTS_N1_SORT`): 1 = front to back inside
         // each pipeline, 2 = opaque/masked front to back (fewer shaded fragments behind early depth, more binds).
@@ -2516,6 +2517,30 @@ impl Renderer {
         });
         self.debug_filter_draws();
         self.log_draws();
+    }
+
+    /// Some gameplay sublevels carry the same opaque section as the art sublevel, without its lightmap.
+    /// At an exact depth tie retail draws the lightmapped copy over it. Keep that copy when both draws are ready.
+    fn prefer_lightmapped_draws(&mut self) {
+        let opaque = |d: &Draw| d.key.blend == 0 && !d.key.skin;
+        let instances = &self.gpu_insts;
+        let unbaked = |d: &Draw| opaque(d) && instances[d.instance as usize].sc[1][3] == 1.0;
+        let placement = |d: &Draw| (
+            d.mesh, d.mat, d.first_index, d.index_count, instances[d.instance as usize].model.map(f32::to_bits),
+        );
+        let mut copies: HashMap<_, _> = self.draws.iter().filter(|d| unbaked(d))
+            .map(|d| (placement(d), false)).collect();
+        if copies.is_empty() { return; }
+        let mut overlap = false;
+        for d in self.draws.iter().filter(|d| opaque(d) && instances[d.instance as usize].flags == 2) {
+            if let Some(lightmapped) = copies.get_mut(&placement(d)) {
+                *lightmapped = true;
+                overlap = true;
+            }
+        }
+        if overlap {
+            self.draws.retain(|d| !unbaked(d) || copies.get(&placement(d)) != Some(&true));
+        }
     }
 
     /// Debug switches for finding what draws a haze (B-327), for A/B in one running session. Debug bits 22-24
