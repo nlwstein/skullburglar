@@ -204,7 +204,7 @@ struct Offsets {
       static_mesh_ref,
       forced_lod, skeletal_mesh_ref, space_bases, predicted_lod, template_ref, decal_material,
       special_highlight;  // B-277(e): SkeletalMeshComponent.bSpecialHighlight (the enemy outline)
-  Field irrelevant_lights;
+  Field irrelevant_lights, cast_shadow, cast_dynamic_shadow;
   Field owner_no_see, only_owner_see;  // suspect detector: view-owner-dependent hide flags of a primitive
   bool actor = false;
   Field actor_hidden;
@@ -269,6 +269,8 @@ const ClassInfo& ClassifySlow(uint32_t cls) {
       o.scene_info = FindProp(cls, "SceneInfo");
       o.local_to_world = FindProp(cls, "LocalToWorld");
       o.bounds = FindProp(cls, "Bounds");
+      o.cast_shadow = FindProp(cls, "CastShadow");
+      o.cast_dynamic_shadow = FindProp(cls, "bCastDynamicShadow");
       o.hidden_game = FindProp(cls, "HiddenGame");
       o.last_render_time = FindProp(cls, "LastRenderTime");
       o.owner = FindProp(cls, "Owner");
@@ -3501,6 +3503,13 @@ void Live(uint8_t* base) {
     if (!lc.mesh_path) continue;
     // A run-time material past the variant cap (InternMaterial): skip the primitive rather than draw it wrong.
     if (lc.runtime && std::find(lc.materials.begin(), lc.materials.end(), nullptr) != lc.materials.end()) continue;
+    // FPrimitiveSceneInfo requires both component flags for dynamic casting.
+    // A mover can have a modulated light environment with its mesh disabled as a caster.
+    const auto allows_shadow = [c](const Field& field) {
+      return !field.ok() || (U32(c + field.offset) & field.mask);
+    };
+    const bool casts_dynamic_shadow = !lc.env_path ||
+        (allows_shadow(g_off.cast_shadow) && allows_shadow(g_off.cast_dynamic_shadow));
     if (skel) {  // culled by bounds in n1 (the feed's `rendered` flag flickers)
       HybridScene::Skel& sk = out.skeletal.emplace_back();
       for (int i = 0; i < 16; ++i) sk.transform[i] = F32(c + g_off.local_to_world.offset + 4 * i);
@@ -3520,6 +3529,7 @@ void Live(uint8_t* base) {
       sk.flags = g_off.special_highlight.ok()
                      ? bots::outline::SkelFlags(U32(c + g_off.special_highlight.offset), g_off.special_highlight.mask)
                      : 0;
+      if (casts_dynamic_shadow) sk.flags |= HybridScene::Skel::kCastsDynamicShadow;
       if (g_off.bounds.ok()) {  // FBoxSphereBounds {Origin, BoxExtent, SphereRadius}
         const uint32_t b = c + g_off.bounds.offset;
         sk.bounds[0] = F32(b), sk.bounds[1] = F32(b + 4), sk.bounds[2] = F32(b + 8), sk.bounds[3] = F32(b + 24);
@@ -3539,6 +3549,7 @@ void Live(uint8_t* base) {
     inst.light = lc.light_path;
     inst.env = lc.env_path;
     inst.scene_info = U32(c + g_off.scene_info.offset);
+    inst.casts_dynamic_shadow = casts_dynamic_shadow;
     // FPrimitiveSceneInfo::UpperSkyLightColor and LowerSkyLightColor (0x74 and +0x84).
     // UE3 updates these as skylights attach/detach after the primitive's channel and volume tests.
     if (inst.scene_info) {

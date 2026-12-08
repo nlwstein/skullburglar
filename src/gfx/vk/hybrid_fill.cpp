@@ -709,6 +709,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     out.mesh = Handle(host->meshes, in.mesh, host->r, n1_mesh);
     out.env = Handle(host->envs, in.env, host->r, n1_env);
     out.scene_info = in.scene_info;
+    out.casts_dynamic_shadow = in.casts_dynamic_shadow;
     out.light_channels = in.light_channels;
     std::memcpy(out.sky, in.sky, sizeof(out.sky));
     out.sun_excluded = in.sun_excluded;

@@ -104,6 +104,7 @@ typedef struct N1Instance {
   uint32_t mat_count;
   uint32_t env;        /* n1_env handle (owner's DynamicLightEnvironmentComponent) or N1_NONE */
   uint32_t scene_info; /* guest scene attachment, zero for stand-alone scenes */
+  uint32_t casts_dynamic_shadow; /* CastShadow and bCastDynamicShadow */
   uint32_t light_channels; /* guest LightingChannels, bInitialized masked out */
   float sky[2][3]; /* upper and lower sky colors from the guest scene attachment */
   uint32_t sun_excluded; /* selected directional light is excluded by its volumes */
@@ -126,7 +127,8 @@ typedef struct N1SkelInstance {
   uint32_t env;          /* n1_env handle (owner's DynamicLightEnvironmentComponent) or N1_NONE */
   uint32_t lod;          /* B-265: PredictedLODLevel. Bones outside that LOD's RequiredBones are stale in SpaceBases and
                             are rebuilt from the reference pose (0: all bones as given) */
-  uint32_t flags;        /* B-277(e): bit 0 = the owner has bSpecialHighlight, draw the red enemy outline */
+  uint32_t flags;        /* B-277(e): bit 0 = the owner has bSpecialHighlight, draw the red enemy outline.
+                            Bit 2 = casts dynamic shadows. */
 } N1SkelInstance;
 
 /* B-186 particles. One emitter instance (sprite or mesh) and its live particles. Rows are `row_floats` floats each,

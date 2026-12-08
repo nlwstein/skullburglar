@@ -296,6 +296,7 @@ pub struct SkinInst {
     pub bounds: [f32; 4],
     /// B-277(e): draw the enemy outline for this instance.
     pub outline: bool,
+    pub casts_dynamic_shadow: bool,
 }
 
 /// One skinned draw: a section of a skinned mesh (`add_skin_mesh` id) for `SkinFrame::insts[instance]`.
@@ -398,6 +399,7 @@ struct Draw {
     index_count: u32,
     instance: u32,
     depth: f32,
+    casts_shadow: bool,
 }
 
 pub(crate) fn blend_of(b: Blend) -> u8 {
@@ -2432,6 +2434,7 @@ impl Renderer {
                     index_count: s.index_count,
                     instance: draw_instance,
                     depth: dist,
+                    casts_shadow: blend == 0 && inst.casts_dynamic_shadow != 0,
                 });
             }
         }
@@ -2463,13 +2466,15 @@ impl Renderer {
             let Some(mt) = self.materials.get(d.material as usize) else {
                 continue;
             };
-            let b = skin.insts[d.instance as usize].bounds;
+            let inst = &skin.insts[d.instance as usize];
+            let b = inst.bounds;
+            let blend = blend_of(mt.blend);
             let dist = ((b[0] - eye[0]).powi(2) + (b[1] - eye[1]).powi(2) + (b[2] - eye[2]).powi(2))
                 .sqrt();
             self.draws.push(Draw {
                 key: Key {
                     shader: mt.shader,
-                    blend: blend_of(mt.blend),
+                    blend,
                     two_sided: mt.two_sided,
                     mirrored: false,
                     skin: true,
@@ -2483,6 +2488,7 @@ impl Renderer {
                 index_count: d.index_count,
                 instance: skin_base + d.instance,
                 depth: dist,
+                casts_shadow: blend == 0 && inst.casts_dynamic_shadow,
             });
         }
         self.laps.lap("build_insts");

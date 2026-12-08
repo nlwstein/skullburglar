@@ -139,6 +139,8 @@ pub struct Instance {
     /// Light environment index in the frame's lighting (`n1_set_lighting`), or NONE.
     pub env: u32,
     pub scene_info: u32,
+    /// Dynamic shadow eligibility from the primitive's CastShadow and bCastDynamicShadow flags.
+    pub casts_dynamic_shadow: u32,
     pub light_channels: u32,
     /// Upper and lower sky colors from the guest scene attachment.
     pub sky: [[f32; 3]; 2],
