@@ -58,6 +58,9 @@ std::vector<Setting> SettingsCatalog() {
   s.back().slider_min = 0, s.back().slider_max = 6, s.back().slider_linear = true;
   add(LauncherPage::kGraphics, "Image quality", {"high_character_shadows", "", "HQ Character Shadows",
                "Finer shadow maps and smoother self-shadows on characters. Requires the new renderer.", {}});
+  add(LauncherPage::kGraphics, "Image quality", {"distortion", "", "Distortion",
+               "Water refraction, heat haze and blast shimmer. Costs a little on integrated graphics. Takes effect the "
+               "next time the game starts. Requires the new renderer.", {}});
   // Page Graphics: Performance
   add(LauncherPage::kGraphics, "Performance", {"framerate_limit", "", "Frame rate limit",
                "30 plays at a steady 30 fps: choose it if the game feels jumpy because your computer can't hold 60. "

@@ -1313,6 +1313,21 @@ pub unsafe extern "C" fn n1_set_fade(r: *const N1Renderer, scale: *const f32, ov
     with(r, (), |i| i.renderer.fade = fade);
 }
 
+/// The launcher's "Distortion" setting: water refraction, heat haze and blast shimmer (the distortion pass) and the
+/// scene-color materials. On (the default) is what the pull request does; off is exactly the picture and cost of 1.24.0
+/// (`BOTS_N1_DISTORTION=0 BOTS_N1_DEST_COLOR=0`). Takes effect at the next start: the host calls it once, before
+/// `n1_create`. The environment variables still force a part off.
+#[unsafe(no_mangle)]
+pub extern "C" fn n1_set_distortion(on: u32) {
+    vkr::distortion::set_setting(on != 0);
+    n1log!(
+        log::INFO,
+        "n1ffi: distortion {} (launcher setting {}; BOTS_N1_DISTORTION and BOTS_N1_DEST_COLOR can still turn it off)",
+        if vkr::distortion::enabled() { "on" } else { "off" },
+        if on != 0 { "on" } else { "off" }
+    );
+}
+
 /// #56: the "Pause background blur" setting. On (the default): the pause menu's backdrop is blurred (once per pause) and tinted;
 /// off: tinted only. The host calls it every frame with the setting's current value.
 #[unsafe(no_mangle)]

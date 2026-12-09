@@ -135,6 +135,14 @@ int main() {
     g.pause_blur_setting = false;
     CHECK(PauseBlurText(g) == "off");
 
+    // Distortion: the setting as asked (it applies at the next start); the pre-1.0 renderer has none.
+    g = GraphicsApplied{};
+    CHECK(FormatGraphicsSummary(g).find("distortion=on; ") != std::string::npos);
+    g.distortion = false;
+    CHECK(FormatGraphicsSummary(g).find("distortion=off; ") != std::string::npos);
+    g.n1_active = false;
+    CHECK(FormatGraphicsSummary(g).find("distortion=original; ") != std::string::npos);
+
     g = GraphicsApplied{};
     CHECK(MsaaText(g) == "off");
     g.msaa_setting = "4x", g.msaa_started = "4x";

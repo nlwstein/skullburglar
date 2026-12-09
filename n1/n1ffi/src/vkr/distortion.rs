@@ -1,9 +1,27 @@
 use super::*;
 use crate::store::{AnyKeyRef, DISTORTION_FORMAT};
 
+/// The launcher's "Distortion" setting (`n1_set_distortion`, called once before the renderer starts). It is the whole
+/// switch: off also turns scene-color (DestColor) materials off, as `BOTS_N1_DISTORTION=0 BOTS_N1_DEST_COLOR=0` does.
+static SETTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Apply the setting. Must run before any material is compiled or pipeline is built (the host calls it before `n1_create`).
+pub(crate) fn set_setting(on: bool) {
+    SETTING.store(on, std::sync::atomic::Ordering::Relaxed);
+    assetdb::set_dest_color_setting(on);
+    scenefmt::particles::matprog::set_dest_setting(on);
+}
+
+/// The launcher setting is on and `BOTS_N1_DISTORTION` is not 0.
 pub(crate) fn enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("BOTS_N1_DISTORTION").map_or(true, |v| v != "0"))
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    SETTING.load(std::sync::atomic::Ordering::Relaxed)
+        && *ENV.get_or_init(|| std::env::var("BOTS_N1_DISTORTION").map_or(true, |v| v != "0"))
+}
+
+/// What the cache keys must know: the setting alone (the environment variables are fingerprinted already).
+pub(crate) fn setting_on() -> bool {
+    SETTING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(super) struct Bounds {

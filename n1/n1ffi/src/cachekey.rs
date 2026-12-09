@@ -41,9 +41,24 @@ pub fn env_fingerprint<I: IntoIterator<Item = (String, String)>>(vars: I) -> u64
     fnv(text.as_bytes())
 }
 
-/// `env_fingerprint` of this process (`vars_os`: `vars` panics on a variable that isn't valid Unicode).
+/// The launcher settings that act like a `BOTS_N1_*` variable, named as that variable (so they reach the fingerprint
+/// the same way): the Distortion setting off is `BOTS_N1_DISTORTION=0` plus `BOTS_N1_DEST_COLOR=0`. Settings left on
+/// add nothing, so the fingerprint of a default run does not change.
+pub fn setting_vars(distortion_on: bool) -> Vec<(String, String)> {
+    if distortion_on {
+        return Vec::new();
+    }
+    vec![("BOTS_N1_DISTORTION".to_string(), "0".to_string()), ("BOTS_N1_DEST_COLOR".to_string(), "0".to_string())]
+}
+
+/// `env_fingerprint` of this process (`vars_os`: `vars` panics on a variable that isn't valid Unicode) and of the
+/// launcher settings above.
 pub fn process_env_fingerprint() -> u64 {
-    env_fingerprint(std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
+    env_fingerprint(
+        std::env::vars_os()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+            .chain(setting_vars(crate::vkr::distortion::setting_on())),
+    )
 }
 
 /// Hash of a sequence of generated texts (order and boundaries count).
@@ -143,6 +158,17 @@ mod tests {
 
     fn vars(v: &[(&str, &str)]) -> Vec<(String, String)> {
         v.iter().map(|(k, x)| (k.to_string(), x.to_string())).collect()
+    }
+
+    #[test]
+    fn the_distortion_setting_off_keys_like_its_variables() {
+        let on = env_fingerprint(vars(&[("BOTS_N1_GPU_PROF", "1")]).into_iter().chain(setting_vars(true)));
+        // Default on: nothing is added.
+        assert_eq!(on, env_fingerprint(vars(&[])));
+        let off = env_fingerprint(setting_vars(false));
+        assert_ne!(on, off);
+        // Off by the setting and off by the two variables are the same shaders, and keyed the same.
+        assert_eq!(off, env_fingerprint(vars(&[("BOTS_N1_DISTORTION", "0"), ("BOTS_N1_DEST_COLOR", "0")])));
     }
 
     #[test]

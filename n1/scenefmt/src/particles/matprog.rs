@@ -100,9 +100,17 @@ pub fn max_tex() -> usize {
 }
 
 /// DestColor needs the scene copy; `BOTS_N1_DEST_COLOR=0` leaves it on the unknown-expression fallback.
+/// The launcher's Distortion setting does the same (`set_dest_setting`, before any material is compiled).
 pub fn dest_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("BOTS_N1_DEST_COLOR").map_or(true, |v| v != "0"))
+    DEST_SETTING.load(std::sync::atomic::Ordering::Relaxed)
+        && *ON.get_or_init(|| std::env::var("BOTS_N1_DEST_COLOR").map_or(true, |v| v != "0"))
+}
+
+static DEST_SETTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_dest_setting(on: bool) {
+    DEST_SETTING.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn flt(x: f64) -> String {

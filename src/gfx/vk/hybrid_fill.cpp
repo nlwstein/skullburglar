@@ -269,6 +269,8 @@ void* Renderer::EnsureN1(VkFormat format) {
     else if (level == 1) REXLOG_WARN("{}", message);
     else REXLOG_INFO("{}", message);
   });
+  // The "Distortion" setting (applies at the start: it decides which materials and pipelines are built).
+  n1_set_distortion(rex::cvar::Query<bool>("distortion") ? 1u : 0u);
   const auto t0 = std::chrono::steady_clock::now();
   // The new renderer has no fallback: a start failure ends in the renderer start-failure box (native.cpp), whose text
   // points the player at the pre-1.0 renderer in the launcher. BOTS_TEST_N1_FAIL=1 forces it (tests).
@@ -1622,6 +1624,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   }
   g.fps_counter = Query<bool>("fps_counter");
   g.pause_blur_setting = Query<bool>("pause_blur");
+  g.distortion = Query<bool>("distortion");
   g.fullscreen = g.window_known ? hs->window_fullscreen.load(std::memory_order_relaxed) : Query<bool>("fullscreen");
   g.motion_blur = Query<bool>("motion_blur");
   g.pre1_occlusion = GetFlagByName("pre1_occlusion");

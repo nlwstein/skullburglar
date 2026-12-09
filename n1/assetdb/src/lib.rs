@@ -25,7 +25,7 @@ use ue3::Package;
 mod skel;
 pub use skel::{SkelAsset, SkelSectionAsset, SkinVertex, required_flags};
 pub use ue3::level::{ShadowMap, ShadowSamples};
-pub use ue3::matir::{MatDef, Node, TexRef};
+pub use ue3::matir::{MatDef, Node, TexRef, set_dest_color_setting};
 
 /// GPU-ready texture formats (what the 360's cooked textures use).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
