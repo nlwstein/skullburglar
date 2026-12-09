@@ -147,19 +147,23 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
     let m3 = mat3x3<f32>(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz);
     o.nrm = normalize(m3 * nrm);
     o.tan = vec4<f32>(normalize(m3 * tan.xyz), tan.w);
+    // Only shaders whose body reads the camera vector compute it; the others skip these cross products and the interpolant.
     // UE3's local vertex factory applies WorldToLocal to the camera ray before dotting it with the packed
     // tangent basis. Keep the ray unnormalized until after interpolation. The determinant's magnitude is
     // constant across the mesh and cancels there, but its sign matters for mirrored transforms.
-    let c0 = cross(m3[1], m3[2]);
-    let det = dot(c0, m3[0]);
-    let ray = g.cam_pos.xyz - wp.xyz;
-    if (det == 0.0) {
-        o.view_ts = vec3<f32>(dot(ray, o.tan.xyz), dot(ray, cross(o.nrm, o.tan.xyz) * tan.w), dot(ray, o.nrm));
-    } else {
-        let local_ray = vec3<f32>(dot(ray, c0), dot(ray, cross(m3[2], m3[0])), dot(ray, cross(m3[0], m3[1]))) * sign(det);
-        // The upload flips tan.w for the Y/Z swizzle. Here the cross product is still in UE3 local space.
-        let binormal = cross(nrm, tan.xyz) * -tan.w;
-        o.view_ts = vec3<f32>(dot(local_ray, tan.xyz), dot(local_ray, binormal), dot(local_ray, nrm));
+    o.view_ts = vec3<f32>(0.0);
+    if (VIEW_TS_ON) {
+        let c0 = cross(m3[1], m3[2]);
+        let det = dot(c0, m3[0]);
+        let ray = g.cam_pos.xyz - wp.xyz;
+        if (det == 0.0) {
+            o.view_ts = vec3<f32>(dot(ray, o.tan.xyz), dot(ray, cross(o.nrm, o.tan.xyz) * tan.w), dot(ray, o.nrm));
+        } else {
+            let local_ray = vec3<f32>(dot(ray, c0), dot(ray, cross(m3[2], m3[0])), dot(ray, cross(m3[0], m3[1]))) * sign(det);
+            // The upload flips tan.w for the Y/Z swizzle. Here the cross product is still in UE3 local space.
+            let binormal = cross(nrm, tan.xyz) * -tan.w;
+            o.view_ts = vec3<f32>(dot(local_ray, tan.xyz), dot(local_ray, binormal), dot(local_ray, nrm));
+        }
     }
     // Material UV sets 1 and 2 (location 6) are read only by materials that sample them (UV_SETS_ON), so the other
     // draws fetch the same 60 bytes per vertex as before; the lightmap coordinates (location 4) are always read.

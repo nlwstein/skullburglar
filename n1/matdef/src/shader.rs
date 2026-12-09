@@ -70,6 +70,7 @@ pub fn assemble(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> String {
         .replace("{{SHADOW}}", SHADOW_STUB)
         .replace("SHADOW_RX", if f.translucent { "false" } else { "true" })
         .replace("{{BODY}}", &body)
+        .replace("VIEW_TS_ON", if body.contains("fi.view_ts") || (f.lm && f.spec) { "true" } else { "false" })
         .replace("UV_SETS_ON", if body.contains("fi.uv1") || body.contains("fi.uv2") { "true" } else { "false" })
         .replace("LM_PWL", if f.lm_pwl { "true" } else { "false" })
         .replace("LM_ON", if f.lm { "true" } else { "false" })
