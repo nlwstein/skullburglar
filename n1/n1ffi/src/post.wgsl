@@ -670,3 +670,18 @@ fn fs_merk_burnout(i: VOut) -> @location(0) vec4<f32> {
     let lv = clamp(s / mix(0.1, 1.0, c), vec3<f32>(0.0), vec3<f32>(1.0));
     return mat_out(desat(lv, mix(0.4, 0.0, c), vec3<f32>(0.3, 0.59, 0.11)), i.pos);
 }
+
+// Retail accumulation stores positive XY in RG and neg in BA.
+// The apply shader undoes the 4x scale and flips Y for the screen UVs.
+@fragment
+fn fs_distortion_apply(i: VOut) -> @location(0) vec4<f32> {
+    let channels = textureLoad(bloom, vec2<i32>(i.pos.xy), 0);
+    let offset = channels.rg - channels.ba;
+    if (all(offset == vec2<f32>(0.0))) { discard; }
+    let inv_size = 1.0 / vec2<f32>(textureDimensions(src));
+    let uv = i.pos.xy * inv_size + offset * vec2<f32>(0.25, -0.25);
+    // Keep the original pixel if the displaced sample would leave the view.
+    let edge = 0.5 * inv_size;
+    if (any(uv < edge) || any(uv > 1.0 - edge)) { discard; }
+    return textureSampleLevel(src, smp, uv, 0.0);
+}

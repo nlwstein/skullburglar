@@ -234,8 +234,13 @@ fn fragment_src(c: &Compiled, mesh: bool) -> String {
             "    return vec4<f32>(c.rgb, clamp(c.a, 0.0, 1.0));\n".to_string()
         }
     };
+    let distortion = if c.distortion {
+        format!("\n@fragment fn fs_distortion(i: VOut) -> @location(0) vec4<f32> {{\n    var m: MatIn;\n    m.uv = i.uv; m.uv2 = i.uv2; m.interp = i.interp; m.vcol = i.col;\n    m.pixel_w = i.w; m.scene_w = {scene}; m.screen = i.pos.xy / vec2<f32>(u.vw, u.vh); m.ndv = i.ndv;\n    return material_distortion(m);\n}}\n")
+    } else {
+        String::new()
+    };
     format!(
-        "{}\n@fragment fn fs(i: VOut) -> @location(0) vec4<f32> {{\n    var m: MatIn;\n    m.uv = i.uv; m.uv2 = i.uv2; m.interp = i.interp; m.vcol = i.col;\n    m.pixel_w = i.w; m.scene_w = {scene}; m.screen = i.pos.xy / vec2<f32>(u.vw, u.vh); m.ndv = i.ndv;{lit_in}\n    let c = material(m);\n{tail}}}\n",
+        "{}\n@fragment fn fs(i: VOut) -> @location(0) vec4<f32> {{\n    var m: MatIn;\n    m.uv = i.uv; m.uv2 = i.uv2; m.interp = i.interp; m.vcol = i.col;\n    m.pixel_w = i.w; m.scene_w = {scene}; m.screen = i.pos.xy / vec2<f32>(u.vw, u.vh); m.ndv = i.ndv;{lit_in}\n    let c = material(m);\n{tail}}}\n{distortion}",
         c.wgsl
     )
 }

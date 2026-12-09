@@ -67,6 +67,8 @@ REXCVAR_DEFINE_DOUBLE(ambient_occlusion_strength, 3.0, "bots/Display", "Ambient 
 REXCVAR_DEFINE_BOOL(high_character_shadows, false, "bots/Display", "Higher quality character self-shadowing with the new renderer");
 REXCVAR_DEFINE_BOOL(bloom, true, "bots/Display", "Glow around bright parts of the scene with the new renderer");
 REXCVAR_DEFINE_BOOL(depth_of_field, true, "bots/Display", "The game's focus blur with the new renderer");
+REXCVAR_DEFINE_BOOL(distortion, true, "bots/Display",
+                    "Water refraction, heat haze and blast shimmer with the new renderer (applies at the next start)");
 REXCVAR_DEFINE_BOOL(pause_blur, true, "bots/Display", "Blur the game behind the pause menu (new renderer)");
 
 namespace bots::setup {

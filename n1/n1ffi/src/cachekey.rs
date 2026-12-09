@@ -41,9 +41,24 @@ pub fn env_fingerprint<I: IntoIterator<Item = (String, String)>>(vars: I) -> u64
     fnv(text.as_bytes())
 }
 
-/// `env_fingerprint` of this process (`vars_os`: `vars` panics on a variable that isn't valid Unicode).
+/// The launcher settings that act like a `BOTS_N1_*` variable, named as that variable (so they reach the fingerprint
+/// the same way): the Distortion setting off is `BOTS_N1_DISTORTION=0` plus `BOTS_N1_DEST_COLOR=0`. Settings left on
+/// add nothing, so the fingerprint of a default run does not change.
+pub fn setting_vars(distortion_on: bool) -> Vec<(String, String)> {
+    if distortion_on {
+        return Vec::new();
+    }
+    vec![("BOTS_N1_DISTORTION".to_string(), "0".to_string()), ("BOTS_N1_DEST_COLOR".to_string(), "0".to_string())]
+}
+
+/// `env_fingerprint` of this process (`vars_os`: `vars` panics on a variable that isn't valid Unicode) and of the
+/// launcher settings above.
 pub fn process_env_fingerprint() -> u64 {
-    env_fingerprint(std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
+    env_fingerprint(
+        std::env::vars_os()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+            .chain(setting_vars(crate::vkr::distortion::setting_on())),
+    )
 }
 
 /// Hash of a sequence of generated texts (order and boundaries count).
@@ -56,7 +71,7 @@ pub fn texts_fingerprint<I: IntoIterator<Item = String>>(texts: I) -> u64 {
 }
 
 fn probe_material(body: &str) -> Compiled {
-    Compiled { body: body.to_string(), params: Vec::new(), ntex: 0, key: "probe".to_string(), has_normal: false, unsupported: Vec::new(), soft: false }
+    Compiled { body: body.to_string(), params: Vec::new(), ntex: 0, key: "probe".to_string(), has_normal: false, unsupported: Vec::new(), soft: false, dest: false, distortion: false }
 }
 
 /// The scene probes: a stand-in material (plain, and one that reads the scene depth) under the base flags and each
@@ -79,7 +94,12 @@ pub fn scene_probe_texts(gen_text: &dyn Fn(&Compiled, ShaderFlags, bool) -> Stri
     ];
     let plain = probe_material("fn eval_material(fi: FragIn) -> MatOut {\n    var o: MatOut;\n    return o;\n}\n");
     let soft = probe_material("fn eval_material(fi: FragIn) -> MatOut {\n    var o: MatOut;\n    let w = fi.scene_w;\n    return o;\n}\n");
+    let dest = Compiled {
+        dest: true,
+        ..probe_material("fn eval_material(fi: FragIn) -> MatOut {\n    var o: MatOut;\n    o.emissive = fi.dest_color.rgb;\n    return o;\n}\n")
+    };
     let mut out = Vec::new();
+    out.push(gen_text(&dest, ShaderFlags { translucent: true, ..base }, false));
     for f in flags {
         for ss in [false, true] {
             out.push(gen_text(&plain, f, ss));
@@ -88,6 +108,11 @@ pub fn scene_probe_texts(gen_text: &dyn Fn(&Compiled, ShaderFlags, bool) -> Stri
     for ss in [false, true] {
         out.push(gen_text(&soft, base, ss));
     }
+    let distortion = Compiled {
+        distortion: true,
+        ..probe_material("fn eval_material(fi: FragIn) -> MatOut { var o: MatOut; o.distortion = vec2<f32>(1.0); return o; }")
+    };
+    out.push(gen_text(&distortion, ShaderFlags { translucent: true, ..base }, false));
     out
 }
 
@@ -95,7 +120,7 @@ pub fn scene_probe_texts(gen_text: &dyn Fn(&Compiled, ShaderFlags, bool) -> Stri
 pub fn particle_probe_texts() -> Vec<String> {
     let mut out = Vec::new();
     for mesh in [false, true] {
-        for (soft, dest) in [(false, false), (true, false), (false, true)] {
+        for (soft, dest, distortion) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
             let c = matprog::Compiled {
                 blend: matprog::Blend::Translucent,
                 two_sided: false,
@@ -104,6 +129,7 @@ pub fn particle_probe_texts() -> Vec<String> {
                 wgsl: "return vec4<f32>(1.0);".to_string(),
                 soft,
                 dest,
+                distortion,
                 unknown: Vec::new(),
             };
             out.push(shaders::particle_source(&c, mesh));
@@ -132,6 +158,17 @@ mod tests {
 
     fn vars(v: &[(&str, &str)]) -> Vec<(String, String)> {
         v.iter().map(|(k, x)| (k.to_string(), x.to_string())).collect()
+    }
+
+    #[test]
+    fn the_distortion_setting_off_keys_like_its_variables() {
+        let on = env_fingerprint(vars(&[("BOTS_N1_GPU_PROF", "1")]).into_iter().chain(setting_vars(true)));
+        // Default on: nothing is added.
+        assert_eq!(on, env_fingerprint(vars(&[])));
+        let off = env_fingerprint(setting_vars(false));
+        assert_ne!(on, off);
+        // Off by the setting and off by the two variables are the same shaders, and keyed the same.
+        assert_eq!(off, env_fingerprint(vars(&[("BOTS_N1_DISTORTION", "0"), ("BOTS_N1_DEST_COLOR", "0")])));
     }
 
     #[test]

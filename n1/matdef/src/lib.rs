@@ -50,6 +50,8 @@ pub enum Node {
     /// units of what is already drawn behind it (a soft edge where a light-shaft card meets a wall or the floor).
     /// Reads the scene depth, so the draw goes in the pass that has it bound.
     SoftAlpha { alpha: Option<u32>, bias: Option<u32>, scale: f32 },
+    /// DestColor samples the resolved scene at the current screen pixel.
+    DestColor,
     If { a: u32, b: u32, gt: u32, eq: u32, lt: u32 },
     /// Unsupported expression, evaluated as a constant (named for the coverage report).
     Unsup { class: String },
@@ -112,6 +114,7 @@ pub struct MatDef {
     pub emissive: Option<u32>,
     pub opacity: Option<u32>,
     pub opacity_mask: Option<u32>,
+    pub distortion: Option<u32>,
     /// Constants for unconnected inputs.
     pub diffuse_const: Option<[f32; 4]>,
     pub spec_power_const: Option<f32>,

@@ -18,6 +18,7 @@ namespace {
 struct ViewInfo {
   VkFormat format = VK_FORMAT_UNDEFINED;
   VkImage image = VK_NULL_HANDLE;
+  VkImageSubresourceRange range{};
 };
 
 struct Shim {
@@ -31,6 +32,7 @@ struct Shim {
   PFN_vkDestroyFramebuffer destroy_framebuffer = nullptr;
   PFN_vkCmdBeginRenderPass2 cmd_begin_render_pass2 = nullptr;
   PFN_vkCmdEndRenderPass2 cmd_end_render_pass2 = nullptr;
+  PFN_vkCmdPipelineBarrier cmd_pipeline_barrier = nullptr;
   PFN_vkCreateGraphicsPipelines create_graphics_pipelines = nullptr;
   PFN_vkCreateImageView create_image_view = nullptr;
   PFN_vkDestroyImageView destroy_image_view = nullptr;
@@ -45,6 +47,7 @@ struct Shim {
   bool keep_color_export = false;
   unsigned long long kept_exports = 0;
   std::unordered_map<VkImageView, ViewInfo> views;
+  std::unordered_map<VkCommandBuffer, VkImageMemoryBarrier> depth_stores;
   std::unordered_map<VkImage, VkSampleCountFlagBits> samples;
   std::map<std::string, VkRenderPass> passes;                       // key bytes -> render pass
   std::map<std::string, VkFramebuffer> framebuffers;                // key bytes -> framebuffer
@@ -250,7 +253,7 @@ VKAPI_ATTR VkResult VKAPI_CALL ShimCreateImageView(VkDevice device, const VkImag
   const VkResult r = s.create_image_view(device, info, alloc, view);
   if (r == VK_SUCCESS) {
     std::lock_guard<std::mutex> lock(s.mutex);
-    s.views[*view] = {info->format, info->image};
+    s.views[*view] = {info->format, info->image, info->subresourceRange};
   }
   return r;
 }
@@ -358,6 +361,11 @@ VKAPI_ATTR VkResult VKAPI_CALL ShimCreateGraphicsPipelines(VkDevice device, VkPi
   return result;
 }
 
+constexpr VkPipelineStageFlags kDepthStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+constexpr VkAccessFlags kDepthAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
 VKAPI_ATTR void VKAPI_CALL ShimCmdBeginRendering(VkCommandBuffer cmd, const VkRenderingInfo* info) {
   Shim& s = *g_shim;
   if ((info->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT)) || info->viewMask) {
@@ -372,7 +380,7 @@ VKAPI_ATTR void VKAPI_CALL ShimCmdBeginRendering(VkCommandBuffer cmd, const VkRe
   std::vector<VkImageView> resolve_views;
   uint32_t area_w = info->renderArea.offset.x + info->renderArea.extent.width;
   uint32_t area_h = info->renderArea.offset.y + info->renderArea.extent.height;
-  auto lookup = [&](VkImageView v, VkFormat& format, VkSampleCountFlagBits& samples) {
+  auto lookup = [&](VkImageView v, VkFormat& format, VkSampleCountFlagBits& samples, ViewInfo* view = nullptr) {
     std::lock_guard<std::mutex> lock(s.mutex);
     const auto it = s.views.find(v);
     if (it == s.views.end()) {
@@ -386,6 +394,7 @@ VKAPI_ATTR void VKAPI_CALL ShimCmdBeginRendering(VkCommandBuffer cmd, const VkRe
     }
     format = it->second.format;
     samples = SamplesOfView(s, v);
+    if (view) *view = it->second;
   };
   for (uint32_t i = 0; i < info->colorAttachmentCount; ++i) {
     const VkRenderingAttachmentInfo& a = info->pColorAttachments[i];
@@ -406,9 +415,11 @@ VKAPI_ATTR void VKAPI_CALL ShimCmdBeginRendering(VkCommandBuffer cmd, const VkRe
   const VkRenderingAttachmentInfo* st = info->pStencilAttachment;
   Att depth;
   VkImageView depth_view = VK_NULL_HANDLE;
+  VkImageMemoryBarrier depth_store{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
   if ((d && d->imageView) || (st && st->imageView)) {
     depth_view = d && d->imageView ? d->imageView : st->imageView;
-    lookup(depth_view, depth.format, depth.samples);
+    ViewInfo view_info;
+    lookup(depth_view, depth.format, depth.samples, &view_info);
     depth.layout = d && d->imageView ? d->imageLayout : st->imageLayout;
     const bool has_d = HasDepth(depth.format), has_s = HasStencil(depth.format);
     // An aspect the pass doesn't name is kept as it is (loaded and stored), like dynamic rendering leaves it alone.
@@ -419,6 +430,17 @@ VKAPI_ATTR void VKAPI_CALL ShimCmdBeginRendering(VkCommandBuffer cmd, const VkRe
     if (has_s) {
       depth.stencil_load = st && st->imageView ? st->loadOp : VK_ATTACHMENT_LOAD_OP_LOAD;
       depth.stencil_store = st && st->imageView ? st->storeOp : VK_ATTACHMENT_STORE_OP_STORE;
+    }
+    if (view_info.image &&
+        (depth.store == VK_ATTACHMENT_STORE_OP_NONE || depth.stencil_store == VK_ATTACHMENT_STORE_OP_NONE)) {
+      depth_store.image = view_info.image;
+      depth_store.oldLayout = depth_store.newLayout = PassLayout(depth.layout);
+      depth_store.srcQueueFamilyIndex = depth_store.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      depth_store.subresourceRange = view_info.range;
+      depth_store.subresourceRange.layerCount = std::max(1u, info->layerCount);
+      // A store on a packed image can touch both aspects.
+      depth_store.subresourceRange.aspectMask = (has_d ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
+                                                (has_s ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
     }
     if (d && d->imageView && d->resolveMode != VK_RESOLVE_MODE_NONE && d->resolveImageView) {
       VkSampleCountFlagBits unused;
@@ -497,12 +519,35 @@ VKAPI_ATTR void VKAPI_CALL ShimCmdBeginRendering(VkCommandBuffer cmd, const VkRe
   bi.clearValueCount = uint32_t(clears.size());
   bi.pClearValues = clears.data();
   const VkSubpassBeginInfo sb{VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO, nullptr, VK_SUBPASS_CONTENTS_INLINE};
+  if (depth_store.image) {
+    // Mapping NONE to STORE adds a late depth write. Order it after the caller's read-only layout
+    // transition and earlier depth access, then make the store visible after ending the pass.
+    depth_store.srcAccessMask = kDepthAccess | VK_ACCESS_SHADER_READ_BIT;
+    depth_store.dstAccessMask = kDepthAccess;
+    s.cmd_pipeline_barrier(cmd, kDepthStages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, kDepthStages,
+                           0, 0, nullptr, 0, nullptr, 1, &depth_store);
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.depth_stores[cmd] = depth_store;
+  }
   s.cmd_begin_render_pass2(cmd, &bi, &sb);
 }
 
 VKAPI_ATTR void VKAPI_CALL ShimCmdEndRendering(VkCommandBuffer cmd) {
+  Shim& s = *g_shim;
   const VkSubpassEndInfo se{VK_STRUCTURE_TYPE_SUBPASS_END_INFO};
-  g_shim->cmd_end_render_pass2(cmd, &se);
+  s.cmd_end_render_pass2(cmd, &se);
+  VkImageMemoryBarrier depth_store{};
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (auto store = s.depth_stores.extract(cmd); store) depth_store = store.mapped();
+  }
+  if (depth_store.image) {
+    depth_store.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    depth_store.dstAccessMask = kDepthAccess | VK_ACCESS_SHADER_READ_BIT;
+    s.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                           kDepthStages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                           0, 0, nullptr, 0, nullptr, 1, &depth_store);
+  }
 }
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL ShimGetDeviceProcAddr(VkDevice device, const char* name) {
@@ -543,6 +588,7 @@ bool DrShim::Install(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkDevi
                   load(s->destroy_framebuffer, "vkDestroyFramebuffer") &&
                   load(s->cmd_begin_render_pass2, "vkCmdBeginRenderPass2", "vkCmdBeginRenderPass2KHR") &&
                   load(s->cmd_end_render_pass2, "vkCmdEndRenderPass2", "vkCmdEndRenderPass2KHR") &&
+                  load(s->cmd_pipeline_barrier, "vkCmdPipelineBarrier") &&
                   load(s->create_graphics_pipelines, "vkCreateGraphicsPipelines") &&
                   load(s->create_image_view, "vkCreateImageView") && load(s->destroy_image_view, "vkDestroyImageView") &&
                   load(s->create_image, "vkCreateImage") && load(s->destroy_image, "vkDestroyImage");

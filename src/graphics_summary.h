@@ -68,6 +68,7 @@ struct GraphicsApplied {
   bool present_mode_from_launch = false;  // a vulkan_allow_present_mode_* flag or environment value decides, not the setting
   bool fps_counter = false;
   bool pause_blur_setting = true;
+  bool distortion = true;  // the `distortion` setting (it applies at the next start)
   // HDR.
   bool hdr_requested = false;  // the `vulkan_hdr` setting as the player left it (before the pre-1.0 renderer forces it off)
   bool hdr_active = false;     // the game's output really is HDR (FP16 scRGB)
@@ -214,6 +215,7 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"present_vsync", PresentText(g)},
       {"fps_counter", OnOff(g.fps_counter)},
       {"pause_blur", PauseBlurText(g)},
+      {"distortion", g.n1_active ? OnOff(g.distortion) : "original"},
       {"fullscreen", OnOff(g.fullscreen)},
       {"motion_blur", OnOff(g.motion_blur)},
       {"weapon_kick", WeaponKickText(g)},

@@ -31,6 +31,7 @@ pub struct Compiled {
     pub soft: bool,
     /// Reads the scene colour behind the pixel (DestColor): the renderer must bind a copy of the scene target.
     pub dest: bool,
+    pub distortion: bool,
     pub unknown: Vec<String>,
 }
 
@@ -99,9 +100,17 @@ pub fn max_tex() -> usize {
 }
 
 /// DestColor needs the scene copy; `BOTS_N1_DEST_COLOR=0` leaves it on the unknown-expression fallback.
+/// The launcher's Distortion setting does the same (`set_dest_setting`, before any material is compiled).
 pub fn dest_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("BOTS_N1_DEST_COLOR").map_or(true, |v| v != "0"))
+    DEST_SETTING.load(std::sync::atomic::Ordering::Relaxed)
+        && *ON.get_or_init(|| std::env::var("BOTS_N1_DEST_COLOR").map_or(true, |v| v != "0"))
+}
+
+static DEST_SETTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_dest_setting(on: bool) {
+    DEST_SETTING.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn flt(x: f64) -> String {
@@ -489,7 +498,29 @@ pub fn compile_with(mat: &Value, tex_info: &dyn Fn(&str) -> TexInfo) -> Compiled
     let mut wgsl = String::from("fn material(i: MatIn) -> vec4<f32> {\n");
     wgsl.push_str(&cg.out);
     wgsl.push_str(&format!("    return vec4<f32>({rgb}, {a});\n}}\n"));
-    Compiled { blend, two_sided, clip, textures: cg.textures, wgsl, soft: cg.soft, dest: cg.dest, unknown: cg.unknown }
+    let distortion = if props["bUsesDistortion"].as_bool() == Some(true)
+        && props["bUseOneLayerDistortion"].as_bool() != Some(true)
+    {
+        // Reuse the texture slots but only emit the expressions the offset shader needs.
+        cg.out.clear();
+        cg.memo.clear();
+        let mask = (blend == Blend::Masked).then(|| root(&mut cg, "OpacityMask")).flatten();
+        if let Some((r, w)) = root(&mut cg, "Distortion") {
+            let offset = if w == 1 { format!("vec2<f32>({r}.x)") } else { format!("{r}.xy") };
+            wgsl.push_str("fn material_distortion(i: MatIn) -> vec4<f32> {\n");
+            wgsl.push_str(&cg.out);
+            if let Some((r, _)) = mask {
+                wgsl.push_str(&format!("    if ({r}.x < {clip:?}) {{ discard; }}\n"));
+            }
+            wgsl.push_str(&format!("    let offset = {offset} * (4.0 / 255.0);\n    return vec4<f32>(max(offset, vec2<f32>(0.0)), max(-offset, vec2<f32>(0.0)));\n}}\n"));
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    Compiled { blend, two_sided, clip, textures: cg.textures, wgsl, soft: cg.soft, dest: cg.dest, distortion, unknown: cg.unknown }
 }
 
 /// Compile every material in the assets (parents are followed for instances).

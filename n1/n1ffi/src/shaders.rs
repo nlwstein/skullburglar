@@ -468,6 +468,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn distortion_entry_compiles_for_scene_and_particles() {
+        let offset = Node::Const { v: [0.05, -0.03, 0.0, 0.0], n: 2 };
+        let def = MatDef { nodes: vec![offset], distortion: Some(0), ..Default::default() };
+        let c = matdef::codegen::compile(&def, &[]);
+        let f = ShaderFlags::new(true, false, true, 333);
+        let scene = spirv(&scene_source_ab(&c, f, false, false)).unwrap();
+        assert!(entry_points(&scene).iter().any(|(_, n, _)| n == "fs_distortion"));
+
+        let mat = serde_json::json!({
+            "props": {"bUsesDistortion": true, "BlendMode": "BLEND_Masked", "Distortion": {"Expression": {"obj": 1}}},
+            "expressions": {"1": {"class": "MaterialExpressionConstant2Vector", "props": {"R": 0.05, "G": -0.03}}}
+        });
+        let c = scenefmt::particles::matprog::compile(&mat);
+        for mesh in [false, true] {
+            let particle = spirv(&particle_source(&c, mesh)).unwrap();
+            assert!(entry_points(&particle).iter().any(|(_, n, _)| n == "fs_distortion"));
+        }
+    }
+
     /// Same-frame A/B (`ab.rs`): with the hooks in, the scene and post shaders must still compile (a push constant read in
     /// the fragment stage), and with them out the text carries no trace of them.
     #[test]
