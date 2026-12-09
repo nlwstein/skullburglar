@@ -160,9 +160,9 @@ pub struct MaterialAsset {
 /// then directional vertex light, then the legacy single colour).
 #[derive(Clone, Debug)]
 pub enum ComponentLight {
-    /// B-399: a level-placed static mesh actor whose component has no baked light at all (lightmap type 0). The port lights
-    /// it with the level's sun and the skies as it does a dynamic object, but the sun reaches it whether or not the sun
-    /// reaches dynamic objects (CarParkBuilding00's `C1StaticMeshActor_6` in chapter 32215).
+    /// B-399: a level-placed static mesh actor whose component has no baked light at all (lightmap type 0). The port
+    /// lights it with the skies and adds the sun when its lighting channels overlap, even if that sun doesn't reach
+    /// dynamic objects (CarParkBuilding00's `C1StaticMeshActor_6` in chapter 32215).
     Unbaked,
     /// Per-vertex linear colour.
     Legacy(Vec<[f32; 3]>),
@@ -1047,7 +1047,10 @@ impl AssetDb {
                 ComponentLight::Dir { words, scale: sc }
             } else if let Some(v) = pl.vertex_light {
                 ComponentLight::Legacy(v)
-            } else if pl.lightmap_kind == 0 && pl.actor_class.ends_with("StaticMeshActor") {
+            } else if pl.lightmap_kind == 0
+                && (pl.actor_class.ends_with("StaticMeshActor") || pl.actor_class.ends_with("InterpActor"))
+            {
+                // InterpActors can have lightmaps, but some movers have none.
                 ComponentLight::Unbaked
             } else {
                 continue;
@@ -1477,7 +1480,7 @@ fn decode_tree_lights(b: &[u8]) -> Result<HashMap<String, Arc<TreeLight>>> {
     Ok(out)
 }
 
-const LIGHT2_MAGIC: u32 = 0x5447_4C34; // "TGL4": includes cooked shadow masks
+const LIGHT2_MAGIC: u32 = 0x5447_4C35; // "TGL5": cooked shadow masks and unbaked InterpActors
 
 fn encode_light_full(lighting: &LevelLighting) -> Vec<u8> {
     let m = &lighting.baked;

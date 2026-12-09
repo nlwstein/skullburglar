@@ -1294,13 +1294,11 @@ impl Resolver {
                 mat_count = mat_count.max(self.apply_live(r, inst.mesh, off, &live, &mut out_o));
             }
             out_i.push(Instance {
-                transform: inst.transform,
                 mesh,
                 light,
                 mat_offset: off,
                 mat_count,
-                env: inst.env,
-                scene_info: inst.scene_info,
+                ..*inst
             });
         }
         self.out_instances = out_i;

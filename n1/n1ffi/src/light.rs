@@ -564,8 +564,8 @@ pub struct Knobs {
     /// (the sky subset and the sun's `N.L`), as the port's base pass does, instead of the all-skies hemisphere + sun.
     /// `BOTS_N1_DYNSKY=0` restores the old lighting.
     pub dyn_sky: bool,
-    /// B-399: a level-placed static mesh with no baked light gets the sun whether or not it reaches dynamic objects (as the
-    /// port does). `BOTS_N1_UNBAKED=0` keeps the 1.15.0 lighting for them.
+    /// B-399: unbaked level static meshes get the sun when their lighting channels overlap.
+    /// `BOTS_N1_UNBAKED=0` keeps the 1.15.0 lighting for them.
     pub unbaked: bool,
     /// Clamp mesh particles' instance colour rgb to 1 like the original's 8-bit colour (B-246). `BOTS_N1_MESH_VCOL_CLAMP=0` off.
     pub mesh_vcol_clamp: bool,
@@ -700,6 +700,8 @@ pub struct Lighting {
     pub env: Env,
     /// B-249: `env` with the sun, fill and sky colours in the other mode (`debug_bits` bit 11 swaps it in).
     pub env_alt: Env,
+    pub sun_channels: u32,
+    sun_guid: [u32; 4],
     pub base_post: PostParams,
     pub post: PostParams,
     pub dyn_frame: DynFrame,
@@ -781,6 +783,8 @@ impl Lighting {
         Lighting {
             env: base_env.clone(),
             env_alt: base_env.clone(),
+            sun_channels: u32::MAX,
+            sun_guid: [0; 4],
             base_env,
             post: base_post.clone(),
             base_post,
@@ -806,14 +810,26 @@ impl Lighting {
         }
     }
 
-    pub(crate) fn unmasked_ids(&self, receiver: u32) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn is_fill(&self, id: usize) -> bool {
+        id.checked_sub(self.dyn_frame.lights.len()).and_then(|i| self.extra_lights.get(i))
+            .is_some_and(|light| light[12] == lightfeed::pack::DIRECTIONAL)
+    }
+
+    pub(crate) fn unmasked_ids(&self, receiver: u32, guest_sky: bool) -> impl Iterator<Item = usize> + '_ {
         self.unmasked_lights.get(&receiver).into_iter().flatten()
             .filter_map(|guid| self.level_light_ids.get(guid).map(|&id| id as usize))
-            .filter(|&id| id >= self.dyn_frame.lights.len())
+            .filter(move |&id| id >= self.dyn_frame.lights.len() && (guest_sky || !self.is_fill(id)))
+    }
+
+    pub(crate) fn receives_sun(&self, receiver: u32) -> bool {
+        self.sun_guid != [0; 4]
+            && self.unmasked_lights.get(&receiver).is_some_and(|lights| lights.contains(&self.sun_guid))
     }
 
     pub fn set_feed(&mut self, fr: &lightfeed::Frame, k: &Knobs) {
         self.env = Env::from_feed(fr, &self.base_env, k.sky_gamma);
+        self.sun_channels = fr.sun.as_ref().map_or(u32::MAX, |sun| sun.channels);
+        self.sun_guid = fr.sun.as_ref().map_or([0; 4], |sun| sun.guid);
         // B-249 debug A/B (`n1_set_debug_bits` bit 11): the sun, fills and sky in the other colour mode.
         self.env_alt = Env::from_feed(fr, &self.base_env, !k.sky_gamma);
         self.post = self.base_post.clone().with_feed(&fr.post);
@@ -842,7 +858,9 @@ impl Lighting {
         if k.dyn_lights {
             // GetInteraction looks up the cooked mask by LightGuid. CastShadows controls
             // projected shadows and isn't part of that lookup.
-            for l in fr.dynamic.iter().filter(|l| l.guid != [0; 4]) {
+            // The guest's unmasked draw list already checks lighting channels and convex volumes.
+            // Per-primitive skies don't include the fallback ambient fill, so give those draws their own directions.
+            for l in fr.dynamic.iter().chain(&fr.fills).filter(|l| l.guid != [0; 4]) {
                 if let Some(i) = self.dyn_frame.light_guids.iter().position(|g| *g == l.guid) {
                     self.level_light_ids.insert(l.guid, i as u32);
                 } else if !self.level_light_ids.contains_key(&l.guid) {

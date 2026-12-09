@@ -50,6 +50,16 @@ int main() {
       if (!launcher.count(key)) std::fprintf(stderr, "summary field that is not a launcher graphics setting: %s\n", key.c_str()), ++failures;
   }
 
+  // Vertex lighting highlights: the setting as asked (it applies at the next start); the pre-1.0 renderer has none.
+  {
+    GraphicsApplied g;
+    CHECK(FormatGraphicsSummary(g).find("vertex_specular=on; ") != std::string::npos);
+    g.vertex_specular = false;
+    CHECK(FormatGraphicsSummary(g).find("vertex_specular=off; ") != std::string::npos);
+    g.n1_active = false;
+    CHECK(FormatGraphicsSummary(g).find("vertex_specular=original; ") != std::string::npos);
+  }
+
   // Aspect ratio: 16:10 gives an 800-line back buffer.
   {
     GraphicsApplied g;

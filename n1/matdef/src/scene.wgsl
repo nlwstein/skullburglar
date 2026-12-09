@@ -9,7 +9,12 @@ struct Instance {
     flags: u32,           // 0 none (dynamic), 1 directional vertex light, 2 texture lightmap
     p1: u32,
     p2: u32,
-    sc0: vec4<f32>,       // RGB scale per light coefficient (vertex light or lightmap)
+    // sc0.w records whether the fallback sun can light this mesh.
+    // 0 uses regular lighting.
+    // Unbaked meshes use 1 when the channels and light volumes admit the sun, even if it doesn't reach
+    // dynamic objects in general, or 2 to drop its diff & spec light.
+    sc0: vec4<f32>,       // RGB scale per light coefficient (vertex light or lightmap), or upper sky for an unbaked mesh
+    // sc1.w is 1 when sc0.rgb and sc1.rgb carry the upper and lower skies from the mesh's guest scene attachment.
     sc1: vec4<f32>,
     sc2: vec4<f32>,
     lm_xf: vec4<f32>,     // lightmap uv scale and bias
@@ -56,6 +61,7 @@ struct VOut {
     @location(9) {{SCENE_INTERPOLATION}}uv2_lm: vec4<f32>,
     @location(10) {{SCENE_INTERPOLATION}}shadow_uv01: vec4<f32>, // raw lightmap UV, then visibility for maps 0 and 1
     @location(11) {{SCENE_INTERPOLATION}}shadow_234: vec3<f32>,
+    @location(12) {{SCENE_INTERPOLATION}}view_ts: vec3<f32>,
 };
 
 // B-235: Xenos's piecewise-linear gamma-to-linear curve on a raw (UNORM) sample, for textures the original fetches with
@@ -141,6 +147,24 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
     let m3 = mat3x3<f32>(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz);
     o.nrm = normalize(m3 * nrm);
     o.tan = vec4<f32>(normalize(m3 * tan.xyz), tan.w);
+    // Only shaders whose body reads the camera vector compute it; the others skip these cross products and the interpolant.
+    // UE3's local vertex factory applies WorldToLocal to the camera ray before dotting it with the packed
+    // tangent basis. Keep the ray unnormalized until after interpolation. The determinant's magnitude is
+    // constant across the mesh and cancels there, but its sign matters for mirrored transforms.
+    o.view_ts = vec3<f32>(0.0);
+    if (VIEW_TS_ON) {
+        let c0 = cross(m3[1], m3[2]);
+        let det = dot(c0, m3[0]);
+        let ray = g.cam_pos.xyz - wp.xyz;
+        if (det == 0.0) {
+            o.view_ts = vec3<f32>(dot(ray, o.tan.xyz), dot(ray, cross(o.nrm, o.tan.xyz) * tan.w), dot(ray, o.nrm));
+        } else {
+            let local_ray = vec3<f32>(dot(ray, c0), dot(ray, cross(m3[2], m3[0])), dot(ray, cross(m3[0], m3[1]))) * sign(det);
+            // The upload flips tan.w for the Y/Z swizzle. Here the cross product is still in UE3 local space.
+            let binormal = cross(nrm, tan.xyz) * -tan.w;
+            o.view_ts = vec3<f32>(dot(local_ray, tan.xyz), dot(local_ray, binormal), dot(local_ray, nrm));
+        }
+    }
     // Material UV sets 1 and 2 (location 6) are read only by materials that sample them (UV_SETS_ON), so the other
     // draws fetch the same 60 bytes per vertex as before; the lightmap coordinates (location 4) are always read.
     let lm = lm_uv * inst.lm_xf.xy + inst.lm_xf.zw;
@@ -209,12 +233,16 @@ fn rotate_uv(uv: vec2<f32>, center: vec2<f32>, angle: f32) -> vec2<f32> {
     return center + vec2<f32>(d.x * c - d.y * s, d.x * s + d.y * c);
 }
 
-fn dir_light(c0: vec3<f32>, c1: vec3<f32>, c2: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+fn lightmap_basis(v: vec3<f32>) -> vec3<f32> {
     let b0 = vec3<f32>(0.0, 0.81649658, 0.57735027);
     let b1 = vec3<f32>(-0.70710678, -0.40824829, 0.57735027);
     let b2 = vec3<f32>(0.70710678, -0.40824829, 0.57735027);
-    var w = vec3<f32>(max(dot(n, b0), 0.0), max(dot(n, b1), 0.0), max(dot(n, b2), 0.0));
-    w = w * w;
+    return vec3<f32>(dot(v, b0), dot(v, b1), dot(v, b2));
+}
+
+fn dir_light(c0: vec3<f32>, c1: vec3<f32>, c2: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let d = max(lightmap_basis(n), vec3<f32>(0.0));
+    let w = d * d;
     return c0 * w.x + c1 * w.y + c2 * w.z;
 }
 
@@ -225,6 +253,7 @@ fn dyn_light_one(id: u32, wpos: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     let b = dyn_lights[4u * id + 1u];
     let c = dyn_lights[4u * id + 2u];
     let e = dyn_lights[4u * id + 3u];
+    if (e.x == 2.0) { return b.rgb * max(dot(N, -c.xyz), 0.0); }
     var t = point_term(a, b, wpos, N);
     if (e.x > 0.5) {
         let L = normalize(a.xyz - wpos);
@@ -244,6 +273,8 @@ fn dyn_light_spec(id: u32, wpos: vec3<f32>, N: vec3<f32>, V: vec3<f32>, power: f
     let b = dyn_lights[4u * id + 1u];
     let c = dyn_lights[4u * id + 2u];
     let e = dyn_lights[4u * id + 3u];
+    let R = reflect(-V, N);
+    if (e.x == 2.0) { return b.rgb * pow(max(dot(R, -c.xyz), 1e-4), max(power, 1.0)); }
     let d = a.xyz - wpos;
     let x = dot(d, d) * a.w * a.w;
     if (x >= 1.0) { return vec3<f32>(0.0); }
@@ -254,7 +285,6 @@ fn dyn_light_spec(id: u32, wpos: vec3<f32>, N: vec3<f32>, V: vec3<f32>, power: f
         let r = clamp((dot(-L, c.xyz) - c.w) * e.y, 0.0, 1.0);
         att = att * r * r;
     }
-    let R = reflect(-V, N);
     return b.rgb * att * pow(max(dot(R, L), 1e-4), max(power, 1.0));
 }
 
@@ -326,7 +356,7 @@ fn material_input(i: VOut, N: vec3<f32>, T0: vec3<f32>, B: vec3<f32>, V: vec3<f3
     // B-327: PixelDepth is the planar view depth (UE3's ScreenPosition.w); vol_n.w = 0 gives the distance to the eye.
     fi.depth = select(length(g.cam_pos.xyz - i.wpos), fi.view_w, g.vol_n.w > 0.5);
     fi.scene_w = SCENE_W_EXPR;
-    fi.view_ts = vec3<f32>(dot(V, T0), dot(V, B), dot(V, N));
+    fi.view_ts = normalize(i.view_ts);
     // B-189: TemplateBody_Mat and other skin materials bend their normal toward LightVector (a wrap).
     var Lk = g.sun_dir.xyz;
     if (DYN_ON && instances[i.inst].flags == 0u) {
@@ -380,13 +410,14 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     var sun_vis = 1.0;
     // Specular key light: the sun, or the light environment's directional for env-lit objects (N12).
     var key_dir = g.sun_dir.xyz;
-    var key_col = g.sun_col.rgb * g.sun_dir.w;
+    var key_col = g.sun_col.rgb * g.sun_dir.w * select(1.0, 0.0, inst.sc0.w == 2.0);
     var key_env = false;  // B-245: the key light is a light environment's directional
     if (!LM_ON) {
         irr = vec3<f32>(0.55);
     } else if (inst.flags == 1u) {
         irr = dir_light(i.l0, i.l1, i.l2, nts) * g.tune.z;
-        sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0);
+        // Without the vertex specular (the launcher setting off) the sun lobe is lit as it was before it.
+        if (!VTX_SPEC_HL) { sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0); }
     } else if (inst.flags == 2u) {
         let c0 = lm_sample(lm0, i.uv2_lm.zw) * inst.sc0.xyz;
         let c1 = lm_sample(lm1, i.uv2_lm.zw) * inst.sc1.xyz;
@@ -395,15 +426,17 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
         sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0);
     } else {
         let hemi = mix(g.amb_dn.rgb, g.amb_up.rgb, Nw.y * 0.5 + 0.5);
-        irr = hemi + g.sun_col.rgb * g.sun_dir.w * max(dot(Nw, g.sun_dir.xyz), 0.0);
-        if (g.dsky_up.w > 0.5 && (u32(g.amb_up.w) & 64u) != 0u) {
+        irr = hemi + key_col * max(dot(Nw, key_dir), 0.0);
+        let guest_sky = inst.sc1.w == 1.0;
+        if (guest_sky || (g.dsky_up.w > 0.5 && (u32(g.amb_up.w) & 64u) != 0u)) {
             // B-328: the port's base pass for an object with no baked light and no light environment: only the lights that
             // reach dynamic objects. The skies by the squared half-Lambert of the normal against up, plus the sun's N.L
             // when it reaches them (`lightfeed::lightless_irradiance`). The sun's shadow map is not modelled.
             let wu = Nw.y * 0.5 + 0.5;
             let wd = 0.5 - Nw.y * 0.5;
-            irr = wu * wu * g.dsky_up.rgb + wd * wd * g.dsky_dn.rgb
-                + g.sun_col.rgb * g.sun_dir.w * select(g.dsky_dn.w, 1.0, inst.p1 == 1u) * max(dot(Nw, g.sun_dir.xyz), 0.0);
+            irr = wu * wu * select(g.dsky_up.rgb, inst.sc0.rgb, guest_sky)
+                + wd * wd * select(g.dsky_dn.rgb, inst.sc1.rgb, guest_sky)
+                + key_col * select(g.dsky_dn.w, 1.0, inst.sc0.w == 1.0) * max(dot(Nw, key_dir), 0.0);
         }
         if (DYN_ON) {
             let ev = inst_dyn[i.inst].y;
@@ -434,7 +467,9 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
             let id0 = ids & 0xFFu;
             var f1 = fi;
             if (id0 != 0xFFu) {
-                let L1 = normalize(dyn_lights[4u * id0].xyz - i.wpos);
+                let at = 4u * id0;
+                let L1 = select(normalize(dyn_lights[at].xyz - i.wpos), -dyn_lights[at + 2u].xyz,
+                                dyn_lights[at + 3u].x == 2.0);
                 f1.light_ts = vec3<f32>(dot(L1, T0), dot(L1, B), dot(L1, N));
             }
             let m1 = eval_material(f1);
@@ -455,7 +490,8 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
         // Flag bit 0: the port draws the dynamic-light passes after its modulated shadows, so they are not shadowed.
         if ((dflags & 1u) != 0u) { irr_post = irr_post + dyn; } else { irr = irr + dyn; dyn_shadowed = true; }
     }
-    if (g.tune.w > 0.5 && g.tune.w < 1.5) { irr = vec3<f32>(0.55); irr_post = vec3<f32>(0.0); sun_vis = 0.0; }  // debug 1: flat light (materials only)
+    let flat_light = g.tune.w > 0.5 && g.tune.w < 1.5;
+    if (flat_light) { irr = vec3<f32>(0.55); irr_post = vec3<f32>(0.0); }  // debug 1: flat light (materials only)
     // B-189: the port's modulated shadows multiply the scene colour drawn so far (opaque and masked only; translucency
     // comes after them). `shadow_mod` is 1 unless the renderer splices shadows in. B-205: it gets the pixel position
     // too, to skip shadows whose screen rectangle doesn't hold the pixel.
@@ -466,7 +502,13 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     if (g.tune.w > 1.5 && g.tune.w < 2.5) { col = (irr * shm + irr_post) * 0.5; }  // debug 2: the lighting alone (no material)
     if (g.tune.w > 2.5 && g.tune.w < 3.5) { col = Nw * 0.5 + 0.5; }  // debug 3: shading normal (Y-up world)
     if (g.tune.w > 3.5 && g.tune.w < 4.5) { col = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), ff); }  // debug 4: front faces green
-    if (!UNLIT && SPEC_ON) {
+    if (!UNLIT && SPEC_ON && !flat_light && LM_ON && inst.flags == 1u && VTX_SPEC_HL) {
+        // MallExterior_MAT's retail base pass lights the reflection from all three vertex lightmap coefficients.
+        // It projects the tangent reflection on the same basis as diffuse and raises each weight to SpecularPower + 1.
+        let r = reflect(-fi.view_ts, nts);
+        let w = pow(clamp(lightmap_basis(r), vec3<f32>(1e-4), vec3<f32>(1.0)), vec3<f32>(m.spec_power + 1.0));
+        col += m.specular * (i.l0 * w.x + i.l1 * w.y + i.l2 * w.z) * g.tune.z * g.tune.y * shm;
+    } else if (!UNLIT && SPEC_ON && !flat_light) {
         let H = normalize(key_dir + V);
         var sp = pow(max(dot(Nw, H), 0.0), max(m.spec_power, 1.0)) * max(dot(Nw, key_dir), 0.0);
         // B-245 (flag bit 3): a light environment's directional pass in the port (PS 8a36feff, TemplateBody_Mat) is

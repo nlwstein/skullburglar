@@ -63,7 +63,7 @@ struct HybridLight {  // 104 bytes
   uint32_t kind;      // 0 point, 1 spot, 2 directional, 3 spherical harmonic, 4 sky
   uint32_t flags;     // 1 enabled, 2 baked, 4 casts dynamic shadows, 8 lights static, 16 lights dynamic,
                       // 32 CastShadows, 64 LightShadowMode == LightShadow_Modulate, 128 sky light: raw LightColor / 255 in
-                      // pos and raw LowerColor / 255 in axis (B-249)
+                      // pos and raw LowerColor / 255 in axis (B-249), 256 uses light volumes, 512 selected sun
   uint32_t env;       // index in HybridLighting::paths (the owner's DynamicLightEnvironmentComponent) or kHybridNone
   float radius, falloff, inner_deg, outer_deg;
   float pos[3];       // LightToWorld translation (UE3 axes)
@@ -103,6 +103,7 @@ struct HybridLighting {
   bool has_fog_post = false;  // this update carries fog and post (sent only when they change)
   std::vector<HybridLight> lights;
   std::vector<std::array<uint32_t, 4>> light_guids;  // one LightGuid per light, including env lights
+  std::vector<uint32_t> light_channels;
   std::vector<float> sh;
   std::vector<const char*> paths;  // interned, stable
   HybridFog fog = {};
@@ -116,6 +117,7 @@ struct HybridLighting {
     has_fog_post = false;
     lights.clear();
     light_guids.clear();
+    light_channels.clear();
     sh.clear();
     paths.clear();
   }
@@ -135,6 +137,10 @@ struct HybridScene {
     uint32_t mat_offset, mat_count;  // range in `materials` (Materials overrides; null entries keep the mesh's)
     const char* env;      // the owner's DynamicLightEnvironmentComponent path (LightEnvironment), or null
     uint32_t scene_info = 0;
+    uint32_t casts_dynamic_shadow = 1;
+    uint32_t light_channels = ~0u;
+    float sky[2][3]{};    // SceneInfo's upper and lower sky colors
+    uint32_t sun_excluded = 0;  // light volumes or the mesh's cooked IrrelevantLights exclude the sun
   };
   struct Skel {
     float transform[16];  // LocalToWorld
@@ -144,7 +150,10 @@ struct HybridScene {
     float bounds[4];                   // world bounding sphere: centre, radius
     const char* env;                   // DynamicLightEnvironmentComponent path, or null
     uint32_t lod = 0;                  // PredictedLODLevel: SpaceBases holds only this LOD's RequiredBones (B-265)
-    uint32_t flags = 0;                // bots::outline::kSkelOutline: bSpecialHighlight (B-277e)
+    uint32_t scene_info = 0;
+    float sky[2][3]{};                 // SceneInfo's upper and lower sky colors
+    static constexpr uint32_t kCastsDynamicShadow = 1u << 2;
+    uint32_t flags = kCastsDynamicShadow;  // bots::outline::kSkelOutline: bSpecialHighlight (B-277e)
   };
   // One particle emitter instance (sprite or mesh) with its live particles in `particle_rows`: `count` rows of
   // `row_floats` floats from `row_offset`, each [location 3, old_location 3, size 3, rotation, colour 4,

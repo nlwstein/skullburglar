@@ -295,10 +295,13 @@ pub struct SkinInst {
     pub bone_base: u32,
     /// Light environment index (N1 env handle already mapped), or NONE.
     pub env: u32,
+    pub scene_info: u32,
+    pub sky: Option<[[f32; 3]; 2]>,
     /// World bounds, UE3 axes.
     pub bounds: [f32; 4],
     /// B-277(e): draw the enemy outline for this instance.
     pub outline: bool,
+    pub casts_dynamic_shadow: bool,
 }
 
 /// One skinned draw: a section of a skinned mesh (`add_skin_mesh` id) for `SkinFrame::insts[instance]`.
@@ -411,6 +414,7 @@ struct Draw {
     index_count: u32,
     instance: u32,
     depth: f32,
+    casts_shadow: bool,
 }
 
 pub(crate) fn blend_of(b: Blend) -> u8 {
@@ -2364,8 +2368,17 @@ impl Renderer {
                     g.lm_xf = *xf;
                     lm = *set;
                 }
-                // Static instances don't read `p1` (the first bone of a skinned one): 1 = unbaked static mesh.
-                Some(LightInfo::Unbaked) => g.p1 = 1,
+                Some(LightInfo::Unbaked) => {
+                    // Unbaked C1InterpActors match the sun's Dynamic channel, and their bounds fall inside its
+                    // exclusion brush, so direct sunlight is skipped in retail.
+                    let sun = inst.light_channels & self.lighting.sun_channels != 0 && inst.sun_excluded == 0;
+                    g.sc[0][3] = if sun { 1.0 } else { 2.0 };
+                    if inst.scene_info != 0 {
+                        g.sc[0][..3].copy_from_slice(&inst.sky[0]);
+                        g.sc[1][..3].copy_from_slice(&inst.sky[1]);
+                        g.sc[1][3] = 1.0;
+                    }
+                }
                 _ => {}
             }
             if let Some(cached) = self.cached_shadows.get(&inst.light) {
@@ -2374,7 +2387,9 @@ impl Renderer {
                     if vertices.is_some_and(|n| n != mesh.vertex_count as usize) {
                         continue;
                     }
-                    if let Some(&id) = self.lighting.level_light_ids.get(guid) {
+                    if let Some(&id) = self.lighting.level_light_ids.get(guid)
+                        && !self.lighting.is_fill(id as usize)
+                    {
                         let shift = (i % 4) * 8;
                         ids[i / 4] = (ids[i / 4] & !(0xff << shift)) | (id << shift);
                     }
@@ -2389,7 +2404,7 @@ impl Renderer {
             // `fs` only where a cached light can reach (any masked slot at all under the same-frame A/B, whose `litall` A
             // arm evaluates every slot); `fs_nomask` for the rest.
             let masks = if crate::ab::enabled() { g.cached_shadow[1] & 0xff != 0 } else { g.cached_shadow[1] >> 8 != 0 };
-            let has_unmasked = self.lighting.unmasked_ids(inst.scene_info).next().is_some();
+            let has_unmasked = self.lighting.unmasked_ids(inst.scene_info, g.sc[1][3] == 1.0).next().is_some();
             let ii = self.gpu_insts.len() as u32;
             self.gpu_insts.push(g);
             self.spheres.push(([wc[0], wc[2], wc[1]], radius));
@@ -2450,6 +2465,7 @@ impl Renderer {
                     index_count: s.index_count,
                     instance: draw_instance,
                     depth: dist,
+                    casts_shadow: blend == 0 && inst.casts_dynamic_shadow != 0,
                 });
             }
         }
@@ -2460,13 +2476,20 @@ impl Renderer {
             model[5] = 1.0;
             model[10] = 1.0;
             model[15] = 1.0;
+            let mut sc = [[0.0; 4]; 3];
+            if let Some(sky) = si.sky {
+                sc[0][..3].copy_from_slice(&sky[0]);
+                sc[1][..3].copy_from_slice(&sky[1]);
+                sc[0][3] = if self.lighting.receives_sun(si.scene_info) { 1.0 } else { 2.0 };
+                sc[1][3] = 1.0;
+            }
             self.gpu_insts.push(GpuInstance {
                 model,
                 light_base: 0,
                 flags: 0,
                 p1: si.bone_base,
                 p2: 0,
-                sc: [[0.0; 4]; 3],
+                sc,
                 lm_xf: [1.0, 1.0, 0.0, 0.0],
                 cached_shadow: [0; 4],
             });
@@ -2474,20 +2497,22 @@ impl Renderer {
             self.spheres.push(([b[0], b[2], b[1]], b[3]));
             // B-345: in a stylized counter-kill n1 draws, the fighters' environments are empty; they take the kill's lights.
             self.inst_env.push(if self.lighting.merk { NONE } else { si.env });
-            self.inst_receiver.push(0);
+            self.inst_receiver.push(if si.sky.is_some() { si.scene_info } else { 0 });
             self.inst_outline.push(si.outline);
         }
         for d in &skin.draws {
             let Some(mt) = self.materials.get(d.material as usize) else {
                 continue;
             };
-            let b = skin.insts[d.instance as usize].bounds;
+            let inst = &skin.insts[d.instance as usize];
+            let b = inst.bounds;
+            let blend = blend_of(mt.blend);
             let dist = ((b[0] - eye[0]).powi(2) + (b[1] - eye[1]).powi(2) + (b[2] - eye[2]).powi(2))
                 .sqrt();
             self.draws.push(Draw {
                 key: Key {
                     shader: mt.shader,
-                    blend: blend_of(mt.blend),
+                    blend,
                     two_sided: mt.two_sided,
                     mirrored: false,
                     skin: true,
@@ -2501,10 +2526,12 @@ impl Renderer {
                 index_count: d.index_count,
                 instance: skin_base + d.instance,
                 depth: dist,
+                casts_shadow: blend == 0 && inst.casts_dynamic_shadow,
             });
         }
         self.laps.lap("build_insts");
         self.fix_draws(grey);
+        self.prefer_lightmapped_draws();
         self.laps.lap("build_fix_draws");
         // Opaque/masked by state; blended back to front. B-231 experiment (`BOTS_N1_SORT`): 1 = front to back inside
         // each pipeline, 2 = opaque/masked front to back (fewer shaded fragments behind early depth, more binds).
@@ -2528,6 +2555,30 @@ impl Renderer {
         });
         self.debug_filter_draws();
         self.log_draws();
+    }
+
+    /// Some gameplay sublevels carry the same opaque section as the art sublevel, without its lightmap.
+    /// At an exact depth tie retail draws the lightmapped copy over it. Keep that copy when both draws are ready.
+    fn prefer_lightmapped_draws(&mut self) {
+        let opaque = |d: &Draw| d.key.blend == 0 && !d.key.skin;
+        let instances = &self.gpu_insts;
+        let unbaked = |d: &Draw| opaque(d) && instances[d.instance as usize].sc[1][3] == 1.0;
+        let placement = |d: &Draw| (
+            d.mesh, d.mat, d.first_index, d.index_count, instances[d.instance as usize].model.map(f32::to_bits),
+        );
+        let mut copies: HashMap<_, _> = self.draws.iter().filter(|d| unbaked(d))
+            .map(|d| (placement(d), false)).collect();
+        if copies.is_empty() { return; }
+        let mut overlap = false;
+        for d in self.draws.iter().filter(|d| opaque(d) && instances[d.instance as usize].flags == 2) {
+            if let Some(lightmapped) = copies.get_mut(&placement(d)) {
+                *lightmapped = true;
+                overlap = true;
+            }
+        }
+        if overlap {
+            self.draws.retain(|d| !unbaked(d) || copies.get(&placement(d)) != Some(&true));
+        }
     }
 
     /// Debug switches for finding what draws a haze (B-327), for A/B in one running session. Debug bits 22-24
@@ -2702,10 +2753,12 @@ impl Renderer {
         self.laps.lap("sync_light");
 
         // Per-instance light lists and environments.
+        let skin_base = self.gpu_insts.len() - skin.insts.len();
         let dynl = self.knobs.features & 16 != 0;
         let inst_words: Vec<[u32; 2]> = if dynl {
             let env = &self.inst_env;
-            self.lighting.dyn_frame.instance_words(
+            let lighting = &self.lighting;
+            lighting.dyn_frame.instance_words(
                 &self.spheres,
                 |i| (env[i] != NONE).then_some(env[i] as usize),
                 |i, id| {
@@ -2713,8 +2766,9 @@ impl Renderer {
                     let [_, count, low, high] = self.gpu_insts[i].cached_shadow;
                     count != 0 && [low, high].into_iter().flat_map(u32::to_le_bytes).any(|slot| slot as usize == id)
                 },
-                &self.lighting.extra_lights,
-                |i| self.lighting.unmasked_ids(self.inst_receiver[i]),
+                &lighting.extra_lights,
+                |i| lighting.unmasked_ids(self.inst_receiver[i], self.gpu_insts[i].sc[1][3] == 1.0)
+                    .filter(move |&id| i < skin_base || lighting.is_fill(id)),
                 if self.knobs.dyn_lights { self.knobs.listed } else { 0 },
             )
         } else {
@@ -2734,7 +2788,6 @@ impl Renderer {
                         l[0], l[1], l[2], 1.0 / l[3], l[4], l[5], l[6], l[7], l[12]
                     );
                 }
-                let skin_base = self.gpu_insts.len() - skin.insts.len();
                 for (k, si) in skin.insts.iter().enumerate() {
                     let ii = skin_base + k;
                     let (c, r) = self.spheres[ii];
@@ -2772,7 +2825,6 @@ impl Renderer {
         let end_bones = bones_at + skin.bones.len().max(1) as u64 * 64;
         let (rw, rh) = (target.rect.extent.width.max(1), target.rect.extent.height.max(1));
         // B-189: this frame's shadows, after the bones.
-        let skin_base = self.gpu_insts.len() - skin.insts.len();
         // HQ Character Shadows toggled while playing: the 1024 atlas exists only while it is on.
         if self.knobs.shadows {
             let res = shadow::atlas_res(self.knobs.shadow_res, target.high_character_shadows);

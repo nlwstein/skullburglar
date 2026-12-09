@@ -183,6 +183,10 @@ impl Decals {
                     mat_count: 1,
                     env: inst.env,
                     scene_info: 0,
+                    casts_dynamic_shadow: inst.casts_dynamic_shadow,
+                    light_channels: u32::MAX,
+                    sky: [[0.0; 3]; 2],
+                    sun_excluded: 0,
                 });
                 out_o.push(mat);
                 drawn += 1;
@@ -598,7 +602,19 @@ mod tests {
         t[10] = 1.0;
         t[15] = 1.0;
         t[12] = 1000.0;
-        let inst = Instance { transform: t, mesh: 0, light: NONE, mat_offset: 0, mat_count: 0, env: NONE, scene_info: 0 };
+        let inst = Instance {
+            transform: t,
+            mesh: 0,
+            light: NONE,
+            mat_offset: 0,
+            mat_count: 0,
+            env: NONE,
+            scene_info: 0,
+            casts_dynamic_shadow: 1,
+            light_channels: u32::MAX,
+            sky: [[0.0; 3]; 2],
+            sun_excluded: 0,
+        };
         (m, inst)
     }
 

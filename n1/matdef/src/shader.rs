@@ -51,6 +51,11 @@ impl ShaderFlags {
 }
 
 pub fn assemble(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> String {
+    assemble_with(c, f, sample_shading, vertex_specular_on())
+}
+
+/// [`assemble`] with the vertex specular chosen by the caller (the tests build both).
+pub fn assemble_with(c: &Compiled, f: ShaderFlags, sample_shading: bool, vertex_specular: bool) -> String {
     let mut textures = String::new();
     let mut body = String::new();
     for l in c.body.lines() {
@@ -74,6 +79,7 @@ pub fn assemble(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> String {
         ""
     };
     SCENE_WGSL
+        .replace("VTX_SPEC_HL", if vertex_specular { "true" } else { "false" })
         .replace("{{SCENE_INTERPOLATION}}", if sample_shading { "@interpolate(perspective, sample) " } else { "" })
         .replace("{{GLOBALS}}", GLOBALS_WGSL)
         .replace("{{FOG}}", FOG_WGSL)
@@ -92,6 +98,7 @@ pub fn assemble(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> String {
         .replace("{{SHADOW}}", SHADOW_STUB)
         .replace("SHADOW_RX", if f.translucent { "false" } else { "true" })
         .replace("{{BODY}}", &body)
+        .replace("VIEW_TS_ON", if body.contains("fi.view_ts") || (vertex_specular && f.lm && f.spec) { "true" } else { "false" })
         .replace("UV_SETS_ON", if body.contains("fi.uv1") || body.contains("fi.uv2") { "true" } else { "false" })
         .replace("{{DISTORTION_FIELD}}", if c.distortion { "    distortion: vec2<f32>,\n" } else { "" })
         .replace("{{DISTORTION}}", if c.distortion { DISTORTION } else { "" })
@@ -107,4 +114,21 @@ pub fn assemble(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> String {
         .replace("UNLIT", if f.unlit { "true" } else { "false" })
         .replace("CLIP", &format!("{:?}", f.clip as f32 / 1000.0))
         .replace("OPACITY_EXPR", if f.translucent { "clamp(m.opacity, 0.0, 1.0)" } else { "1.0" })
+}
+
+/// The launcher's "Vertex lighting highlights" setting (`n1_set_vertex_specular`, called once before the renderer starts).
+static VERTEX_SPECULAR_SETTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_vertex_specular_setting(on: bool) {
+    VERTEX_SPECULAR_SETTING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Boma's baked vertex specular (the reflection weights of the vertex lightmap, in the base pass) is drawn: the setting
+/// is on and `BOTS_N1_VERTEX_SPECULAR` is not 0. Off gives the picture and the cost of the shader without that term:
+/// the sun lobe as before, no tangent-space camera vector for lightmapped statics that don't read it. It is a constant in
+/// the shader text, so every shader (and the warm-start key, which hashes the text) follows it.
+pub fn vertex_specular_on() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    VERTEX_SPECULAR_SETTING.load(std::sync::atomic::Ordering::Relaxed)
+        && *ENV.get_or_init(|| std::env::var("BOTS_N1_VERTEX_SPECULAR").map_or(true, |v| v != "0"))
 }

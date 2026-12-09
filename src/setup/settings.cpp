@@ -65,6 +65,8 @@ REXCVAR_DEFINE_DOUBLE(vulkan_hdr_saturation, 1.0, "bots/HDR", "Scene saturation"
 REXCVAR_DEFINE_BOOL(ambient_occlusion, false, "bots/Display", "Soft contact shading with the new renderer");
 REXCVAR_DEFINE_DOUBLE(ambient_occlusion_strength, 3.0, "bots/Display", "Ambient occlusion strength");
 REXCVAR_DEFINE_BOOL(high_character_shadows, false, "bots/Display", "Higher quality character self-shadowing with the new renderer");
+REXCVAR_DEFINE_BOOL(vertex_specular, true, "bots/Display",
+                    "Highlights baked into vertex-lit surfaces with the new renderer (applies at the next start)");
 REXCVAR_DEFINE_BOOL(bloom, true, "bots/Display", "Glow around bright parts of the scene with the new renderer");
 REXCVAR_DEFINE_BOOL(depth_of_field, true, "bots/Display", "The game's focus blur with the new renderer");
 REXCVAR_DEFINE_BOOL(distortion, true, "bots/Display",

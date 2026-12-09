@@ -14,7 +14,8 @@ use std::ffi::{CStr, c_char};
 /// 2 (B-205): `FeedLight` carries the shadow light's fields (104 bytes, was 80).
 /// 3 (B-266): `FeedBin::params`, the post materials' live scalar parameters. A version 2 feed still decodes (no params).
 /// 4: light GUIDs for joining live lights with their cooked static shadow maps.
-pub const VERSION: u32 = 4;
+/// 5: per-light channel masks for unbaked static meshes.
+pub const VERSION: u32 = 5;
 /// The oldest version `decode` reads.
 pub const MIN_VERSION: u32 = 2;
 pub const NONE: u32 = u32::MAX;
@@ -44,6 +45,7 @@ pub const LF_MODULATED: u32 = 64;
 pub const LF_SKY_RAW: u32 = 128;
 /// B-328: `bUseVolumes` (a sky light limited to its light volumes).
 pub const LF_USE_VOLUMES: u32 = 256;
+pub const LF_SUN: u32 = 512;
 
 // `FeedPost::flags`
 pub const PF_UBER: u32 = 1;
@@ -194,6 +196,7 @@ pub struct FeedBin {
     base: FeedBinV2,
     params: *const FeedParam,     // version 3
     light_guids: *const [u32; 4], // version 4
+    light_channels: *const u32,   // version 5
 }
 
 const _: () = {
@@ -327,6 +330,11 @@ pub unsafe fn decode(feed: *const FeedBin) -> Result<Decoded, String> {
     } else {
         &[]
     };
+    let channels = if version >= 5 {
+        arr(unsafe { std::ptr::addr_of!((*feed).light_channels).read() }, b.light_count)
+    } else {
+        &[]
+    };
     let paths: Vec<String> = arr(b.paths, b.path_count)
         .iter()
         .map(|&p| if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() })
@@ -362,6 +370,7 @@ pub unsafe fn decode(feed: *const FeedBin) -> Result<Decoded, String> {
             kind,
             name: String::new(),
             guid: guids.get(i).copied().unwrap_or_default(),
+            channels: channels.get(i).copied().unwrap_or(u32::MAX),
             env: if l.env == NONE { None } else { path(l.env) },
             enabled: l.flags & LF_ENABLED != 0,
             color: l.color,
@@ -373,6 +382,7 @@ pub unsafe fn decode(feed: *const FeedBin) -> Result<Decoded, String> {
             outer_deg: l.outer_deg,
             baked: l.flags & LF_BAKED != 0,
             cast_dynamic_shadows: l.flags & LF_CAST_DYN_SHADOWS != 0,
+            selected_sun: l.flags & LF_SUN != 0,
             affects_static: l.flags & LF_CHAN_STATIC != 0,
             affects_dynamic: l.flags & LF_CHAN_DYNAMIC != 0,
             use_volumes: l.flags & LF_USE_VOLUMES != 0
@@ -472,14 +482,14 @@ mod tests {
 
     #[test]
     fn layouts() {
-        assert_eq!(size_of::<FeedBin>(), 24 + 24 + 44 + 180 + 16);
+        assert_eq!(size_of::<FeedBin>(), 24 + 24 + 44 + 180 + 24);
     }
 
     #[test]
     fn roundtrip_matches_json_semantics() {
         let json = r#"{"lights":[
-          {"class":"DirectionalLightComponent","props":{"LightToWorld":[1,0,0,0, 0,1,0,0, 0.3,0.2,-0.9,0, 0,0,0,1],"Brightness":2,"LightColor":[255,128,0,255],"bEnabled":true,"CastDynamicShadows":true,"LightingChannels":{"Static":true,"Dynamic":true}}},
-          {"class":"PointLightComponent","props":{"LightToWorld":[1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,30,1],"Brightness":1.5,"LightColor":[10,20,30,255],"bEnabled":true,"Radius":500,"FalloffExponent":2,"LightEnvironment":"A.B.DynamicLightEnvironmentComponent_3","LightGuid":{"A":1,"B":2,"C":3,"D":-559038737},"LightingChannels":{"Static":false,"Dynamic":true},"CastShadows":true,"LightShadowMode":"LightShadow_Modulate","ModShadowColor":[0.6437,0.6242,0.6226,1],"ModShadowFadeoutExponent":4,"ShadowFalloffExponent":1.5,"MinShadowFalloffRadius":423}}
+          {"class":"DirectionalLightComponent","props":{"LightToWorld":[1,0,0,0, 0,1,0,0, 0.3,0.2,-0.9,0, 0,0,0,1],"Brightness":2,"LightColor":[255,128,0,255],"bEnabled":true,"CastDynamicShadows":true,"LightingChannels":{"Static":true,"Dynamic":true,"Mask":12}}},
+          {"class":"PointLightComponent","props":{"LightToWorld":[1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,30,1],"Brightness":1.5,"LightColor":[10,20,30,255],"bEnabled":true,"Radius":500,"FalloffExponent":2,"LightEnvironment":"A.B.DynamicLightEnvironmentComponent_3","LightGuid":{"A":1,"B":2,"C":3,"D":-559038737},"LightingChannels":{"Static":false,"Dynamic":true,"Mask":8},"CastShadows":true,"LightShadowMode":"LightShadow_Modulate","ModShadowColor":[0.6437,0.6242,0.6226,1],"ModShadowFadeoutExponent":4,"ShadowFalloffExponent":1.5,"MinShadowFalloffRadius":423}}
         ],"fog":[{"class":"HeightFogComponent","props":{"bEnabled":true,"LightColor":[200,210,220,255],"LightBrightness":0.5,"Density":0.001,"Height":100,"StartDistance":10,"ExtinctionDistance":9000}}],
         "post":{"chain":[{"class":"SfUberPostProcessEffect","props":{"BloomScale":0.7,"BloomThreshold":0.9,"BloomKernelSize":12,"BlurKernelSize":14,"UseDifferentKernelForBloom":true,"FalloffExponent":2.5,"MaxNearBlurAmount":0.8,"MaxFarBlurAmount":0.9,"FocusInnerRadius":1500,"FocusDistance":300}}],"current":{"LastSettings":{"bEnableColourBalanceEffect":true,"ColourBalance_Shadows":[255,200,200,255],"ColourBalance_Midtones":[255,255,255,255],"ColourBalance_Highlights":[250,250,250,255],"bEnableToneMappingEffect":true,"ToneMapping_BrightnessScale":1.2}}}}"#;
         let jf = Frame::from_json(json).unwrap();
@@ -532,6 +542,7 @@ mod tests {
         post.balance = [255.0, 200.0, 200.0, 255.0, 255.0, 255.0, 250.0, 250.0, 250.0];
         post.tone_scale = 1.2;
         let light_guids = [[0; 4], [1, 2, 3, 0xdeadbeef]];
+        let light_channels = [12, 8];
         let bin = FeedBin {
             base: FeedBinV2 {
                 version: VERSION,
@@ -556,9 +567,11 @@ mod tests {
             },
             params: std::ptr::null(),
             light_guids: light_guids.as_ptr(),
+            light_channels: light_channels.as_ptr(),
         };
         let d = unsafe { decode(&bin) }.unwrap();
         assert!(d.has_fog_post);
+        assert_eq!(d.frame.sun.as_ref().unwrap().channels, light_channels[0]);
         assert_eq!(d.frame.envs[0].point.as_ref().unwrap().guid, light_guids[1]);
         let diffs = diff_frames(&jf, &d.frame, 1e-5);
         assert!(diffs.is_empty(), "{diffs:#?}");
@@ -624,6 +637,7 @@ mod tests {
             },
             params: params.as_ptr(),
             light_guids: std::ptr::null(),
+            light_channels: std::ptr::null(),
         };
         let d = unsafe { decode(&bin) }.unwrap();
         assert_eq!(d.frame.post.param("C1HUD.SlowmoEffect_MatInst", "PARAMAmount"), Some(0.75));

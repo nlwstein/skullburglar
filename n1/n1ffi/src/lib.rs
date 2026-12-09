@@ -134,6 +134,21 @@ pub extern "C" fn n1_set_log(sink: Option<log::Sink>) {
     log::set_sink(sink);
 }
 
+/// The launcher's "Vertex lighting highlights" setting: the highlight baked into vertex-lit surfaces (the mall exterior's warm
+/// reflections), computed from the vertex lightmap's reflection weights. On (the default) is what the pull request does;
+/// off draws without that term (the sun lobe only, as before it). Takes effect at the next start: the host calls it once,
+/// before `n1_create`, and every shader is built with the choice. `BOTS_N1_VERTEX_SPECULAR=0` still forces it off.
+#[unsafe(no_mangle)]
+pub extern "C" fn n1_set_vertex_specular(on: u32) {
+    matdef::shader::set_vertex_specular_setting(on != 0);
+    n1log!(
+        log::INFO,
+        "n1ffi: vertex lighting highlights {} (launcher setting {}; BOTS_N1_VERTEX_SPECULAR can still turn them off)",
+        if matdef::shader::vertex_specular_on() { "on" } else { "off" },
+        if on != 0 { "on" } else { "off" }
+    );
+}
+
 /// What the renderer is doing with the player's settings, as applied (not as asked for): the host's startup summary line.
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -203,7 +218,7 @@ pub struct N1UnmaskedLight {
     pub guid: [u32; 4],
 }
 
-/// Replaces the guest's unmasked light assignments for static receivers.
+/// Replaces the guest's unmasked light assignments.
 ///
 /// # Safety
 /// `lights` must be readable for `count` entries, or null if empty.
