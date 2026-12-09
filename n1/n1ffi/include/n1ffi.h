@@ -61,6 +61,10 @@ void n1_set_aa(N1Renderer* r, uint32_t mode, float sharpen);
 typedef void (*N1LogSink)(uint32_t level, const char* message);
 void n1_set_log(N1LogSink sink);
 
+/* The "Vertex lighting highlights" setting: the highlight baked into vertex-lit surfaces (reflection weights of the
+ * vertex lightmap). 0 draws without it. Takes effect at the next start: call once, before n1_create. */
+void n1_set_vertex_specular(uint32_t on);
+
 /* The settings as the last n1_record applied them (not as asked for): the host's "summary: graphics:" line. */
 typedef struct N1Applied {
   uint32_t valid;       /* 1 once a frame was recorded; the rest is meaningful only then */

@@ -49,7 +49,7 @@ const std::map<std::string, std::string> kDefaults = {
     {"vulkan_hdr_paper_white", "203.00"}, {"vulkan_hdr_peak", "1000.00"}, {"vulkan_hdr_ui_white", "203.00"},
     {"vulkan_hdr_exposure", "0.00"}, {"vulkan_hdr_middle_gray", "0.180"}, {"vulkan_hdr_contrast", "1.00"},
     {"vulkan_hdr_highlights", "1.00"}, {"vulkan_hdr_shadows", "1.00"}, {"vulkan_hdr_saturation", "1.00"},
-    {"motion_blur", "true"}, {"screen_shake", "100.00"}, {"movie_volume", "100.00"}, {"framerate_limit", "60"},
+    {"motion_blur", "true"}, {"screen_shake", "100.00"}, {"movie_volume", "100.00"}, {"framerate_limit", "60"}, {"vertex_specular", "true"},
     {"anti_aliasing", "smaa"}, {"sharpening", "0.00"}, {"ambient_occlusion", "false"}, {"ambient_occlusion_strength", "3.00"}, {"pre1_occlusion", "auto"}, {"aim_toggle", "false"},
     {"present_vsync", "true"}, {"fps_counter", "false"}, {"pause_blur", "true"}, {"check_updates", "true"}, {"diagnostic_logging", "false"},
     {"pad_prompts", "auto"}, {"aim_assist", "true"}, {"weapon_kick", "100.00"}, {"right_stick_deadzone", "20.00"},

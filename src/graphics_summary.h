@@ -53,6 +53,7 @@ struct GraphicsApplied {
   bool ambient_occlusion_setting = false;
   double ambient_occlusion_strength = 3.0;
   bool high_character_shadows = false;
+  bool vertex_specular = true;  // the `vertex_specular` setting (it applies at the next start)
   bool bloom = true;
   bool depth_of_field = true;
   // What the new renderer reports it applied (valid only when n1_reported).
@@ -208,6 +209,7 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"ambient_occlusion", AmbientOcclusionText(g)},
       {"ambient_occlusion_strength", Num(g.ambient_occlusion_strength)},
       {"high_character_shadows", OnOff(g.high_character_shadows && g.n1_active)},
+      {"vertex_specular", g.n1_active ? OnOff(g.vertex_specular) : "original"},
       {"bloom", g.n1_active ? OnOff(g.bloom) : "original"},
       {"depth_of_field", g.n1_active ? OnOff(g.depth_of_field) : "original"},
       {"framerate_limit", FramerateText(g)},

@@ -11,7 +11,7 @@
 
 use anyhow::{Result, anyhow};
 use matdef::codegen::Compiled;
-use matdef::shader::{ShaderFlags, assemble};
+use matdef::shader::ShaderFlags;
 
 /// Skinned vertex stage: the bone palette gives a UE3 world position; swizzled to the shader's Y-up. Skinned
 /// instances live in the same instance array (flags 0 = lit by sun/ambient/environment, p1 = first bone).
@@ -217,7 +217,12 @@ pub fn scene_source(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> Strin
 
 /// `scene_source` with the same-frame A/B hooks (`ab.rs`) in or out. Off, the text has no extra code at all.
 pub fn scene_source_ab(c: &Compiled, f: ShaderFlags, sample_shading: bool, ab: bool) -> String {
-    let mut s = crate::ab::scene_text_with(&assemble(c, f, sample_shading), ab)
+    scene_source_with(c, f, sample_shading, ab, matdef::shader::vertex_specular_on())
+}
+
+/// `scene_source_ab` with the vertex specular chosen by the caller (the tests build both).
+pub fn scene_source_with(c: &Compiled, f: ShaderFlags, sample_shading: bool, ab: bool, vertex_specular: bool) -> String {
+    let mut s = crate::ab::scene_text_with(&matdef::shader::assemble_with(c, f, sample_shading, vertex_specular), ab)
         .replace(matdef::shader::SHADOW_STUB, SHADOW_WGSL)
         .replace("@group(1) @binding(0) var smp: sampler;", "@group(0) @binding(11) var smp: sampler;")
         .replace("@group(1)", "@group(9)")
@@ -453,6 +458,29 @@ mod tests {
                 spirv(&src).unwrap();
             }
         }
+    }
+
+    /// The "Vertex lighting highlights" setting is a constant in the scene shader: both texts compile, differ only where
+    /// the vertex specular is, and the off text restores the sun lobe's visibility term and skips the camera vector.
+    #[test]
+    fn vertex_specular_switch_builds_both_ways() {
+        let grey = MatDef { diffuse_const: Some([0.6, 0.6, 0.6, 1.0]), ..Default::default() };
+        let c = matdef::codegen::compile(&grey, &[]);
+        let f = ShaderFlags::new(false, false, false, 330);
+        let text = |on| scene_source_with(&c, f, false, false, on);
+        let (on, off) = (text(true), text(false));
+        assert_ne!(on, off);
+        for t in [&on, &off] {
+            spirv(t).unwrap();
+        }
+        // The vertex specular branch and the sun lobe's term it replaces.
+        assert!(on.contains("inst.flags == 1u && true) {") && off.contains("inst.flags == 1u && false) {"));
+        assert!(on.contains("if (!true) { sun_vis = clamp(") && off.contains("if (!false) { sun_vis = clamp("));
+        // The camera vector is computed for lightmapped, specular statics only with the highlights on (this material
+        // doesn't read it).
+        assert!(on.contains("if (true) {\n        let c0 = cross(m3[1], m3[2]);"));
+        assert!(off.contains("if (false) {\n        let c0 = cross(m3[1], m3[2]);"));
+        assert!(!on.contains("VTX_SPEC_HL") && !off.contains("VTX_SPEC_HL"));
     }
 
     /// The scene module has a fragment entry with the cached static light code (`fs`) and one without (`fs_nomask`), and

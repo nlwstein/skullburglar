@@ -270,6 +270,8 @@ void* Renderer::EnsureN1(VkFormat format) {
     else REXLOG_INFO("{}", message);
   });
   const auto t0 = std::chrono::steady_clock::now();
+  // The "Vertex lighting highlights" setting (applies at the start: every shader is built with it).
+  n1_set_vertex_specular(rex::cvar::Query<bool>("vertex_specular") ? 1u : 0u);
   // The new renderer has no fallback: a start failure ends in the renderer start-failure box (native.cpp), whose text
   // points the player at the pre-1.0 renderer in the launcher. BOTS_TEST_N1_FAIL=1 forces it (tests).
   std::string failure;
@@ -1618,6 +1620,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.ambient_occlusion_setting = Query<bool>("ambient_occlusion");
   g.ambient_occlusion_strength = std::clamp(Query<double>("ambient_occlusion_strength"), 0.0, 6.0);
   g.high_character_shadows = Query<bool>("high_character_shadows");
+  g.vertex_specular = Query<bool>("vertex_specular");
   g.bloom = Query<bool>("bloom");
   g.depth_of_field = Query<bool>("depth_of_field");
   g.framerate_limit = Query<uint32_t>("framerate_limit");

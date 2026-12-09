@@ -1139,7 +1139,7 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
     // Anti-aliasing and sharpening are new-renderer passes (greyed out with the pre-1.0 renderer, like HDR); the
     // pre-1.0 renderer's visibility test is the other way round.
     const bool pre1 = value("renderer") == "pre1";
-    const bool n1_only = (s.cvar == "anti_aliasing" || s.cvar == "anisotropic_filtering" || s.cvar == "sharpening" ||
+    const bool n1_only = (s.cvar == "anti_aliasing" || s.cvar == "anisotropic_filtering" || s.cvar == "sharpening" || s.cvar == "vertex_specular" ||
                           s.cvar == "ambient_occlusion" || s.cvar == "ambient_occlusion_strength" ||
                           s.cvar == "high_character_shadows" || s.cvar == "bloom" || s.cvar == "depth_of_field" ||
                           s.cvar == "pause_blur") &&

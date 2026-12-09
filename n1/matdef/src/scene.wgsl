@@ -409,6 +409,8 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
         irr = vec3<f32>(0.55);
     } else if (inst.flags == 1u) {
         irr = dir_light(i.l0, i.l1, i.l2, nts) * g.tune.z;
+        // Without the vertex specular (the launcher setting off) the sun lobe is lit as it was before it.
+        if (!VTX_SPEC_HL) { sun_vis = clamp(dot(irr, vec3<f32>(0.3, 0.59, 0.11)) / max(g.tune2.y, 0.01), 0.0, 1.0); }
     } else if (inst.flags == 2u) {
         let c0 = lm_sample(lm0, i.uv2_lm.zw) * inst.sc0.xyz;
         let c1 = lm_sample(lm1, i.uv2_lm.zw) * inst.sc1.xyz;
@@ -494,7 +496,7 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     if (g.tune.w > 1.5 && g.tune.w < 2.5) { col = (irr * shm + irr_post) * 0.5; }  // debug 2: the lighting alone (no material)
     if (g.tune.w > 2.5 && g.tune.w < 3.5) { col = Nw * 0.5 + 0.5; }  // debug 3: shading normal (Y-up world)
     if (g.tune.w > 3.5 && g.tune.w < 4.5) { col = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), ff); }  // debug 4: front faces green
-    if (!UNLIT && SPEC_ON && !flat_light && LM_ON && inst.flags == 1u) {
+    if (!UNLIT && SPEC_ON && !flat_light && LM_ON && inst.flags == 1u && VTX_SPEC_HL) {
         // MallExterior_MAT's retail base pass lights the reflection from all three vertex lightmap coefficients.
         // It projects the tangent reflection on the same basis as diffuse and raises each weight to SpecularPower + 1.
         let r = reflect(-fi.view_ts, nts);
