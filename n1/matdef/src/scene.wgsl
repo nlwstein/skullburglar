@@ -397,7 +397,11 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     }
     let Nw = normalize(T0 * nts.x + B * nts.y + N * nts.z);
 
+    let flat_light = g.tune.w > 0.5 && g.tune.w < 1.5;
     var irr: vec3<f32>;
+    // Vertex-lit statics: the specular from the three vertex lightmap coefficients (below), evaluated where they are read so
+    // they don't stay live to the end of the shader.
+    var vspec = vec3<f32>(0.0);
     // B-189: light the port adds after its modulated shadows (the light environment's SH pass): not shadowed.
     var irr_post = vec3<f32>(0.0);
     var sun_vis = 1.0;
@@ -409,6 +413,13 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
         irr = vec3<f32>(0.55);
     } else if (inst.flags == 1u) {
         irr = dir_light(i.l0, i.l1, i.l2, nts) * g.tune.z;
+        if (!UNLIT && SPEC_ON && !flat_light) {
+            // MallExterior_MAT's retail base pass lights the reflection from all three vertex lightmap coefficients.
+            // It projects the tangent reflection on the same basis as diffuse and raises each weight to SpecularPower + 1.
+            let r = reflect(-fi.view_ts, nts);
+            let w = pow(clamp(lightmap_basis(r), vec3<f32>(1e-4), vec3<f32>(1.0)), vec3<f32>(m.spec_power + 1.0));
+            vspec = m.specular * (i.l0 * w.x + i.l1 * w.y + i.l2 * w.z) * g.tune.z * g.tune.y;
+        }
     } else if (inst.flags == 2u) {
         let c0 = lm_sample(lm0, i.uv2_lm.zw) * inst.sc0.xyz;
         let c1 = lm_sample(lm1, i.uv2_lm.zw) * inst.sc1.xyz;
@@ -482,7 +493,6 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
         // Flag bit 0: the port draws the dynamic-light passes after its modulated shadows, so they are not shadowed.
         if ((dflags & 1u) != 0u) { irr_post = irr_post + dyn; } else { irr = irr + dyn; dyn_shadowed = true; }
     }
-    let flat_light = g.tune.w > 0.5 && g.tune.w < 1.5;
     if (flat_light) { irr = vec3<f32>(0.55); irr_post = vec3<f32>(0.0); }  // debug 1: flat light (materials only)
     // B-189: the port's modulated shadows multiply the scene colour drawn so far (opaque and masked only; translucency
     // comes after them). `shadow_mod` is 1 unless the renderer splices shadows in. B-205: it gets the pixel position
@@ -495,11 +505,7 @@ fn fs_body(i: VOut, ff: bool, masks: bool) -> vec4<f32> {
     if (g.tune.w > 2.5 && g.tune.w < 3.5) { col = Nw * 0.5 + 0.5; }  // debug 3: shading normal (Y-up world)
     if (g.tune.w > 3.5 && g.tune.w < 4.5) { col = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), ff); }  // debug 4: front faces green
     if (!UNLIT && SPEC_ON && !flat_light && LM_ON && inst.flags == 1u) {
-        // MallExterior_MAT's retail base pass lights the reflection from all three vertex lightmap coefficients.
-        // It projects the tangent reflection on the same basis as diffuse and raises each weight to SpecularPower + 1.
-        let r = reflect(-fi.view_ts, nts);
-        let w = pow(clamp(lightmap_basis(r), vec3<f32>(1e-4), vec3<f32>(1.0)), vec3<f32>(m.spec_power + 1.0));
-        col += m.specular * (i.l0 * w.x + i.l1 * w.y + i.l2 * w.z) * g.tune.z * g.tune.y * shm;
+        col += vspec * shm;
     } else if (!UNLIT && SPEC_ON && !flat_light) {
         let H = normalize(key_dir + V);
         var sp = pow(max(dot(Nw, H), 0.0), max(m.spec_power, 1.0)) * max(dot(Nw, key_dir), 0.0);
