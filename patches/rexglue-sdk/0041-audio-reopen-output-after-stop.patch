@@ -1,9 +1,9 @@
 diff --git a/include/rex/audio/callback_gap.h b/include/rex/audio/callback_gap.h
 new file mode 100644
-index 0000000..fb23d45
+index 0000000..4ea29dc
 --- /dev/null
 +++ b/include/rex/audio/callback_gap.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,52 @@
 +/**
 + * Time between output device callbacks (no dependencies, so it can be unit tested alone).
 + *
@@ -32,17 +32,26 @@ index 0000000..fb23d45
 +
 +class CallbackGap {
 + public:
-+  // Call at the start of every device callback with a steady clock in seconds. Returns the time since the previous
-+  // callback (0 for the first, and 0 if the clock went backwards).
++  // Call at the start of every device callback with a steady clock in seconds. Returns the time the device did not
++  // call us: since the previous callback returned (Done), or since it started if Done was not called. 0 for the first
++  // call, and 0 if the clock went backwards. Time spent inside our own callback never counts: a callback that blocked
++  // (a log write to a stalling disk took 2.3 s once) is not a stop of the device.
 +  double Note(double now_s) {
 +    const double gap = started_ && now_s > last_s_ ? now_s - last_s_ : 0.0;
 +    started_ = true;
-+    last_s_ = now_s;
++    last_s_ = entry_s_ = now_s;
 +    return gap;
++  }
++  // Call when the callback returns. Returns the time spent inside it since Note (0 before the first Note).
++  double Done(double now_s) {
++    if (!started_) return 0.0;
++    const double took = now_s > entry_s_ ? now_s - entry_s_ : 0.0;
++    if (now_s > last_s_) last_s_ = now_s;
++    return took;
 +  }
 +
 + private:
-+  double last_s_ = 0;
++  double last_s_ = 0, entry_s_ = 0;
 +  bool started_ = false;
 +};
 +
@@ -86,7 +95,7 @@ index f8949ca..9b32d38 100644
  
  }  // namespace rex::audio::sdl
 diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
-index 5a58e84..ff32a1e 100644
+index 5a58e84..1998c41 100644
 --- a/src/audio/sdl/sdl_audio_driver.cpp
 +++ b/src/audio/sdl/sdl_audio_driver.cpp
 @@ -20,8 +20,10 @@
@@ -235,3 +244,15 @@ index 5a58e84..ff32a1e 100644
        if (int64_t(driver->frames_queued_.size()) < g_audio_stats.min_queue.load())
          g_audio_stats.min_queue.store(int64_t(driver->frames_queued_.size()));
        if (REXCVAR_GET(audio_mute)) {
+@@ -327,6 +413,11 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+   }
+   SDL_stack_free(data);
+   LogAudioStats();
++  // The gap counts only time the device did not call us, so stamp the return after everything that can block here
++  // (a log write to a stalling disk, the frames mutex). A long callback is logged, never reopened.
++  if (const double took = driver->callback_gap_.Done(NowUs() / 1e6); took >= kCallbackGapLogS) {
++    REXAPU_INFO("audio: our device callback took {:.1f} s", took);
++  }
+ }
+ 
+ }  // namespace rex::audio::sdl

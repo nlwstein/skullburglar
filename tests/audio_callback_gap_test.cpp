@@ -36,6 +36,23 @@ int main() {
     CHECK(g.Note(130.0 + kCallback) < kCallbackGapLogS);
     CHECK(g.Note(130.0 + kCallback + 6485.2) >= kCallbackGapReopenS);
   }
+  // Time spent inside our own callback is not a gap: a callback that blocked 2.3 s on a log write to a stalling disk
+  // (a Mac during the cold pipeline warm-up) must not reopen. Done reports how long it took instead.
+  {
+    CallbackGap g;
+    g.Note(10.0);
+    CHECK(g.Done(10.0 + 0.0001) < kCallbackGapLogS);
+    g.Note(10.0 + kCallback);
+    CHECK(g.Done(10.0 + kCallback + 2.25) >= kCallbackGapLogS);
+    CHECK(g.Note(10.0 + 2 * kCallback + 2.25) < kCallbackGapLogS);
+    CHECK(g.Done(10.0 + 2 * kCallback + 2.2501) < kCallbackGapLogS);
+    // A stop between callbacks (after Done) is still measured in full.
+    CHECK(g.Note(10.0 + 2 * kCallback + 2.2501 + 120.0) >= kCallbackGapReopenS);
+    // Done before any Note is harmless.
+    CallbackGap h;
+    CHECK(h.Done(5.0) == 0.0);
+    CHECK(h.Note(6.0) == 0.0);
+  }
   // A clock going backwards never reads as a gap.
   {
     CallbackGap g;
