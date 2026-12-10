@@ -136,7 +136,10 @@ checks:
       for f in tools/ci/*.sh tools/rust_env.sh tools/ios/build.sh tools/android/build.sh packaging/linux/AppRun;
       do sh -n "$f"; done
     - python3 -m py_compile tools/ci/build_gate.py tools/ci/gitlab_release.py tools/ci/publish_downloads.py tools/ci/check_signing_key.py tools/ci/update_signing.py tools/ci/release_archive.py
-    - SUBMODULES=0 tools/ci/sdk.sh "$(mktemp -d)/sdk"
+    # The patched SDK checkout (no submodules) checks that the series applies, and runs the SDK-side unit tests.
+    - >-
+      s=$(mktemp -d)/sdk && SUBMODULES=0 tools/ci/sdk.sh "$s" &&
+      c++ -std=c++20 -Wall -Werror -I "$s/include" tests/audio_callback_gap_test.cpp -o "$s/t" && "$s/t"
 
 .main:
   rules:
