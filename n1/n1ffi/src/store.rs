@@ -33,6 +33,7 @@ fn spv_dir() -> String {
 /// Bump when anything that changes SPIR-V without changing the WGSL text (naga upgrade, writer options) changes.
 const SPV_REV: &str = "naga30-r1";
 pub const NO_SHADER: u32 = u32::MAX;
+pub const DISTORTION_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
 /// The one rule for `SceneKey::depth_read_only`, shared by the render thread, the live workers, the level preload and
 /// the startup step (they each used to spell it out: a copy that drifted would be a pipeline built in play).
@@ -50,6 +51,7 @@ pub struct SceneKey {
     /// Opaque and masked material whose shader samples the read-only depth attachment.
     pub depth_read_only: bool,
     pub skin: bool,
+    pub distortion: bool,
     /// Static cull state when the device can't switch it per draw: bit 0 two-sided, bit 1 mirrored. Always 0 with
     /// dynamic cull state.
     pub cull: u8,
@@ -65,6 +67,7 @@ pub struct PartKey {
     pub blend: u8,
     pub two_sided: bool,
     pub variant: u8,
+    pub distortion: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -95,6 +98,7 @@ pub struct ModEntry {
     /// The SPIR-V's name in the disk cache: the hash of the WGSL (scene) or of the words (particles).
     pub spv: u64,
     pub particle: bool,
+    distortion: bool,
     /// B-332: the SPIR-V, kept only on `shaders::split_entries` GPUs to make one module per stage from.
     pub words: Option<Arc<Vec<u32>>>,
 }
@@ -195,6 +199,16 @@ struct Gate {
     /// The persisted cache has been merged into `cache` (or there was none to merge). Until then a save would replace
     /// the file with a nearly empty cache (B-223: each dual-mode remake cut it to 0.2 MB).
     loaded: bool,
+}
+
+fn distortion_blend() -> vk::PipelineColorBlendAttachmentState {
+    vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(true)
+        .src_color_blend_factor(vk::BlendFactor::ONE)
+        .dst_color_blend_factor(vk::BlendFactor::ONE)
+        .src_alpha_blend_factor(vk::BlendFactor::ONE)
+        .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+        .color_write_mask(vk::ColorComponentFlags::RGBA)
 }
 
 fn blend_state(blend_id: u8) -> Option<vk::PipelineColorBlendAttachmentState> {
@@ -616,8 +630,9 @@ impl Store {
         let mut i = self.inner.lock().unwrap();
         match r {
             Ok((module, ntex, spv)) => {
+                let distortion = shaders::entry_points(words).iter().any(|(_, name, _)| name == "fs_distortion");
                 let words = shaders::split_entries().then(|| Arc::new(words.to_vec()));
-                i.mods.push(ModEntry { module, ntex, key, spv, particle, words });
+                i.mods.push(ModEntry { module, ntex, key, spv, particle, words, distortion });
                 let id = i.mods.len() as u32 - 1;
                 i.by_key.insert(key, MState::Ready(id));
                 match origin {
@@ -742,7 +757,7 @@ impl Store {
             Box::new(move |s| {
                 if let Some(id) = s.build_scene_shader_claimed(key, &c, flags, Origin::Live) {
                     for (blend, skin) in after {
-                        s.build_scene_pipe(SceneKey { shader: id, blend, depth_read_only: scene_depth_read_only(c.soft, blend), skin, cull: 0, masks: false }, Origin::Live);
+                        s.build_scene_pipe(SceneKey { shader: id, blend, depth_read_only: scene_depth_read_only(c.soft, blend), skin, distortion: false, cull: 0, masks: false }, Origin::Live);
                     }
                 }
             }),
@@ -802,7 +817,13 @@ impl Store {
         if !self.claim_pipe(AnyKey::Scene(k)) {
             return self.pipe_lookup(AnyKeyRef::Scene(k));
         }
-        self.build_scene_pipe_claimed(k, origin)
+        let pipe = self.build_scene_pipe_claimed(k, origin);
+        if origin == Origin::Startup && crate::vkr::distortion::enabled() && pipe.is_some() && !k.distortion && !k.masks
+            && self.inner.lock().unwrap().mods[k.shader as usize].distortion
+        {
+            self.build_scene_pipe(SceneKey { depth_read_only: true, distortion: true, ..k }, origin);
+        }
+        pipe
     }
 
     fn build_scene_pipe_claimed(&self, k: SceneKey, origin: Origin) -> Option<vk::Pipeline> {
@@ -845,7 +866,13 @@ impl Store {
         if !self.claim_pipe(AnyKey::Part(k)) {
             return self.pipe_lookup(AnyKeyRef::Part(k));
         }
-        self.build_part_pipe_claimed(k, origin)
+        let pipe = self.build_part_pipe_claimed(k, origin);
+        if origin == Origin::Startup && crate::vkr::distortion::enabled() && pipe.is_some() && !k.distortion
+            && self.inner.lock().unwrap().mods[k.module as usize].distortion
+        {
+            self.build_part_pipe(PartKey { distortion: true, ..k }, origin);
+        }
+        pipe
     }
 
     fn build_part_pipe_claimed(&self, k: PartKey, origin: Origin) -> Option<vk::Pipeline> {
@@ -875,10 +902,10 @@ impl Store {
         unsafe {
             let vs_entry = if key.skin { c"vs_skin" } else { c"vs" };
             let (vs_module, vs_own) = self.stage(key.shader, vs_entry)?;
-            let fs_entry = if key.masks { c"fs" } else { c"fs_nomask" };
+            let fs_entry = if key.distortion { c"fs_distortion" } else if key.masks { c"fs" } else { c"fs_nomask" };
             let (fs_module, fs_own) = self.stage(key.shader, fs_entry)?;
-            let blend = blend_state(key.blend);
-            let depth_write = key.blend < 2 && !key.depth_read_only;
+            let blend = if key.distortion { Some(distortion_blend()) } else { blend_state(key.blend) };
+            let depth_write = key.blend < 2 && !key.depth_read_only && !key.distortion;
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::VERTEX)
@@ -941,7 +968,7 @@ impl Store {
             let ds = vk::PipelineDepthStencilStateCreateInfo::default()
                 .depth_test_enable(true)
                 .depth_write_enable(depth_write)
-                .depth_compare_op(vk::CompareOp::GREATER); // reverse Z
+                .depth_compare_op(if key.distortion { vk::CompareOp::GREATER_OR_EQUAL } else { vk::CompareOp::GREATER });
             let att = [blend
                 .unwrap_or(vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA))];
             let cb = vk::PipelineColorBlendStateCreateInfo::default().attachments(&att);
@@ -953,7 +980,7 @@ impl Store {
             ];
             let n_dyn = if self.dyn_cull { 4 } else { 2 };
             let dy = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyns[..n_dyn]);
-            let formats = [HDR_FORMAT];
+            let formats = [if key.distortion { DISTORTION_FORMAT } else { HDR_FORMAT }];
             let mut rendering = vk::PipelineRenderingCreateInfo::default()
                 .color_attachment_formats(&formats)
                 .depth_attachment_format(DEPTH_FORMAT);
@@ -981,17 +1008,18 @@ impl Store {
     fn create_part_pipe(&self, key: PartKey) -> Result<vk::Pipeline> {
         let mesh = key.variant == 2;
         unsafe {
-            let blend = blend_state(key.blend);
+            let blend = if key.distortion { Some(distortion_blend()) } else { blend_state(key.blend) };
             let entry = match key.variant {
                 0 => c"vs_sprite",
                 1 => c"vs_velocity",
                 _ => c"vs_mesh",
             };
             let (vs_module, vs_own) = self.stage(key.module, entry)?;
-            let (fs_module, fs_own) = self.stage(key.module, c"fs")?;
+            let fs_entry = if key.distortion { c"fs_distortion" } else { c"fs" };
+            let (fs_module, fs_own) = self.stage(key.module, fs_entry)?;
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vs_module).name(entry),
-                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(fs_module).name(c"fs"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(fs_module).name(fs_entry),
             ];
             let f4 = vk::Format::R32G32B32A32_SFLOAT;
             let sprite_binds =
@@ -1030,14 +1058,14 @@ impl Store {
             let ms = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let ds = vk::PipelineDepthStencilStateCreateInfo::default()
                 .depth_test_enable(true)
-                .depth_write_enable(mesh && key.blend < 2)
-                .depth_compare_op(vk::CompareOp::GREATER);
+                .depth_write_enable(mesh && key.blend < 2 && !key.distortion)
+                .depth_compare_op(if key.distortion { vk::CompareOp::GREATER_OR_EQUAL } else { vk::CompareOp::GREATER });
             let att = [blend
                 .unwrap_or(vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA))];
             let cb = vk::PipelineColorBlendStateCreateInfo::default().attachments(&att);
             let dyns = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
             let dy = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyns);
-            let formats = [HDR_FORMAT];
+            let formats = [if key.distortion { DISTORTION_FORMAT } else { HDR_FORMAT }];
             let mut rendering = vk::PipelineRenderingCreateInfo::default()
                 .color_attachment_formats(&formats)
                 .depth_attachment_format(DEPTH_FORMAT);
@@ -1164,8 +1192,9 @@ impl Store {
             match k {
                 // Read-only-depth (soft-edge) pipelines too: they are the ones play asks for, and a manifest without
                 // them replayed the wrong variant and left these to be built in play (PR #57 review note, B-198).
-                AnyKey::Scene(k) => sn.scene_pipes.push((i.mods[k.shader as usize].key, k.blend, k.skin, k.depth_read_only, k.masks)),
-                AnyKey::Part(k) => sn.part_pipes.push((i.mods[k.module as usize].key, k.blend, k.two_sided, k.variant)),
+                AnyKey::Scene(k) if !k.distortion => sn.scene_pipes.push((i.mods[k.shader as usize].key, k.blend, k.skin, k.depth_read_only, k.masks)),
+                AnyKey::Part(k) if !k.distortion => sn.part_pipes.push((i.mods[k.module as usize].key, k.blend, k.two_sided, k.variant)),
+                _ => {}
             }
         }
         sn.scene_mods.sort();

@@ -47,6 +47,9 @@ std::vector<Setting> SettingsCatalog() {
   add(LauncherPage::kGraphics, "Image quality", {"anisotropic_filtering", "", "Anisotropic filtering",
                "Keeps textures sharp at grazing angles. The game's setting is 4x. Requires the new renderer.",
                {{"0", "Off"}, {"2", "2x"}, {"4", "4x (original)"}, {"8", "8x"}, {"16", "16x"}}});
+  add(LauncherPage::kGraphics, "Image quality", {"vertex_specular", "", "Vertex lighting highlights",
+               "The shine baked into some lit surfaces, such as the warm highlights on the mall exterior. Costs a little "
+               "on integrated graphics. Takes effect the next time the game starts. Requires the new renderer.", {}});
   add(LauncherPage::kGraphics, "Image quality", {"sharpening", "", "Sharpening",
                "Brings back the crispness that anti-aliasing and a lower resolution take away. 0 is off. Edges that "
                "are already sharp change little. Requires the new renderer.", {}});
@@ -58,6 +61,9 @@ std::vector<Setting> SettingsCatalog() {
   s.back().slider_min = 0, s.back().slider_max = 6, s.back().slider_linear = true;
   add(LauncherPage::kGraphics, "Image quality", {"high_character_shadows", "", "HQ Character Shadows",
                "Finer shadow maps and smoother self-shadows on characters. Requires the new renderer.", {}});
+  add(LauncherPage::kGraphics, "Image quality", {"distortion", "", "Distortion",
+               "Water refraction, heat haze and blast shimmer. Costs a little on integrated graphics. Takes effect the "
+               "next time the game starts. Requires the new renderer.", {}});
   // Page Graphics: Performance
   add(LauncherPage::kGraphics, "Performance", {"framerate_limit", "", "Frame rate limit",
                "30 plays at a steady 30 fps: choose it if the game feels jumpy because your computer can't hold 60. "

@@ -8,6 +8,15 @@ use crate::material::{Input, MatGraph, read_material};
 use crate::package::Package;
 use crate::props::{object_props, read_fname, read_props};
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+
+/// The launcher's Distortion setting, for DestColor: off reads it as the constant 0, like `BOTS_N1_DEST_COLOR=0`.
+static DEST_COLOR_SETTING: AtomicBool = AtomicBool::new(true);
+
+/// Set before any material is compiled (n1ffi's `n1_set_distortion`).
+pub fn set_dest_color_setting(on: bool) {
+    DEST_COLOR_SETTING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub use matdef::*;
 
@@ -657,6 +666,15 @@ impl Comp<'_> {
             }
             "WorldPosition" => self.push(Node::WorldPos),
             "PixelDepth" => self.push(Node::PixelDepth),
+            "DestColor" if matches!(self.g.blend.as_str(), "BLEND_Translucent" | "BLEND_Additive" | "BLEND_Modulate") => {
+                if !DEST_COLOR_SETTING.load(std::sync::atomic::Ordering::Relaxed)
+                    || std::env::var("BOTS_N1_DEST_COLOR").is_ok_and(|v| v == "0")
+                {
+                    self.cst(0.0)
+                } else {
+                    self.push(Node::DestColor)
+                }
+            }
             "If" => {
                 let a = self.input(&e, "A").unwrap_or_else(|| self.cst(0.0));
                 let b2 = self.input(&e, "B").unwrap_or_else(|| self.cst(0.0));
@@ -722,6 +740,15 @@ fn compile(pkg: &Package, g: &MatGraph, params: &Params) -> MatDef {
     c.def.emissive = get(&mut c, "EmissiveColor");
     c.def.opacity = get(&mut c, "Opacity");
     c.def.opacity_mask = get(&mut c, "OpacityMask");
+    if g.uses_distortion {
+        c.def.distortion = get(&mut c, "Distortion");
+        if c.def.distortion.is_none() {
+            if let Some((_, i)) = g.inputs.iter().find(|(n, i)| n == "Distortion" && i.use_constant) {
+                c.def.distortion = Some(c.def.nodes.len() as u32);
+                c.def.nodes.push(Node::Const { v: i.constant, n: 2 });
+            }
+        }
+    }
     for (n, i) in &g.inputs {
         if i.expr == 0 && i.use_constant {
             match n.as_str() {

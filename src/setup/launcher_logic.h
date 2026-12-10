@@ -36,6 +36,8 @@ inline constexpr PageInfo kPages[] = {
     {LauncherPage::kControls, "Controls", "Controls",
      "Aiming, controller and keyboard and mouse options: stick feel, sensitivity, button prompts and key bindings."},
     {LauncherPage::kCoop, "Co-op", "Co-op", "LAN co-op over your network; split screen and two-window co-op on one computer."},
+    {LauncherPage::kAchievements, "Achievements", "Achievements",
+     "The achievements on this profile, which are unlocked, and Reset achievements."},
     {LauncherPage::kGameFiles, "Game files", "Game files",
      "Where the game files are, and installing them from your own disc image."},
     {LauncherPage::kUpdates, "Updates", "Updates", "Check for new versions and install them."},
@@ -63,7 +65,7 @@ inline LauncherPage NeighborPage(LauncherPage page, int direction) {
 // (settings_catalog.cpp), so there is no guessing from a section name or a cvar list; the catalog test fails for a
 // setting that names none.
 inline bool PageTakesSettings(LauncherPage page) {
-  return page != LauncherPage::kMain && page != LauncherPage::kGameFiles;
+  return page != LauncherPage::kMain && page != LauncherPage::kGameFiles && page != LauncherPage::kAchievements;
 }
 
 // The group headings of `page`, in the order they show: first appearance in the catalog, ungrouped settings count as

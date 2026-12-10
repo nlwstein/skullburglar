@@ -37,11 +37,13 @@ use std::sync::Arc;
 
 mod ab;
 mod aa;
+pub(crate) mod distortion;
 mod gprof;
 pub(crate) mod ao;
 mod msaa;
 mod outline;
 mod pgpu;
+use pgpu::ParticlePass;
 mod shadow;
 mod tgpu;
 
@@ -191,6 +193,7 @@ struct Slot {
     buf: Buf,
     set: vk::DescriptorSet,
     post_sets: [vk::DescriptorSet; POST_PASSES],
+    distortion_set: vk::DescriptorSet,
     ao_sets: [vk::DescriptorSet; 2],
     /// Particle globals + instances, and their descriptor set (B-186).
     pbuf: Buf,
@@ -292,10 +295,13 @@ pub struct SkinInst {
     pub bone_base: u32,
     /// Light environment index (N1 env handle already mapped), or NONE.
     pub env: u32,
+    pub scene_info: u32,
+    pub sky: Option<[[f32; 3]; 2]>,
     /// World bounds, UE3 axes.
     pub bounds: [f32; 4],
     /// B-277(e): draw the enemy outline for this instance.
     pub outline: bool,
+    pub casts_dynamic_shadow: bool,
 }
 
 /// One skinned draw: a section of a skinned mesh (`add_skin_mesh` id) for `SkinFrame::insts[instance]`.
@@ -338,6 +344,8 @@ pub struct MatInfo {
     pub two_sided: bool,
     /// B-327: the shader reads the scene depth (soft edge), so the draw goes in the read-only-depth pass.
     soft: bool,
+    dest: bool,
+    distortion: bool,
 }
 
 /// B-228: a receiver's baked light as a decal on it sees it (`Renderer::decal_light_source`).
@@ -389,6 +397,14 @@ struct Key {
 }
 
 #[derive(Clone, Copy)]
+enum ScenePass {
+    Main,
+    SoftEdges,
+    SceneColor,
+    Distortion,
+}
+
+#[derive(Clone, Copy)]
 struct Draw {
     key: Key,
     mat: u32,
@@ -398,6 +414,7 @@ struct Draw {
     index_count: u32,
     instance: u32,
     depth: f32,
+    casts_shadow: bool,
 }
 
 pub(crate) fn blend_of(b: Blend) -> u8 {
@@ -608,8 +625,9 @@ pub struct Renderer {
     god_mask: Option<Rt>,
     /// W4: the graded scene (full res), when the level's MaterialEffect grade isn't the identity.
     graded: Option<Rt>,
-    /// B-273: a copy of the HDR target taken before the sprite pass, for DestColor particle materials (the QTE ring).
+    /// Snapshot of HDR scene color for distortion and for translucent materials that read DestColor.
     destc: Option<Rt>,
+    distortion: Option<Rt>,
     depth: Option<Rt>,
     ao_targets: Option<[Rt; 2]>,
     /// Latches the first AO setup failure so the rest of the session renders without AO (see `ao::AoGate`).
@@ -820,6 +838,7 @@ impl Renderer {
             // B-327: the scene depth, for materials with a soft edge (read in the read-only-depth pass).
             set0.push(b(10, vk::DescriptorType::SAMPLED_IMAGE, fr));
             set0.push(b(11, vk::DescriptorType::SAMPLER, fr));
+            set0.push(b(12, vk::DescriptorType::SAMPLED_IMAGE, fr)); // DestColor, after ordinary translucency
             let set0_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&set0),
                 None,
@@ -1012,6 +1031,7 @@ impl Renderer {
                 god_mask: None,
                 graded: None,
                 destc: None,
+                distortion: None,
                 near: 5.0,
                 depth: None,
                 pending: Vec::new(),
@@ -1066,6 +1086,9 @@ impl Renderer {
             r.post_pipe("fs_copy", color_format)?;
             r.post_pipe("fs_god", HDR_FORMAT)?;
             r.post_pipe("fs_god_mask", HDR_FORMAT)?;
+            if distortion::enabled() {
+                r.post_pipe("fs_distortion_apply", HDR_FORMAT)?;
+            }
             // The post materials' passes too (the damage effect's at the first hit, the gangsta-fire and death ones at
             // their first use): built on the frame that first needs them, they can stall it (a Metal compile under
             // MoltenVK). Each runs as a middle pass (HDR) or the last one (the target's format).
@@ -1653,7 +1676,7 @@ impl Renderer {
                 for &masks in crate::precompile::static_light_variants(false) {
                     self.store.prewarm_scene_pipe(SceneKey {
                         shader: id, blend, depth_read_only: crate::store::scene_depth_read_only(c.soft, blend), skin: false, cull,
-                        masks,
+                        masks, distortion: false,
                     });
                 }
                 id
@@ -1702,6 +1725,8 @@ impl Renderer {
                     blend: m.blend,
                     two_sided: m.two_sided,
                     soft: c.soft,
+                    dest: c.dest,
+                    distortion: c.distortion,
                 });
                 (self.materials.len() as u32 - 1, set, b)
             }
@@ -1758,6 +1783,8 @@ impl Renderer {
         mi.blend = m.blend;
         mi.two_sided = m.two_sided;
         mi.soft = c.soft;
+        mi.dest = c.dest;
+        mi.distortion = c.distortion;
         Ok(id)
     }
 
@@ -1899,7 +1926,7 @@ impl Renderer {
         if self.hdr.as_ref().is_some_and(|r| r.width == w && r.height == h) {
             return Ok(());
         }
-        for r in [self.hdr.take(), self.depth.take(), self.graded.take(), self.destc.take(), self.god.take(), self.god_mask.take()].into_iter().flatten() {
+        for r in [self.hdr.take(), self.depth.take(), self.graded.take(), self.destc.take(), self.distortion.take(), self.god.take(), self.god_mask.take()].into_iter().flatten() {
             self.defer(Garbage::Image(r.image, r.view, r.alloc));
         }
         if let Some(b) = self.bloom.take() {
@@ -1952,6 +1979,7 @@ impl Renderer {
                     buf,
                     set,
                     post_sets,
+                    distortion_set: vk::DescriptorSet::null(),
                     ao_sets: [vk::DescriptorSet::null(); 2],
                     pbuf: Buf::null(),
                     pset,
@@ -2182,9 +2210,14 @@ impl Renderer {
             blend: k.blend,
             depth_read_only: crate::store::scene_depth_read_only(k.soft, k.blend),
             skin: k.skin,
+            distortion: false,
             cull: if dyn_cull { 0 } else { k.two_sided as u8 | (k.mirrored as u8) << 1 },
             masks: k.masks,
         }
+    }
+
+    fn distortion_key(k: &Key, dyn_cull: bool) -> SceneKey {
+        SceneKey { distortion: true, depth_read_only: true, masks: false, ..Self::scene_key(k, dyn_cull) }
     }
 
     /// Is the pipeline for this draw built? If not, asks for it (once) and says no.
@@ -2335,8 +2368,17 @@ impl Renderer {
                     g.lm_xf = *xf;
                     lm = *set;
                 }
-                // Static instances don't read `p1` (the first bone of a skinned one): 1 = unbaked static mesh.
-                Some(LightInfo::Unbaked) => g.p1 = 1,
+                Some(LightInfo::Unbaked) => {
+                    // Unbaked C1InterpActors match the sun's Dynamic channel, and their bounds fall inside its
+                    // exclusion brush, so direct sunlight is skipped in retail.
+                    let sun = inst.light_channels & self.lighting.sun_channels != 0 && inst.sun_excluded == 0;
+                    g.sc[0][3] = if sun { 1.0 } else { 2.0 };
+                    if inst.scene_info != 0 {
+                        g.sc[0][..3].copy_from_slice(&inst.sky[0]);
+                        g.sc[1][..3].copy_from_slice(&inst.sky[1]);
+                        g.sc[1][3] = 1.0;
+                    }
+                }
                 _ => {}
             }
             if let Some(cached) = self.cached_shadows.get(&inst.light) {
@@ -2345,7 +2387,9 @@ impl Renderer {
                     if vertices.is_some_and(|n| n != mesh.vertex_count as usize) {
                         continue;
                     }
-                    if let Some(&id) = self.lighting.level_light_ids.get(guid) {
+                    if let Some(&id) = self.lighting.level_light_ids.get(guid)
+                        && !self.lighting.is_fill(id as usize)
+                    {
                         let shift = (i % 4) * 8;
                         ids[i / 4] = (ids[i / 4] & !(0xff << shift)) | (id << shift);
                     }
@@ -2360,7 +2404,7 @@ impl Renderer {
             // `fs` only where a cached light can reach (any masked slot at all under the same-frame A/B, whose `litall` A
             // arm evaluates every slot); `fs_nomask` for the rest.
             let masks = if crate::ab::enabled() { g.cached_shadow[1] & 0xff != 0 } else { g.cached_shadow[1] >> 8 != 0 };
-            let has_unmasked = self.lighting.unmasked_ids(inst.scene_info).next().is_some();
+            let has_unmasked = self.lighting.unmasked_ids(inst.scene_info, g.sc[1][3] == 1.0).next().is_some();
             let ii = self.gpu_insts.len() as u32;
             self.gpu_insts.push(g);
             self.spheres.push(([wc[0], wc[2], wc[1]], radius));
@@ -2421,6 +2465,7 @@ impl Renderer {
                     index_count: s.index_count,
                     instance: draw_instance,
                     depth: dist,
+                    casts_shadow: blend == 0 && inst.casts_dynamic_shadow != 0,
                 });
             }
         }
@@ -2431,13 +2476,20 @@ impl Renderer {
             model[5] = 1.0;
             model[10] = 1.0;
             model[15] = 1.0;
+            let mut sc = [[0.0; 4]; 3];
+            if let Some(sky) = si.sky {
+                sc[0][..3].copy_from_slice(&sky[0]);
+                sc[1][..3].copy_from_slice(&sky[1]);
+                sc[0][3] = if self.lighting.receives_sun(si.scene_info) { 1.0 } else { 2.0 };
+                sc[1][3] = 1.0;
+            }
             self.gpu_insts.push(GpuInstance {
                 model,
                 light_base: 0,
                 flags: 0,
                 p1: si.bone_base,
                 p2: 0,
-                sc: [[0.0; 4]; 3],
+                sc,
                 lm_xf: [1.0, 1.0, 0.0, 0.0],
                 cached_shadow: [0; 4],
             });
@@ -2445,20 +2497,22 @@ impl Renderer {
             self.spheres.push(([b[0], b[2], b[1]], b[3]));
             // B-345: in a stylized counter-kill n1 draws, the fighters' environments are empty; they take the kill's lights.
             self.inst_env.push(if self.lighting.merk { NONE } else { si.env });
-            self.inst_receiver.push(0);
+            self.inst_receiver.push(if si.sky.is_some() { si.scene_info } else { 0 });
             self.inst_outline.push(si.outline);
         }
         for d in &skin.draws {
             let Some(mt) = self.materials.get(d.material as usize) else {
                 continue;
             };
-            let b = skin.insts[d.instance as usize].bounds;
+            let inst = &skin.insts[d.instance as usize];
+            let b = inst.bounds;
+            let blend = blend_of(mt.blend);
             let dist = ((b[0] - eye[0]).powi(2) + (b[1] - eye[1]).powi(2) + (b[2] - eye[2]).powi(2))
                 .sqrt();
             self.draws.push(Draw {
                 key: Key {
                     shader: mt.shader,
-                    blend: blend_of(mt.blend),
+                    blend,
                     two_sided: mt.two_sided,
                     mirrored: false,
                     skin: true,
@@ -2472,10 +2526,12 @@ impl Renderer {
                 index_count: d.index_count,
                 instance: skin_base + d.instance,
                 depth: dist,
+                casts_shadow: blend == 0 && inst.casts_dynamic_shadow,
             });
         }
         self.laps.lap("build_insts");
         self.fix_draws(grey);
+        self.prefer_lightmapped_draws();
         self.laps.lap("build_fix_draws");
         // Opaque/masked by state; blended back to front. B-231 experiment (`BOTS_N1_SORT`): 1 = front to back inside
         // each pipeline, 2 = opaque/masked front to back (fewer shaded fragments behind early depth, more binds).
@@ -2499,6 +2555,30 @@ impl Renderer {
         });
         self.debug_filter_draws();
         self.log_draws();
+    }
+
+    /// Some gameplay sublevels carry the same opaque section as the art sublevel, without its lightmap.
+    /// At an exact depth tie retail draws the lightmapped copy over it. Keep that copy when both draws are ready.
+    fn prefer_lightmapped_draws(&mut self) {
+        let opaque = |d: &Draw| d.key.blend == 0 && !d.key.skin;
+        let instances = &self.gpu_insts;
+        let unbaked = |d: &Draw| opaque(d) && instances[d.instance as usize].sc[1][3] == 1.0;
+        let placement = |d: &Draw| (
+            d.mesh, d.mat, d.first_index, d.index_count, instances[d.instance as usize].model.map(f32::to_bits),
+        );
+        let mut copies: HashMap<_, _> = self.draws.iter().filter(|d| unbaked(d))
+            .map(|d| (placement(d), false)).collect();
+        if copies.is_empty() { return; }
+        let mut overlap = false;
+        for d in self.draws.iter().filter(|d| opaque(d) && instances[d.instance as usize].flags == 2) {
+            if let Some(lightmapped) = copies.get_mut(&placement(d)) {
+                *lightmapped = true;
+                overlap = true;
+            }
+        }
+        if overlap {
+            self.draws.retain(|d| !unbaked(d) || copies.get(&placement(d)) != Some(&true));
+        }
     }
 
     /// Debug switches for finding what draws a haze (B-327), for A/B in one running session. Debug bits 22-24
@@ -2673,10 +2753,12 @@ impl Renderer {
         self.laps.lap("sync_light");
 
         // Per-instance light lists and environments.
+        let skin_base = self.gpu_insts.len() - skin.insts.len();
         let dynl = self.knobs.features & 16 != 0;
         let inst_words: Vec<[u32; 2]> = if dynl {
             let env = &self.inst_env;
-            self.lighting.dyn_frame.instance_words(
+            let lighting = &self.lighting;
+            lighting.dyn_frame.instance_words(
                 &self.spheres,
                 |i| (env[i] != NONE).then_some(env[i] as usize),
                 |i, id| {
@@ -2684,8 +2766,9 @@ impl Renderer {
                     let [_, count, low, high] = self.gpu_insts[i].cached_shadow;
                     count != 0 && [low, high].into_iter().flat_map(u32::to_le_bytes).any(|slot| slot as usize == id)
                 },
-                &self.lighting.extra_lights,
-                |i| self.lighting.unmasked_ids(self.inst_receiver[i]),
+                &lighting.extra_lights,
+                |i| lighting.unmasked_ids(self.inst_receiver[i], self.gpu_insts[i].sc[1][3] == 1.0)
+                    .filter(move |&id| i < skin_base || lighting.is_fill(id)),
                 if self.knobs.dyn_lights { self.knobs.listed } else { 0 },
             )
         } else {
@@ -2705,7 +2788,6 @@ impl Renderer {
                         l[0], l[1], l[2], 1.0 / l[3], l[4], l[5], l[6], l[7], l[12]
                     );
                 }
-                let skin_base = self.gpu_insts.len() - skin.insts.len();
                 for (k, si) in skin.insts.iter().enumerate() {
                     let ii = skin_base + k;
                     let (c, r) = self.spheres[ii];
@@ -2743,7 +2825,6 @@ impl Renderer {
         let end_bones = bones_at + skin.bones.len().max(1) as u64 * 64;
         let (rw, rh) = (target.rect.extent.width.max(1), target.rect.extent.height.max(1));
         // B-189: this frame's shadows, after the bones.
-        let skin_base = self.gpu_insts.len() - skin.insts.len();
         // HQ Character Shadows toggled while playing: the 1024 atlas exists only while it is on.
         if self.knobs.shadows {
             let res = shadow::atlas_res(self.knobs.shadow_res, target.high_character_shadows);
@@ -3104,6 +3185,11 @@ impl Renderer {
                 image_view: self.depth.as_ref().unwrap().view,
                 image_layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             }];
+            let dest = [vk::DescriptorImageInfo::default()
+                .image_view(self.destc.as_ref().unwrap().view)
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+            writes.push(vk::WriteDescriptorSet::default().dst_set(s.set).dst_binding(12)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&dest));
             writes.push(
                 vk::WriteDescriptorSet::default()
                     .dst_set(s.set)
@@ -3307,7 +3393,18 @@ impl Renderer {
         self.laps.lap("tg_stage");
         // Pipelines are built by the startup step and the workers; this frame draws what is ready.
         self.pipe_pending = self.store.backlog() as u32;
-        self.pg_resolve(&pf);
+        let mut bounds = distortion::enabled().then(|| distortion::Bounds::new(view_proj, rw, rh));
+        let particle_distortion = self.pg_resolve(&pf, bounds.as_mut());
+        let scene_distortion = bounds.as_mut().is_some_and(|b| self.resolve_distortion_pipes(b));
+        let distortion = if let Some(rect) = bounds.and_then(|b| b.rect(rw, rh)) {
+            let (pipe, set) = self.prepare_distortion(si, rw, rh)?;
+            Some((rect, pipe, set))
+        } else {
+            None
+        };
+        let mesh_dest = self.draws.iter().any(|dr| self.materials[dr.mat as usize].dest);
+        let pg_dest = self.pg_needs_dest(&pf);
+        let copy_for_translucency = mesh_dest || pg_dest;
         self.tg_pipelines(&tf);
         self.laps.lap("pg_tg_pipes");
         let pre_fs = damage_pre.as_ref().map(|m| m.0);
@@ -3441,7 +3538,8 @@ impl Renderer {
             // it whenever the post chain runs; with DONT_CARE its contents afterwards are undefined (B-313 found the
             // RTX 3090 keeping them anyway). Debug bit 20 (1048576) puts back the old rule (stored only for the sprite
             // pass or the outline) for an A/B.
-            let depth_kept = ao_on || late_pass || outline_on || (post_on && self.debug_bits & 1048576 == 0);
+            let depth_kept = ao_on || late_pass || copy_for_translucency || distortion.is_some()
+                || outline_on || (post_on && self.debug_bits & 1048576 == 0);
             let cc = target.clear.unwrap_or([0.0, 0.0, 0.0, 1.0]);
             let clear = [
                 srgb_to_linear(cc[0]),
@@ -3500,21 +3598,25 @@ impl Renderer {
             );
             viewport(0.0, 0.0, rw, rh);
             d.cmd_set_scissor(cmd, 0, &[full(rw, rh)]);
-            // B-327: `late`: the draws of materials that read the scene depth (a soft edge), recorded in the pass that has
-            // it bound read-only; every other draw goes in the main pass.
-            let record_scene = |draws: &[Draw], late: bool, st: &mut FrameStats| {
+            // B-327: soft edges need the depth side of the framebuffer bound read-only. DestColor also needs
+            // a snapshot of everything already drawn. The distortion fill only evaluates the offset graph.
+            let record_scene = |draws: &[Draw], pass: ScenePass, st: &mut FrameStats| {
                 let (mut cur_key, mut cur_mat, mut cur_lm, mut cur_mesh) =
                     (None, u32::MAX, vk::DescriptorSet::null(), (false, u32::MAX));
                 let mut cur_layout = vk::PipelineLayout::null();
                 let mut cur_pipe = vk::Pipeline::null();
                 for dr in draws {
-                    if dr.key.soft != late {
-                        continue;
-                    }
-                    let mut sk = Self::scene_key(&dr.key, self.dyn_cull);
+                    let mat = &self.materials[dr.mat as usize];
+                    let mut sk = match pass {
+                        ScenePass::Distortion if mat.distortion => Self::distortion_key(&dr.key, self.dyn_cull),
+                        ScenePass::Main if !mat.dest && !dr.key.soft => Self::scene_key(&dr.key, self.dyn_cull),
+                        ScenePass::SoftEdges if !mat.dest && dr.key.soft => Self::scene_key(&dr.key, self.dyn_cull),
+                        ScenePass::SceneColor if mat.dest => Self::scene_key(&dr.key, self.dyn_cull),
+                        _ => continue,
+                    };
                     // Same-frame A/B `litpipe`: A draws every static draw with the `fs` entry (the one pipeline all draws
                     // had before the split), B with the shipping choice.
-                    if ab_flags.is_some_and(|f| f & crate::ab::LIT_PIPE != 0) && !sk.skin && !sk.masks {
+                    if !sk.distortion && ab_flags.is_some_and(|f| f & crate::ab::LIT_PIPE != 0) && !sk.skin && !sk.masks {
                         // Not built yet: A leaves the draw out, so the comparison shows it instead of passing.
                         sk = SceneKey { masks: true, ..sk };
                     }
@@ -3598,10 +3700,10 @@ impl Renderer {
             // The draw list already puts opaque first.
             // Resolved before any pass that needs single-sample depth.
             let split_scene = ao_on || msaa;
-            let opaque_end = if split_scene {
+            let opaque_end = if split_scene || distortion.is_some() {
                 self.draws.partition_point(|dr| !blended(dr.key.blend))
             } else { self.draws.len() };
-            record_scene(&self.draws[..opaque_end], false, &mut st);
+            record_scene(&self.draws[..opaque_end], ScenePass::Main, &mut st);
             if let Some(g) = &self.gprof {
                 g.mark(d, cmd, 2);
             }
@@ -3631,156 +3733,116 @@ impl Renderer {
             if let Some(g) = &self.gprof { g.mark(d, cmd, 3); }
             self.laps.lap("ambient_occlusion");
             st.draws += self.tg_record(cmd, si, &tf);
-            if split_scene { record_scene(&self.draws[opaque_end..], false, &mut st); }
+            if distortion.is_none() && split_scene {
+                record_scene(&self.draws[opaque_end..], ScenePass::Main, &mut st);
+            }
             if pg_meshes {
-                st.draws += self.pg_record(cmd, si, &pf, true);
+                let pass = if distortion.is_some() { ParticlePass::OpaqueMeshes } else { ParticlePass::Meshes };
+                st.draws += self.pg_record(cmd, si, &pf, pass);
             }
             d.cmd_end_rendering(cmd);
             self.laps.lap("tg_pg_record");
             if let Some(g) = &self.gprof {
                 g.mark(d, cmd, 4);
             }
-            if pg_sprites && self.pg_needs_dest(&pf) {
-                // B-273: the scene as drawn so far, for DestColor materials (read in the sprite pass).
-                let dc = self.destc.as_ref().unwrap();
-                let xfer = vk::PipelineStageFlags::TRANSFER;
-                unsafe {
-                    d.cmd_pipeline_barrier(
-                        cmd,
-                        cao,
-                        xfer,
-                        vk::DependencyFlags::empty(),
-                        &[],
-                        &[],
-                        &[
-                            layout_barrier(
-                                hdr.image,
-                                color,
-                                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                                vk::AccessFlags::TRANSFER_READ,
-                            ),
-                            layout_barrier(
-                                dc.image,
-                                color,
-                                vk::ImageLayout::UNDEFINED,
-                                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                                vk::AccessFlags::SHADER_READ,
-                                vk::AccessFlags::TRANSFER_WRITE,
-                            ),
-                        ],
-                    );
-                    let layers = vk::ImageSubresourceLayers {
-                        aspect_mask: color,
-                        mip_level: 0,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    };
-                    d.cmd_copy_image(
-                        cmd,
-                        hdr.image,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        dc.image,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        &[vk::ImageCopy {
-                            src_subresource: layers,
-                            src_offset: vk::Offset3D::default(),
-                            dst_subresource: layers,
-                            dst_offset: vk::Offset3D::default(),
-                            extent: vk::Extent3D { width: hdr.width, height: hdr.height, depth: 1 },
-                        }],
-                    );
-                    d.cmd_pipeline_barrier(
-                        cmd,
-                        xfer,
-                        cao | frag,
-                        vk::DependencyFlags::empty(),
-                        &[],
-                        &[],
-                        &[
-                            layout_barrier(
-                                hdr.image,
-                                color,
-                                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                                vk::AccessFlags::TRANSFER_READ,
-                                vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                            ),
-                            layout_barrier(
-                                dc.image,
-                                color,
-                                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                                vk::AccessFlags::TRANSFER_WRITE,
-                                vk::AccessFlags::SHADER_READ,
-                            ),
-                        ],
-                    );
-                }
-            }
-            if late_pass {
-                // Sprite pass: same HDR target, depth bound read-only (tested, sampled for soft particles).
-                let dep = layout_barrier(
-                    depth.image,
-                    vk::ImageAspectFlags::DEPTH,
-                    vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
-                    vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-                    vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                    vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::SHADER_READ,
-                );
-                let mem = [vk::MemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                    .dst_access_mask(
-                        vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                    )];
-                d.cmd_pipeline_barrier(
-                    cmd,
-                    cao | tests,
-                    cao | tests | frag,
-                    vk::DependencyFlags::empty(),
-                    &mem,
-                    &[],
-                    &[dep],
-                );
-                let catt2 = [vk::RenderingAttachmentInfo::default()
-                    .image_view(hdr.view)
+
+            let depth_read_only = || layout_barrier(
+                depth.image,
+                vk::ImageAspectFlags::DEPTH,
+                vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::SHADER_READ,
+            );
+            let color_load = [catt[0].load_op(vk::AttachmentLoadOp::LOAD)];
+            let read_depth = datt.image_layout(vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::LOAD)
+                .store_op(vk::AttachmentStoreOp::NONE);
+            let color_load_barrier = || d.cmd_pipeline_barrier(
+                cmd, cao, cao, vk::DependencyFlags::BY_REGION,
+                &[vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE)],
+                &[], &[],
+            );
+            if let Some((rect, pipe, set)) = distortion {
+                // Retail renders distortion against opaque depth, applies it to scene color, then draws translucency.
+                let offsets = self.distortion.as_ref().unwrap();
+                barrier(cao | tests | frag, cao | tests | frag, &[depth_read_only(), to_att(offsets.image)]);
+                let att = [vk::RenderingAttachmentInfo::default()
+                    .image_view(offsets.view)
                     .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::LOAD)
-                    .store_op(vk::AttachmentStoreOp::STORE)];
-                let datt2 = vk::RenderingAttachmentInfo::default()
-                    .image_view(depth.view)
-                    .image_layout(vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::LOAD)
-                    .store_op(vk::AttachmentStoreOp::NONE);
-                d.cmd_begin_rendering(
-                    cmd,
-                    &vk::RenderingInfo::default()
-                        .render_area(full(rw, rh))
-                        .layer_count(1)
-                        .color_attachments(&catt2)
-                        .depth_attachment(&datt2),
-                );
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
+                d.cmd_begin_rendering(cmd, &vk::RenderingInfo::default().render_area(rect).layer_count(1)
+                    .color_attachments(&att).depth_attachment(&read_depth));
+                viewport(0.0, 0.0, rw, rh);
+                d.cmd_set_scissor(cmd, 0, &[rect]);
+                if scene_distortion {
+                    record_scene(&self.draws, ScenePass::Distortion, &mut st);
+                }
+                if particle_distortion {
+                    st.draws += self.pg_record(cmd, si, &pf, ParticlePass::Distortion { meshes: true });
+                    st.draws += self.pg_record(cmd, si, &pf, ParticlePass::Distortion { meshes: false });
+                }
+                d.cmd_end_rendering(cmd);
+                barrier(cao, frag, &[to_read(offsets.image)]);
+                self.copy_scene_color(cmd, Some(rect));
+                d.cmd_begin_rendering(cmd, &vk::RenderingInfo::default().render_area(rect).layer_count(1)
+                    .color_attachments(&color_load));
+                viewport(0.0, 0.0, rw, rh);
+                d.cmd_set_scissor(cmd, 0, &[rect]);
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe);
+                d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.post_pipe_layout, 0, &[set], &[]);
+                d.cmd_draw(cmd, 3, 1, 0, 0);
+                d.cmd_end_rendering(cmd);
+                st.draws += 1;
+                self.laps.lap("distortion");
+            }
+            if let Some(g) = &self.gprof {
+                g.mark(d, cmd, 11);
+            }
+            let begin_translucency = || {
+                d.cmd_begin_rendering(cmd, &vk::RenderingInfo::default().render_area(full(rw, rh)).layer_count(1)
+                    .color_attachments(&color_load).depth_attachment(&read_depth));
                 viewport(0.0, 0.0, rw, rh);
                 d.cmd_set_scissor(cmd, 0, &[full(rw, rh)]);
-                record_scene(&self.draws, true, &mut st);
+            };
+            let read_only_depth = distortion.is_some() || late_pass || copy_for_translucency;
+            if distortion.is_none() && read_only_depth {
+                barrier(cao | tests, tests | frag, &[depth_read_only()]);
+            }
+            if distortion.is_some() || late_pass {
+                color_load_barrier();
+                begin_translucency();
+                if distortion.is_some() {
+                    record_scene(&self.draws[opaque_end..], ScenePass::Main, &mut st);
+                    if pg_meshes {
+                        st.draws += self.pg_record(cmd, si, &pf, ParticlePass::BlendedMeshes);
+                    }
+                }
+                record_scene(&self.draws, ScenePass::SoftEdges, &mut st);
                 if pg_sprites {
-                    st.draws += self.pg_record(cmd, si, &pf, false);
+                    st.draws += self.pg_record(cmd, si, &pf, ParticlePass::Sprites { dest: false });
+                }
+                d.cmd_end_rendering(cmd);
+            }
+            if copy_for_translucency {
+                // Snapshot the scene once after distortion and ordinary translucency.
+                self.copy_scene_color(cmd, None);
+                begin_translucency();
+                if mesh_dest {
+                    record_scene(&self.draws, ScenePass::SceneColor, &mut st);
+                }
+                if pg_dest {
+                    st.draws += self.pg_record(cmd, si, &pf, ParticlePass::Sprites { dest: true });
                 }
                 d.cmd_end_rendering(cmd);
             }
             if outline_on {
                 // B-277(e): the marked pawns into the R8 mask, tested against the scene depth (read-only).
-                if !late_pass {
-                    let dep = layout_barrier(
-                        depth.image,
-                        vk::ImageAspectFlags::DEPTH,
-                        vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
-                        vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-                        vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                        vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::SHADER_READ,
-                    );
-                    barrier(cao | tests, tests | frag, &[dep]);
+                if !read_only_depth {
+                    barrier(cao | tests, tests | frag, &[depth_read_only()]);
                 }
                 let mask_img = self.outline_mask.as_ref().unwrap().image;
                 barrier(frag, cao, &[to_att(mask_img)]);
@@ -3847,7 +3909,7 @@ impl Renderer {
             let dep = layout_barrier(
                 depth.image,
                 vk::ImageAspectFlags::DEPTH,
-                if late_pass || outline_on {
+                if read_only_depth || outline_on {
                     vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL
                 } else {
                     vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL
@@ -4631,7 +4693,7 @@ impl Drop for Renderer {
                     self.free(Garbage::Image(t.image, t.view, a));
                 }
             }
-            let mut rts: Vec<Rt> = [self.hdr.take(), self.depth.take(), self.graded.take(), self.destc.take(), self.outline_mask.take(), self.god.take(), self.god_mask.take()].into_iter().flatten().collect();
+            let mut rts: Vec<Rt> = [self.hdr.take(), self.depth.take(), self.graded.take(), self.destc.take(), self.distortion.take(), self.outline_mask.take(), self.god.take(), self.god_mask.take()].into_iter().flatten().collect();
             if let Some(b) = self.bloom.take() {
                 rts.extend(b);
             }

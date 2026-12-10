@@ -61,6 +61,10 @@ void n1_set_aa(N1Renderer* r, uint32_t mode, float sharpen);
 typedef void (*N1LogSink)(uint32_t level, const char* message);
 void n1_set_log(N1LogSink sink);
 
+/* The "Vertex lighting highlights" setting: the highlight baked into vertex-lit surfaces (reflection weights of the
+ * vertex lightmap). 0 draws without it. Takes effect at the next start: call once, before n1_create. */
+void n1_set_vertex_specular(uint32_t on);
+
 /* The settings as the last n1_record applied them (not as asked for): the host's "summary: graphics:" line. */
 typedef struct N1Applied {
   uint32_t valid;       /* 1 once a frame was recorded; the rest is meaningful only then */
@@ -104,6 +108,10 @@ typedef struct N1Instance {
   uint32_t mat_count;
   uint32_t env;        /* n1_env handle (owner's DynamicLightEnvironmentComponent) or N1_NONE */
   uint32_t scene_info; /* guest scene attachment, zero for stand-alone scenes */
+  uint32_t casts_dynamic_shadow; /* CastShadow and bCastDynamicShadow */
+  uint32_t light_channels; /* guest LightingChannels, bInitialized masked out */
+  float sky[2][3]; /* upper and lower sky colors from the guest scene attachment */
+  uint32_t sun_excluded; /* selected directional light is excluded by its volumes */
 } N1Instance;
 
 typedef struct N1UnmaskedLight {
@@ -123,7 +131,10 @@ typedef struct N1SkelInstance {
   uint32_t env;          /* n1_env handle (owner's DynamicLightEnvironmentComponent) or N1_NONE */
   uint32_t lod;          /* B-265: PredictedLODLevel. Bones outside that LOD's RequiredBones are stale in SpaceBases and
                             are rebuilt from the reference pose (0: all bones as given) */
-  uint32_t flags;        /* B-277(e): bit 0 = the owner has bSpecialHighlight, draw the red enemy outline */
+  uint32_t flags;        /* B-277(e): bit 0 = the owner has bSpecialHighlight, draw the red enemy outline.
+                            Bit 2 = casts dynamic shadows. */
+  uint32_t scene_info;
+  float sky[2][3];       /* upper and lower sky colors from the guest scene attachment */
 } N1SkelInstance;
 
 /* B-186 particles. One emitter instance (sprite or mesh) and its live particles. Rows are `row_floats` floats each,
@@ -264,6 +275,9 @@ void n1_set_time(N1Renderer* r, float seconds);
 void n1_set_fade(N1Renderer* r, const float* scale, const float* overlay);
 /* The "Pause background blur" setting (0: the pause menu's backdrop is only tinted, not blurred). Call every frame. */
 void n1_set_pause_blur(uint32_t on);
+/* The "Distortion" setting: refraction, heat haze and blast shimmer (the distortion pass) and the scene-color materials.
+ * 0 is the picture and cost of 1.24.0. Takes effect at the next start: call once, before n1_create. */
+void n1_set_distortion(uint32_t on);
 /* B-292: the picture of the game's DamageEffectTexture render target (hit-direction marks): w x h texels, 4 bytes each in
  * B, G, R, A order (the guest's channels as drawn). Stays until the next call; NULL (or a zero size) clears it. */
 void n1_set_damage_tex(N1Renderer* r, const uint8_t* bgra, uint32_t w, uint32_t h);
@@ -274,7 +288,7 @@ void n1_set_damage_tex(N1Renderer* r, const uint8_t* bgra, uint32_t w, uint32_t 
  * A feed without N1_FEED_FOG_POST keeps the last fog and post. n1_set_feed_bin: returns 0 or -1 (n1_last_error).
  * n1_check_feed (debugging): compares a JSON feed with the binary one built from the same state; returns the number of
  * differences (the first few in n1_last_error) or -1. */
-#define N1_FEED_VERSION 4u
+#define N1_FEED_VERSION 5u
 #define N1_FEED_FOG_POST 1u
 typedef struct N1FeedLight {
   uint32_t kind;  /* 0 point, 1 spot, 2 directional, 3 spherical harmonic, 4 sky */
@@ -323,6 +337,7 @@ typedef struct N1FeedBin {
   N1FeedPost post;
   const N1FeedParam* params; /* version 3 */
   const uint32_t* light_guids; /* version 4, four words per light */
+  const uint32_t* light_channels; /* version 5, one mask per light */
 } N1FeedBin;
 int32_t n1_set_feed_bin(N1Renderer* r, const N1FeedBin* feed);
 /* B-248: decodes the colour grades of these MaterialEffect paths on a background thread (the same paths a feed with

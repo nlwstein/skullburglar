@@ -134,6 +134,21 @@ pub extern "C" fn n1_set_log(sink: Option<log::Sink>) {
     log::set_sink(sink);
 }
 
+/// The launcher's "Vertex lighting highlights" setting: the highlight baked into vertex-lit surfaces (the mall exterior's warm
+/// reflections), computed from the vertex lightmap's reflection weights. On (the default) is what the pull request does;
+/// off draws without that term (the sun lobe only, as before it). Takes effect at the next start: the host calls it once,
+/// before `n1_create`, and every shader is built with the choice. `BOTS_N1_VERTEX_SPECULAR=0` still forces it off.
+#[unsafe(no_mangle)]
+pub extern "C" fn n1_set_vertex_specular(on: u32) {
+    matdef::shader::set_vertex_specular_setting(on != 0);
+    n1log!(
+        log::INFO,
+        "n1ffi: vertex lighting highlights {} (launcher setting {}; BOTS_N1_VERTEX_SPECULAR can still turn them off)",
+        if matdef::shader::vertex_specular_on() { "on" } else { "off" },
+        if on != 0 { "on" } else { "off" }
+    );
+}
+
 /// What the renderer is doing with the player's settings, as applied (not as asked for): the host's startup summary line.
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -203,7 +218,7 @@ pub struct N1UnmaskedLight {
     pub guid: [u32; 4],
 }
 
-/// Replaces the guest's unmasked light assignments for static receivers.
+/// Replaces the guest's unmasked light assignments.
 ///
 /// # Safety
 /// `lights` must be readable for `count` entries, or null if empty.
@@ -1311,6 +1326,21 @@ pub unsafe extern "C" fn n1_set_fade(r: *const N1Renderer, scale: *const f32, ov
         [[f(s[0], 1.0), f(s[1], 1.0), f(s[2], 1.0)], [f(o[0], 0.0), f(o[1], 0.0), f(o[2], 0.0)]]
     };
     with(r, (), |i| i.renderer.fade = fade);
+}
+
+/// The launcher's "Distortion" setting: water refraction, heat haze and blast shimmer (the distortion pass) and the
+/// scene-color materials. On (the default) is what the pull request does; off is exactly the picture and cost of 1.24.0
+/// (`BOTS_N1_DISTORTION=0 BOTS_N1_DEST_COLOR=0`). Takes effect at the next start: the host calls it once, before
+/// `n1_create`. The environment variables still force a part off.
+#[unsafe(no_mangle)]
+pub extern "C" fn n1_set_distortion(on: u32) {
+    vkr::distortion::set_setting(on != 0);
+    n1log!(
+        log::INFO,
+        "n1ffi: distortion {} (launcher setting {}; BOTS_N1_DISTORTION and BOTS_N1_DEST_COLOR can still turn it off)",
+        if vkr::distortion::enabled() { "on" } else { "off" },
+        if on != 0 { "on" } else { "off" }
+    );
 }
 
 /// #56: the "Pause background blur" setting. On (the default): the pause menu's backdrop is blurred (once per pause) and tinted;

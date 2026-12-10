@@ -269,7 +269,11 @@ void* Renderer::EnsureN1(VkFormat format) {
     else if (level == 1) REXLOG_WARN("{}", message);
     else REXLOG_INFO("{}", message);
   });
+  // The "Distortion" setting (applies at the start: it decides which materials and pipelines are built).
+  n1_set_distortion(rex::cvar::Query<bool>("distortion") ? 1u : 0u);
   const auto t0 = std::chrono::steady_clock::now();
+  // The "Vertex lighting highlights" setting (applies at the start: every shader is built with it).
+  n1_set_vertex_specular(rex::cvar::Query<bool>("vertex_specular") ? 1u : 0u);
   // The new renderer has no fallback: a start failure ends in the renderer start-failure box (native.cpp), whose text
   // points the player at the pre-1.0 renderer in the launcher. BOTS_TEST_N1_FAIL=1 forces it (tests).
   std::string failure;
@@ -657,6 +661,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     fb.lights = reinterpret_cast<const N1FeedLight*>(l.lights.data());
     fb.sh = l.sh.data();
     fb.light_guids = l.light_guids.empty() ? nullptr : l.light_guids.front().data();
+    fb.light_channels = l.light_channels.data();
     std::memcpy(&fb.fog, &l.fog, sizeof(fb.fog));
     std::memcpy(&fb.post, &l.post, sizeof(fb.post));
     if (l.has_fog_post && !l.post_materials.empty()) {  // consecutive paths, the count in post flags bits 24..27
@@ -708,6 +713,10 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     out.mesh = Handle(host->meshes, in.mesh, host->r, n1_mesh);
     out.env = Handle(host->envs, in.env, host->r, n1_env);
     out.scene_info = in.scene_info;
+    out.casts_dynamic_shadow = in.casts_dynamic_shadow;
+    out.light_channels = in.light_channels;
+    std::memcpy(out.sky, in.sky, sizeof(out.sky));
+    out.sun_excluded = in.sun_excluded;
     out.mat_offset = uint32_t(host->material_handles.size());
     out.mat_count = in.mat_count;
     for (uint32_t i = 0; i < in.mat_count; ++i)
@@ -741,7 +750,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   n1_set_decals(host->r, host->decals.data(), uint32_t(host->decals.size()), host->scene.decal_receivers.data(),
                 uint32_t(host->scene.decal_receivers.size()));
   // Skinned primitives: bones are passed as published (n1 rebuilds unset ones from the reference pose).
-  static_assert(sizeof(N1SkelInstance) == 112, "N1SkelInstance layout (n1ffi.h with the B-265 lod and B-277e flags fields)");
+  static_assert(sizeof(N1SkelInstance) == 140, "N1SkelInstance layout");
   host->skeletal.clear();
   host->skel_materials.clear();
   for (const HybridScene::Skel& in : host->scene.skeletal) {
@@ -752,6 +761,8 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     out.env = Handle(host->envs, in.env, host->r, n1_env);
     out.bone_offset = in.bone_offset, out.bone_count = in.bone_count;
     out.flags = in.flags;  // B-277(e): bSpecialHighlight -> n1 draws the enemy outline (BOTS_N1_OUTLINE=0: off)
+    out.scene_info = in.scene_info;
+    std::memcpy(out.sky, in.sky, sizeof(out.sky));
     out.lod = in.lod;  // B-265: n1 rebuilds bones outside this LOD (BOTS_N1_LOD_BONES=0: off)
     out.mat_offset = uint32_t(host->skel_materials.size());
     out.mat_count = in.mat_count;
@@ -1611,6 +1622,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.ambient_occlusion_setting = Query<bool>("ambient_occlusion");
   g.ambient_occlusion_strength = std::clamp(Query<double>("ambient_occlusion_strength"), 0.0, 6.0);
   g.high_character_shadows = Query<bool>("high_character_shadows");
+  g.vertex_specular = Query<bool>("vertex_specular");
   g.bloom = Query<bool>("bloom");
   g.depth_of_field = Query<bool>("depth_of_field");
   g.framerate_limit = Query<uint32_t>("framerate_limit");
@@ -1622,6 +1634,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   }
   g.fps_counter = Query<bool>("fps_counter");
   g.pause_blur_setting = Query<bool>("pause_blur");
+  g.distortion = Query<bool>("distortion");
   g.fullscreen = g.window_known ? hs->window_fullscreen.load(std::memory_order_relaxed) : Query<bool>("fullscreen");
   g.motion_blur = Query<bool>("motion_blur");
   g.pre1_occlusion = GetFlagByName("pre1_occlusion");

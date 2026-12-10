@@ -42,6 +42,7 @@
 #include <rex/ui/window.h>
 
 #include "../diagnostics.h"
+#include "achievements_store.h"
 #include "app_paths.h"
 #include "game_location.h"
 #include "portable.h"
@@ -268,6 +269,33 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   }
 
   // What the menu shows, from the window's own state.
+  // The Achievements page: the game's list joined with this profile's unlock records (achievements_store.h), read from the
+  // user data root (next to bots.toml) when the window opens and again after a reset.
+  void RefreshAchievements() {
+    const std::filesystem::path root = config_path_.parent_path();
+    ach_view_ = bots::achievements::BuildView(bots::achievements::LoadCatalog(root), bots::achievements::LoadUnlocks(root));
+    ach_loaded_ = true;
+  }
+  void FillAchievements(LauncherStatus& st) {
+    if (!ach_loaded_) RefreshAchievements();
+    const auto& v = ach_view_;
+    st.ach_unlocked = v.unlocked, st.ach_total = v.total, st.ach_score = v.score, st.ach_score_total = v.score_total;
+    st.ach_records = v.records;
+    for (const auto& r : v.rows) {
+      AchievementLine l;
+      l.name = r.info.name;
+      l.unlocked = r.unlocked;
+      l.description = r.unlocked || r.info.locked_description.empty() ? r.info.description : r.info.locked_description;
+      l.gamerscore = int(r.info.gamerscore);
+      l.date = r.unlocked ? bots::achievements::FileTimeDate(r.filetime) : std::string();
+      st.ach_lines.push_back(std::move(l));
+    }
+    st.ach_profile = ConfigString(config_path_, "user_gamertag");
+    if (st.ach_profile.empty()) st.ach_profile = "User";  // the SDK's default profile name
+    st.ach_note = ach_note_;
+    st.ach_note_is_error = ach_note_is_error_;
+  }
+
   LauncherStatus Status() {
     LauncherStatus st;
     st.version = AppVersion();
@@ -332,6 +360,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     }
     st.log_folder = bots::PlainPathUtf8(LogFolder());
     st.reset_note = reset_note_;
+    FillAchievements(st);
     st.diagnostics_note = diagnostics_note_;
     st.diagnostics_note_is_error = diagnostics_note_is_error_;
     // Portable mode (B-386, B-389): saves or bots.toml in the data folder instead of its user/ folder, or a portable.txt
@@ -526,6 +555,18 @@ class SetupDialog : public rex::ui::ImGuiDialog {
                                "(this session uses the defaults, and changes made now aren't saved).";
         }
         misplaced_.clear();
+        return;
+      }
+      case LauncherAction::kResetAchievements: {
+        if (Extracting()) return;
+        std::string err;
+        const int cleared = bots::achievements::ResetUnlocks(config_path_.parent_path(), &err);
+        REXLOG_INFO("setup: reset achievements: {} unlock record(s) cleared{}{}", cleared, err.empty() ? "" : ", error: ", err);
+        ach_note_is_error_ = !err.empty();
+        ach_note_ = err.empty() ? "Cleared " + std::to_string(cleared) + " unlocked achievement" + (cleared == 1 ? "" : "s") +
+                                      ". Your save game was not touched."
+                                : "Reset failed: " + err;
+        RefreshAchievements();
         return;
       }
       case LauncherAction::kResetAll: {
@@ -1395,6 +1436,10 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   float logged_width_ = 0, logged_height_ = 0, logged_scale_ = 0;
   LauncherMenu menu_;
   std::string reset_note_;
+  bots::achievements::View ach_view_;  // the Achievements page's data, see RefreshAchievements
+  bool ach_loaded_ = false;
+  std::string ach_note_;
+  bool ach_note_is_error_ = false;
   std::string diagnostics_note_;  // B-390: Save a diagnostics file's result
   bool diagnostics_note_is_error_ = false;
   bool update_logged_ = false;

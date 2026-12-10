@@ -3,9 +3,9 @@
 //! UE3's DynamicLightEnvironment gives each character or mover a zero-brightness point light that casts a
 //! modulated per-object shadow: a perspective depth map of the owner seen from that light, projected onto everything
 //! inside the light's radius and multiplied into the scene colour (capture f1938: a 512x512 depth pass per shadow,
-//! then a modulate-blended projection volume). Static geometry casts nothing here: its shadows are in the lightmaps.
+//! then a modulate-blended projection volume). Static world geometry has its shadows in the lightmaps.
 //!
-//! n1 renders one depth map per shadow into a layer of a `D32` array (casters = the opaque draws lit by that
+//! n1 renders one depth map per shadow into a layer of a `D32` array (casters = shadow-enabled opaque draws lit by that
 //! environment), then the scene shader's `shadow_mod` (`shaders::SHADOW_WGSL`) multiplies the base, lightmap,
 //! emissive and key-light terms by it; the environment's SH term is added after, as the port draws it after the
 //! shadows. Each shadow's map size follows UE3's per-object rule (2 texels per screen pixel of the caster's bounds,
@@ -578,7 +578,7 @@ fn tri_area(t: &[[f32; 2]]) -> f32 {
 }
 
 impl Renderer {
-    /// Picks this frame's shadows: environments with a modulated shadow light and opaque draws lit by them, largest
+    /// Picks this frame's shadows: environments with a modulated shadow light and opaque casters lit by them, largest
     /// on screen first. `vp` is the Y-up view-projection, `vw` x `h` the view in pixels. B-205: each shadow gets the
     /// screen rectangle around the polygon it can darken (`hull_polygon`), and shadows that can't darken any pixel on screen are dropped
     /// (`BOTS_N1_SHADOW_MASK=0` turns both off: every shadow covers the whole screen, as before, for A/B).
@@ -593,16 +593,17 @@ impl Renderer {
             return;
         }
         let envs = &self.lighting.dyn_frame.env_shadows;
-        // Caster bounds per environment: union of the spheres of its instances that have an opaque draw.
+        // Same caster set used for bounds and depth pass.
+        // Non-casting components can share an environment with casters without growing their map.
         let mut bounds: HashMap<u32, ([f32; 3], f32, bool)> = HashMap::new();
-        let mut has_opaque = vec![false; self.gpu_insts.len()];
+        let mut has_caster = vec![false; self.gpu_insts.len()];
         for d in &self.draws {
-            if d.key.blend == 0 {
-                has_opaque[d.instance as usize] = true;
+            if d.casts_shadow {
+                has_caster[d.instance as usize] = true;
             }
         }
         for (i, &e) in self.inst_env.iter().enumerate() {
-            if e == NONE || !has_opaque[i] || !matches!(envs.get(e as usize), Some(Some(_))) {
+            if e == NONE || !has_caster[i] || !matches!(envs.get(e as usize), Some(Some(_))) {
                 continue;
             }
             let (c, r) = self.spheres[i];
@@ -781,7 +782,7 @@ impl Renderer {
                 let mut cur: Option<(bool, u32)> = None;
                 let mut cur_skin = None;
                 for dr in &self.draws {
-                    if dr.key.blend != 0 || self.inst_env[dr.instance as usize] != env {
+                    if !dr.casts_shadow || self.inst_env[dr.instance as usize] != env {
                         continue;
                     }
                     if cur_skin != Some(dr.key.skin) {

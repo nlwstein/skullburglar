@@ -37,7 +37,7 @@
 //   expect:gyro_preset=on|off  the Gyro preset switch as the Controls row shows it
 //   expect-page:<name>      log PASS or FAIL: the page shown
 //   expect-action:<action>  log PASS or FAIL: the last action the menu asked for (play, quit, install, move-saves, ...)
-//   reset-confirm, move-confirm  open the Reset to defaults / Move the saves confirmation
+//   reset-confirm, move-confirm, achievements-confirm  open the Reset to defaults / Move the saves / Reset achievements confirmation
 // The settings a script changes are a copy: the shots never change what the launcher saves (unless
 // BOTS_SETUP_SHOT_SAVE=1).
 #pragma once

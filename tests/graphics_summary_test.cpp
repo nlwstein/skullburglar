@@ -50,6 +50,16 @@ int main() {
       if (!launcher.count(key)) std::fprintf(stderr, "summary field that is not a launcher graphics setting: %s\n", key.c_str()), ++failures;
   }
 
+  // Vertex lighting highlights: the setting as asked (it applies at the next start); the pre-1.0 renderer has none.
+  {
+    GraphicsApplied g;
+    CHECK(FormatGraphicsSummary(g).find("vertex_specular=on; ") != std::string::npos);
+    g.vertex_specular = false;
+    CHECK(FormatGraphicsSummary(g).find("vertex_specular=off; ") != std::string::npos);
+    g.n1_active = false;
+    CHECK(FormatGraphicsSummary(g).find("vertex_specular=original; ") != std::string::npos);
+  }
+
   // Aspect ratio: 16:10 gives an 800-line back buffer.
   {
     GraphicsApplied g;
@@ -134,6 +144,14 @@ int main() {
     CHECK_HAS(PauseBlurText(g), "BOTS_N1_PAUSE_FX=0");
     g.pause_blur_setting = false;
     CHECK(PauseBlurText(g) == "off");
+
+    // Distortion: the setting as asked (it applies at the next start); the pre-1.0 renderer has none.
+    g = GraphicsApplied{};
+    CHECK(FormatGraphicsSummary(g).find("distortion=on; ") != std::string::npos);
+    g.distortion = false;
+    CHECK(FormatGraphicsSummary(g).find("distortion=off; ") != std::string::npos);
+    g.n1_active = false;
+    CHECK(FormatGraphicsSummary(g).find("distortion=original; ") != std::string::npos);
 
     g = GraphicsApplied{};
     CHECK(MsaaText(g) == "off");
