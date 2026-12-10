@@ -6,6 +6,7 @@
 
 #include "path_utf8.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -62,6 +63,8 @@
 #include "hybrid_state.h"
 #include "renderer_choice.h"
 #include "script_input.h"
+#include "achievement_toast.h"
+#include "setup/achievements_store.h"
 #include "setup/portable.h"
 #include "setup/portable_io.h"
 #include "setup/game_location.h"
@@ -595,12 +598,16 @@ class BotsApp : public rex::ReXApp {
     if (rex::cvar::Query<bool>("fps_counter")) new FpsCounterDialog(drawer);  // B-279; lives for the whole run
   }
 
-  // The SDK's achievement toast keeps an ImGui dialog registered while it shows, which puts the presenter in
-  // vblank-paced UI-thread painting: the frame rate drops and stutters for the toast's few seconds. Off unless
-  // the player asks for it (achievement_popups); unlocks are still recorded and listed in the overlay.
+  // Our own popup (achievement_toast.h), in the launcher's look and a passive overlay: it costs the presenter nothing while it
+  // shows. The SDK's toast kept the presenter repainting continuously, which dropped the frame rate for its few seconds.
+  // `achievement_popups` turns it off (unlocks are still recorded, listed in the launcher and in the F7 overlay).
   std::unique_ptr<rex::ui::AchievementNotificationDialog> CreateAchievementNotificationDialog() override {
     if (!rex::cvar::Query<bool>("achievement_popups")) return nullptr;
-    return rex::ReXApp::CreateAchievementNotificationDialog();
+    // Test switch (never set by the launcher): BOTS_ACH_SDK_TOAST=1 shows the SDK's own toast, to compare frame pacing.
+    if (const char* sdk = std::getenv("BOTS_ACH_SDK_TOAST"); sdk && *sdk == '1')
+      return rex::ReXApp::CreateAchievementNotificationDialog();
+    if (!imgui_drawer() || !immediate_drawer() || !runtime()) return nullptr;
+    return std::make_unique<bots::AchievementPopupDialog>(imgui_drawer(), immediate_drawer(), runtime());
   }
 
   void OnPostLoadXexImage() override {
@@ -1034,10 +1041,66 @@ class BotsApp : public rex::ReXApp {
 #endif
   }
 
+  // The launcher's Achievements page lists the game's achievements, which only the loaded game knows (they come from the
+  // game's own resources): write them to <user data root>/achievements/catalog.toml at every start (unchanged: no write).
+  void WriteAchievementCatalog() {
+    if (!runtime() || !runtime()->kernel_state()) return;
+    std::vector<bots::achievements::Info> list;
+    for (const auto& a : runtime()->kernel_state()->loaded_achievements())
+      list.push_back({a.id, a.label, a.description, a.unachieved_description, a.gamerscore});
+    const std::string err = bots::achievements::SaveCatalog(runtime()->user_data_root(), list);
+    REXLOG_INFO("achievements: {} in the game's list{}{}", list.size(), err.empty() ? "" : ", catalog not written: ", err);
+  }
+
+  // Test switch (never set by the launcher): BOTS_ACH_DEMO=<seconds> fires an unlock popup for the game's next achievement
+  // every <seconds> seconds, without recording it. BOTS_ACH_DEMO_UNLOCK=1 records each one for real (so a run on a test
+  // root can show Reset achievements, then unlocking afresh) and logs whether the unlock was new. BOTS_ACH_DEMO_COUNT=<n>
+  // stops after n.
+  void StartAchievementDemo() {
+    const char* every = std::getenv("BOTS_ACH_DEMO");
+    if (!every || !*every || !runtime() || !runtime()->kernel_state()) return;
+    const int secs = std::max(1, std::atoi(every));
+    const char* unlock_env = std::getenv("BOTS_ACH_DEMO_UNLOCK");
+    const bool unlock = unlock_env && std::strcmp(unlock_env, "1") == 0;
+    const char* count_env = std::getenv("BOTS_ACH_DEMO_COUNT");
+    const int count = count_env ? std::atoi(count_env) : 1 << 30;
+    std::thread([this, secs, unlock, count] {
+      for (int n = 0; n < count; ++n) {
+        for (int s = 0; s < secs * 10; ++s) {
+          if (shutting_down_.load()) return;
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        auto* ks = runtime() ? runtime()->kernel_state() : nullptr;
+        if (!ks) return;
+        const auto list = ks->loaded_achievements();
+        if (list.empty()) {
+          REXLOG_INFO("achievements demo: the game has no achievements");
+          return;
+        }
+        const auto& a = list[size_t(n) % list.size()];
+        if (unlock) {
+          const auto r = ks->achievements().UnlockAchievement(a.id, rex::system::AchievementNotification::kShow);
+          REXLOG_INFO("achievements demo: unlock {} ({}) -> {}", a.id, a.label,
+                      r == rex::system::AchievementUnlockResult::kUnlocked           ? "unlocked"
+                      : r == rex::system::AchievementUnlockResult::kAlreadyUnlocked ? "already unlocked"
+                                                                                     : "unknown");
+          if (r == rex::system::AchievementUnlockResult::kAlreadyUnlocked) ks->achievements().ShowAchievementNotification(a.id);
+        } else {
+          ks->achievements().ShowAchievementNotification(a.id);
+          REXLOG_INFO("achievements demo: popup {} ({})", a.id, a.label);
+        }
+      }
+    }).detach();
+  }
+  void OnShutdown() override { shutting_down_.store(true); }
+  std::atomic<bool> shutting_down_{false};
+
   // BOTS_CAPTURE_DIR=<dir> [BOTS_CAPTURE_SECS=5]: periodically save the guest output
   // (what the game presented) as <dir>/frame-NNNN.ppm — lets an unattended agent see
   // whether anything renders without screenshotting the desktop. Debug aid only.
   void OnPostLaunchModule(rex::system::XThread*) override {
+    WriteAchievementCatalog();
+    StartAchievementDemo();
     const char* dir = std::getenv("BOTS_CAPTURE_DIR");
     if (!dir || !*dir) return;
     const char* secs_env = std::getenv("BOTS_CAPTURE_SECS");
@@ -1073,6 +1136,5 @@ class BotsApp : public rex::ReXApp {
   // void OnPostSetup() override {}
   // void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {}
   // std::unique_ptr<rex::ui::ImGuiDialog> CreateAchievementsOverlay() override;
-  // void OnShutdown() override {}
-  // void OnConfigurePaths(rex::PathConfig& paths) override {}
+    // void OnConfigurePaths(rex::PathConfig& paths) override {}
 };

@@ -45,7 +45,7 @@ uses:
 |---|---|
 | `B13EBABEBABEBABE` | Your saved games |
 | `5451083B` | Your profile |
-| `achievements` | Your achievements |
+| `achievements` | Your achievements: one small file of unlock records per game, and `catalog.toml`, the list of achievements the launcher shows (the game writes it at every start; safe to delete). The launcher's Achievements page can reset the unlock records without touching your saves. |
 | `bots.toml` | The launcher's settings |
 | `cache` | The shader cache (see above) |
 
