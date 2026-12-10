@@ -43,6 +43,12 @@ int main() {
     CHECK(g.Note(40.0) == 0.0);
     CHECK(g.Note(40.0 + kCallback) < kCallbackGapLogS);
   }
+  // Only CoreAudio (SDL's macOS/iOS/tvOS backend, the AudioQueue) catches up a stop, so only it reopens. On PipeWire a
+  // reopen after a 120 s stop left the game silent; 1.24.0's stream survives the same stop.
+  CHECK(ReopenAfterStopApplies("coreaudio"));
+  for (const char* other : {"pipewire", "pulseaudio", "alsa", "wasapi", "directsound", "aaudio", "opensles", "dummy", "disk", ""}) {
+    CHECK(!ReopenAfterStopApplies(other));
+  }
   // The thresholds keep their order: every reopen is also logged.
   CHECK(kCallbackGapLogS < kCallbackGapReopenS);
   if (failures) return 1;

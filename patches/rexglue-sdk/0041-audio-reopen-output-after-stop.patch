@@ -1,18 +1,20 @@
 diff --git a/include/rex/audio/callback_gap.h b/include/rex/audio/callback_gap.h
 new file mode 100644
-index 0000000..8b426b9
+index 0000000..fb23d45
 --- /dev/null
 +++ b/include/rex/audio/callback_gap.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,43 @@
 +/**
 + * Time between output device callbacks (no dependencies, so it can be unit tested alone).
 + *
 + * A pull-driven device calls back every few milliseconds. When it has made no callback for seconds, the device or the
 + * whole process was stopped: the Mac slept, the process was suspended. CoreAudio's AudioQueue then catches up the
 + * missed time by pulling about six times real time for about a fifth of the stop, which plays as silence (after a
-+ * 1h48m sleep: three minutes). The SDL driver reopens the output after such a gap instead.
++ * 1h48m sleep: three minutes). The SDL driver reopens the output after such a gap instead, on that backend only.
 + */
 +#pragma once
++
++#include <string_view>
 +
 +namespace rex::audio {
 +
@@ -21,6 +23,12 @@ index 0000000..8b426b9
 +// A gap this long reopens the output. Gaps of up to 1.8 s were seen without any stop (at the main menu); a 3 s stop
 +// costs about 0.6 s of catch-up, a reopen about 0.2 s.
 +inline constexpr double kCallbackGapReopenS = 3.0;
++
++// Whether SDL's output backend `driver` (SDL_GetCurrentAudioDriver()) needs the reopen after a stop. Only CoreAudio's
++// AudioQueue (macOS, iOS, tvOS) catches up the stop. Other backends keep a working stream across a stop, and on
++// PipeWire reopening after a long one (a 120 s SIGSTOP of the game) opened onto a device SDL had marked disconnected:
++// no stream, no callbacks, no sound for the rest of the session (B-432).
++inline bool ReopenAfterStopApplies(std::string_view driver) { return driver == "coreaudio"; }
 +
 +class CallbackGap {
 + public:
@@ -40,7 +48,7 @@ index 0000000..8b426b9
 +
 +}  // namespace rex::audio
 diff --git a/include/rex/audio/sdl/sdl_audio_driver.h b/include/rex/audio/sdl/sdl_audio_driver.h
-index f8949ca..55a5ca3 100644
+index f8949ca..9b32d38 100644
 --- a/include/rex/audio/sdl/sdl_audio_driver.h
 +++ b/include/rex/audio/sdl/sdl_audio_driver.h
 @@ -11,11 +11,13 @@
@@ -65,18 +73,20 @@ index f8949ca..55a5ca3 100644
  
   protected:
    static void SDLCallback(void* userdata, SDL_AudioStream* stream, int additional_amount,
-@@ -49,6 +52,9 @@ class SDLAudioDriver : public AudioDriver {
+@@ -49,6 +52,11 @@ class SDLAudioDriver : public AudioDriver {
    std::queue<float*> frames_queued_ = {};
    std::stack<float*> frames_unused_ = {};
    std::mutex frames_mutex_ = {};
 +  // Callback timing; the callback sets reopen_requested_ after a stop and SubmitFrame reopens the output.
 +  CallbackGap callback_gap_;
 +  std::atomic<bool> reopen_requested_{false};
++  // Set once SDL is up: the backend is one that needs the reopen (ReopenAfterStopApplies).
++  bool reopen_after_stop_ = false;
  };
  
  }  // namespace rex::audio::sdl
 diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
-index 5a58e84..19683f2 100644
+index 5a58e84..ff32a1e 100644
 --- a/src/audio/sdl/sdl_audio_driver.cpp
 +++ b/src/audio/sdl/sdl_audio_driver.cpp
 @@ -20,8 +20,10 @@
@@ -90,16 +100,17 @@ index 5a58e84..19683f2 100644
  #include <rex/audio/conversion.h>
  #include <rex/audio/downmix.h>
  #include <rex/audio/flags.h>
-@@ -34,6 +36,8 @@
+@@ -34,6 +36,9 @@
  #include <SDL3/SDL.h>
  
  REXCVAR_DEFINE_BOOL(audio_mute, false, "Audio", "Mute audio output");
 +REXCVAR_DEFINE_BOOL(audio_reopen_after_stop, true, "Audio",
-+                    "Reopen the output device when it calls back again after a stop of 3 s or more (sleep/wake)");
++                    "Reopen the output device when it calls back again after a stop of 3 s or more (sleep/wake); "
++                    "CoreAudio only, the one backend that catches up the stop");
  
  namespace rex::audio::sdl {
  
-@@ -62,7 +66,40 @@ void LogAudioStats() {
+@@ -62,7 +67,40 @@ void LogAudioStats() {
                  st.played.exchange(0), st.silent.exchange(0), st.underruns.exchange(0), mq == (1 << 30) ? -1 : mq,
                  st.max_gap_us.exchange(0) / 1000.0);
    }
@@ -141,7 +152,20 @@ index 5a58e84..19683f2 100644
  }
  }  // namespace
  
-@@ -154,6 +191,7 @@ bool SDLAudioDriver::Initialize() {
+@@ -86,6 +124,12 @@ bool SDLAudioDriver::Initialize() {
+     return false;
+   }
+   sdl_initialized_ = true;
++  {
++    const char* backend = SDL_GetCurrentAudioDriver();
++    reopen_after_stop_ = backend && ReopenAfterStopApplies(backend);
++    REXAPU_INFO("audio: SDL backend '{}': reopen after a stop {}", backend ? backend : "?",
++                reopen_after_stop_ ? "on" : "off (only CoreAudio catches up a stop)");
++  }
+ 
+   SDL_AudioSpec desired_spec = {};
+   SDL_AudioSpec obtained_spec = {};
+@@ -154,6 +198,7 @@ bool SDLAudioDriver::Initialize() {
  }
  
  void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
@@ -149,7 +173,7 @@ index 5a58e84..19683f2 100644
    const auto input_frame = memory_->TranslateVirtual<float*>(frame_ptr);
    float* output_frame;
    {
-@@ -227,6 +265,34 @@ void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
+@@ -227,6 +272,34 @@ void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
    }
  }
  
@@ -184,7 +208,7 @@ index 5a58e84..19683f2 100644
  void SDLAudioDriver::Shutdown() {
    if (sdl_stream_) {
      SDL_DestroyAudioStream(sdl_stream_);
-@@ -267,6 +333,15 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+@@ -267,6 +340,15 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
    const StereoFold fold = GetStereoFold();
    const SurroundMix mix = GetSurroundMix();
    const float gain = GetOutputGain();
@@ -193,14 +217,14 @@ index 5a58e84..19683f2 100644
 +    // After a stop CoreAudio's AudioQueue catches up the missed time at about six times real time, which plays as
 +    // silence for about a fifth of the stop. A new stream has nothing to catch up. SubmitFrame (the guest's audio
 +    // thread) does the reopen: closing the stream from inside its own callback would deadlock.
-+    const bool reopen = gap >= kCallbackGapReopenS && REXCVAR_GET(audio_reopen_after_stop);
++    const bool reopen = gap >= kCallbackGapReopenS && driver->reopen_after_stop_ && REXCVAR_GET(audio_reopen_after_stop);
 +    REXAPU_INFO("audio: the device made no callbacks for {:.1f} s{}", gap, reopen ? "; reopening it" : "");
 +    if (reopen) driver->reopen_requested_.store(true);
 +  }
    while (additional_amount > 0) {
      static uint32_t sdl_callback_count = 0;
      std::unique_lock<std::mutex> guard(driver->frames_mutex_);
-@@ -291,6 +366,10 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+@@ -291,6 +373,10 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
        driver->frames_queued_.pop();
        g_audio_stats.started = true, g_audio_stats.starving = false;
        g_audio_stats.played++;
