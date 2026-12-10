@@ -147,7 +147,9 @@ int main(int argc, char** argv) {
         io.DisplaySize = ImVec2(lw, lh);
         io.Fonts->AddFontDefault();
         LauncherFonts fonts;
-        fonts.Build(io.Fonts, data, {LauncherMenuScale(lw, lh) * 0.85f * size.dpi});
+        // Baked as the game bakes them (BotsApp::OnConfigureFonts: the menu's scale for the window), so the shot shows the
+        // text the game draws; the check fails if the popup would draw from a bake of another size (a resampled bitmap).
+        fonts.Build(io.Fonts, data, {LauncherMenuScale(lw, lh) * size.dpi});
         unsigned char* pixels = nullptr;
         int tw = 0, th = 0;
         io.Fonts->GetTexDataAsRGBA32(&pixels, &tw, &th);
@@ -167,9 +169,12 @@ int main(int argc, char** argv) {
         RasterizeDrawData(ImGui::GetDrawData(), size.dpi, size.width, size.height, io.Fonts->TexData, rgb);
         const bool ok = WritePng(out / (std::string("popup-") + c.name + "-" + size.Name() + ".png"), size.width, size.height, rgb);
         const bool inside = area.x >= 0 && area.z <= lw && area.w <= lh;
-        std::printf("popup %s %s: panel %.0fx%.0f at (%.0f,%.0f), %s%s\n", c.name, size.Name().c_str(), double(area.z - area.x),
-                    double(area.w - area.y), double(area.x), double(area.y), inside ? "inside" : "OUTSIDE", ok ? "" : " (NOT WRITTEN)");
-        if (!ok || !inside) ++problems;
+        const float mismatch = fonts.Mismatch(PopupScale(io.DisplaySize) * size.dpi);
+        const bool exact = std::fabs(mismatch - 1.0f) < 0.01f;
+        std::printf("popup %s %s: panel %.0fx%.0f at (%.0f,%.0f), %s, font bake %.2fx%s%s\n", c.name, size.Name().c_str(),
+                    double(area.z - area.x), double(area.w - area.y), double(area.x), double(area.y), inside ? "inside" : "OUTSIDE",
+                    double(mismatch), exact ? "" : " (NOT EXACT)", ok ? "" : " (NOT WRITTEN)");
+        if (!ok || !inside || !exact) ++problems;
         ImGui::DestroyContext(ctx);
       }
     }
