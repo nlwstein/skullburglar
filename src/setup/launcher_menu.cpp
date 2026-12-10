@@ -1378,10 +1378,7 @@ void LauncherMenu::AchievementRow(const AchievementLine& a, int index, float wid
   const ImVec2 c(r.min.x + S(28), r.min.y + S(14) + Size(FontRole::kLabel) * 0.5f);
   const float rad = S(9);
   if (a.unlocked) {
-    dl->AddCircleFilled(c, rad, color::kGold, 24);
-    dl->AddPolyline(std::array<ImVec2, 3>{ImVec2(c.x - rad * 0.45f, c.y + rad * 0.02f), ImVec2(c.x - rad * 0.1f, c.y + rad * 0.4f),
-                                         ImVec2(c.x + rad * 0.5f, c.y - rad * 0.38f)}.data(),
-                    3, color::kOnGold, ImDrawFlags_None, std::max(1.5f, S(2)));
+    DrawUnlockedMark(dl, c, rad, S(2));
   } else {
     dl->AddCircle(c, rad, color::kTextFaint, 24, std::max(1.0f, S(1.5f)));
   }

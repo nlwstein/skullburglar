@@ -607,8 +607,11 @@ class BotsApp : public rex::ReXApp {
     if (const char* sdk = std::getenv("BOTS_ACH_SDK_TOAST"); sdk && *sdk == '1')
       return rex::ReXApp::CreateAchievementNotificationDialog();
     if (!imgui_drawer() || !immediate_drawer() || !runtime()) return nullptr;
-    return std::make_unique<bots::AchievementPopupDialog>(imgui_drawer(), immediate_drawer(), runtime());
+    auto popup = std::make_unique<bots::AchievementPopupDialog>(imgui_drawer(), immediate_drawer(), runtime());
+    achievement_popup_ = popup.get();  // owned by the SDK app until shutdown; used only to load the pictures at game start
+    return popup;
   }
+  bots::AchievementPopupDialog* achievement_popup_ = nullptr;
 
   void OnPostLoadXexImage() override {
     ApplyDataPatches();
@@ -1046,8 +1049,9 @@ class BotsApp : public rex::ReXApp {
   void WriteAchievementCatalog() {
     if (!runtime() || !runtime()->kernel_state()) return;
     std::vector<bots::achievements::Info> list;
-    for (const auto& a : runtime()->kernel_state()->loaded_achievements())
-      list.push_back({a.id, a.label, a.description, a.unachieved_description, a.gamerscore});
+    const auto loaded = runtime()->kernel_state()->loaded_achievements();
+    for (const auto& a : loaded) list.push_back({a.id, a.label, a.description, a.unachieved_description, a.gamerscore});
+    if (achievement_popup_) achievement_popup_->Prewarm(loaded);  // the popup's pictures, now rather than mid-play
     const std::string err = bots::achievements::SaveCatalog(runtime()->user_data_root(), list);
     REXLOG_INFO("achievements: {} in the game's list{}{}", list.size(), err.empty() ? "" : ", catalog not written: ", err);
   }
