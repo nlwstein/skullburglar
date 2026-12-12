@@ -80,6 +80,7 @@
 #include "hybrid_state.h"
 #include "live_mic.h"
 #include "counterkill_port.h"
+#include "material_slots.h"
 #include "outline_flag.h"
 
 namespace bots::scenefeed {
@@ -1418,6 +1419,7 @@ struct LiveComponent {
   const char* env_path = nullptr;
   bool runtime = false;  // a material was made at run time (MaterialPath): re-read its parameters every frame
   std::vector<const char*> materials;
+  std::vector<uint8_t> capped;  // per material: a variant past InternMaterial's cap (material_slots.h)
   std::vector<uint64_t> fingerprints;  // per material, when `runtime` (MaterialFingerprint)
   std::vector<struct MicWatch*> mics;  // the cooked material instances this component draws with
 };
@@ -3462,9 +3464,13 @@ void Live(uint8_t* base) {
       lc.mesh_path = Intern(Path(mesh));
       lc.light_path = Intern(Path(c));
       lc.materials.clear();
+      lc.capped.assign(mat_count, 0);
       lc.runtime = false;
-      for (uint32_t i = 0; i < mat_count; ++i)
-        lc.materials.push_back(InternMaterial(MaterialPath(U32(mats + 4 * i), true, &lc.runtime)));
+      for (uint32_t i = 0; i < mat_count; ++i) {
+        const std::string path = MaterialPath(U32(mats + 4 * i), true, &lc.runtime);
+        lc.materials.push_back(InternMaterial(path));
+        lc.capped[i] = bots::matslots::Capped(path.empty(), lc.materials[i]);
+      }
       if (lc.runtime) {
         lc.fingerprints.resize(mat_count);
         for (uint32_t i = 0; i < mat_count; ++i) lc.fingerprints[i] = MaterialFingerprint(U32(mats + 4 * i));
@@ -3490,7 +3496,9 @@ void Live(uint8_t* base) {
           continue;
         }
         lc.fingerprints[i] = fp;
-        lc.materials[i] = InternMaterial(MaterialPath(U32(mats + 4 * i), true));
+        const std::string path = MaterialPath(U32(mats + 4 * i), true);
+        lc.materials[i] = InternMaterial(path);
+        lc.capped[i] = bots::matslots::Capped(path.empty(), lc.materials[i]);
       }
     }
     for (MicWatch* w : lc.mics)  // the cooked instances a fed component draws with are read after the walk
@@ -3501,8 +3509,10 @@ void Live(uint8_t* base) {
     const uint32_t dle = info.light_env.ok() ? U32(c + info.light_env.offset) : 0;
     if (dle != lc.dle) lc.dle = dle, lc.env_path = IsObject(dle) ? Intern(Path(dle)) : nullptr;
     if (!lc.mesh_path) continue;
-    // A run-time material past the variant cap (InternMaterial): skip the primitive rather than draw it wrong.
-    if (lc.runtime && std::find(lc.materials.begin(), lc.materials.end(), nullptr) != lc.materials.end()) continue;
+    // A run-time material past the variant cap (InternMaterial): skip the primitive rather than draw it wrong. An empty
+    // slot is nullptr too, but the mesh's own material draws there (B-441: a destroyed truck sets its paint instance to
+    // None, and the wreck vanished).
+    if (lc.runtime && bots::matslots::AnyCapped(lc.capped)) continue;
     // FPrimitiveSceneInfo requires both component flags for dynamic casting.
     // A mover can have a modulated light environment with its mesh disabled as a caster.
     const auto allows_shadow = [c](const Field& field) {
