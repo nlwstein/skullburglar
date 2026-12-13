@@ -51,6 +51,8 @@ struct HybridCamera {
   float fade_scale[3] = {1, 1, 1};
   float fade_overlay[3] = {0, 0, 0};
   float fade_amount = 0;
+  float god_exposure = 0;
+  float god_screen[2] = {};  // light point in texture space for this view
 };
 
 // Fill 4 (n1, hybrid_fill.cpp): the static meshes UE3 has attached to its scene, read from the live engine objects
@@ -141,6 +143,7 @@ struct HybridScene {
     uint32_t light_channels = ~0u;
     float sky[2][3]{};    // SceneInfo's upper and lower sky colors
     uint32_t sun_excluded = 0;  // light volumes or the mesh's cooked IrrelevantLights exclude the sun
+    uint32_t occluder = 0;
   };
   struct Skel {
     float transform[16];  // LocalToWorld
@@ -152,6 +155,7 @@ struct HybridScene {
     uint32_t lod = 0;                  // PredictedLODLevel: SpaceBases holds only this LOD's RequiredBones (B-265)
     uint32_t scene_info = 0;
     float sky[2][3]{};                 // SceneInfo's upper and lower sky colors
+    static constexpr uint32_t kGodOccluder = 1u << 1;
     static constexpr uint32_t kCastsDynamicShadow = 1u << 2;
     uint32_t flags = kCastsDynamicShadow;  // bots::outline::kSkelOutline: bSpecialHighlight (B-277e)
   };

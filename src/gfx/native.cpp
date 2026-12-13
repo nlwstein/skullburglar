@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -297,6 +298,17 @@ class NativeCommandProcessor final : public rg::CommandProcessor {
                 renderer_->texture_budget() ? fmt::format("{} MB", renderer_->texture_budget() / 1048576)
                                             : std::string("none (evicted by age)"));
     REXLOG_INFO("gfx native: graphics pipeline library: {}", renderer_->PipelineLibrarySupport());
+    // Leave the kind of GPU beside bots.toml, so the launcher can say what Automatic means for God rays on this machine.
+    // Only written when it changes; a failure just leaves the launcher's generic label.
+    {
+      namespace fs = std::filesystem;
+      std::error_code ec;
+      const fs::path hint = kernel_state_->emulator()->user_data_root() / "gpu_class.txt";
+      const std::string kind = bots::setup::GpuKindName(renderer_->gpu_kind());
+      std::string old;
+      if (std::ifstream in(hint); in) std::getline(in, old);
+      if (old != kind && fs::is_directory(hint.parent_path(), ec)) std::ofstream(hint, std::ios::trunc) << kind << "\n";
+    }
     REXLOG_INFO("gfx native: renderer up");
     return true;
   }

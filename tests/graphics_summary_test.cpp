@@ -39,7 +39,7 @@ int main() {
       using bots::setup::LauncherPage;
       // The Graphics and HDR pages, plus rendering settings on the Game and Controls pages.
       if (s.page == LauncherPage::kGraphics || s.page == LauncherPage::kHdr || s.cvar == "motion_blur" ||
-          s.cvar == "bloom" || s.cvar == "depth_of_field" || s.cvar == "weapon_kick") launcher.insert(s.cvar);
+          s.cvar == "bloom" || s.cvar == "depth_of_field" || s.cvar == "weapon_kick" || s.cvar == "god_rays") launcher.insert(s.cvar);
     }
     CHECK(launcher.size() >= 20);  // the catalog really was read
     for (const std::string& key : launcher) {
@@ -67,6 +67,20 @@ int main() {
     CHECK_HAS(AspectText(g), "16:10 -> back buffer 1280x800 (1.6:1)");
     g.aspect_setting = "auto", g.guest_height = 720;
     CHECK_HAS(AspectText(g), "auto -> back buffer 1280x720 (1.778:1)");
+  }
+
+  // God rays: the setting, what automatic resolved to and the GPU kind (setup/god_rays_choice.h).
+  {
+    GraphicsApplied g;
+    g.n1_active = true;
+    g.god_rays_auto = true, g.god_rays = false, g.gpu_kind = "integrated";
+    CHECK_HAS(GodRaysText(g), "auto -> off (gpu integrated)");
+    g.god_rays = true, g.gpu_kind = "discrete";
+    CHECK_HAS(GodRaysText(g), "auto -> on (gpu discrete)");
+    g.god_rays_auto = false, g.god_rays = false;
+    CHECK(GodRaysText(g) == "off");
+    g.n1_active = false;
+    CHECK(GodRaysText(g) == "original");
   }
 
   // Render resolution: the setting, the scale in effect and the size the game is drawn at.

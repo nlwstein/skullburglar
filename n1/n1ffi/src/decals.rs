@@ -187,6 +187,7 @@ impl Decals {
                     light_channels: u32::MAX,
                     sky: [[0.0; 3]; 2],
                     sun_excluded: 0,
+                    occluder: 0,
                 });
                 out_o.push(mat);
                 drawn += 1;
@@ -614,6 +615,7 @@ mod tests {
             light_channels: u32::MAX,
             sky: [[0.0; 3]; 2],
             sun_excluded: 0,
+            occluder: 0,
         };
         (m, inst)
     }

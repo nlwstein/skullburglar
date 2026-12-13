@@ -1,7 +1,7 @@
 //! B-313: the real `fs_god` shader (post.wgsl, naga -> SPIR-V) on a GPU against `godref`, the decoded game shader on the
-//! CPU. Synthetic masks (and a captured one, N1_GOD_MASK=file.pgm, 128x128 8-bit) are fed through the depth texture the
-//! way n1 feeds its own sky mask: depth 0 is sky, depth 1 (view distance = near plane) is geometry. Skips, passing, when
-//! no Vulkan 1.3 device loads (CI runners); N1_TEST_VULKAN=/path/to/libMoltenVK.dylib names the library to load.
+//! CPU. Synthetic masks and an optional retail capture (`N1_GOD_MASK`, 128x128 raw R8 or PGM) go straight into the
+//! ray pass's mask texture. Skips, passing, when no Vulkan 1.3 device loads (CI runners).
+//! N1_TEST_VULKAN=/path/to/libMoltenVK.dylib names the library to load.
 //! Prints the maximum and mean error per case (`cargo test --test godrays_gpu -- --nocapture`).
 #![allow(unsafe_op_in_unsafe_fn)] // a thin Vulkan harness: every call is unsafe, an extra block each adds nothing
 
@@ -184,9 +184,8 @@ fn barrier(
         })
 }
 
-/// Runs fs_god for each case (mask on a depth texture `scale` times 128 across, parameters) and returns the 128x128
-/// RGBA32F output of each.
-fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)], scale: u32) -> Vec<Vec<[f32; 3]>> {
+/// Upload the resolved R8 mask for each case and read back the 128x128 ray pass.
+fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)]) -> Vec<Vec<[f32; 3]>> {
     unsafe {
         let d = &gpu.device;
         let spv = n1ffi::shaders::spirv(&n1ffi::shaders::post_source()).expect("post.wgsl compiles");
@@ -195,27 +194,14 @@ fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)], scale: u32) -> Vec<Vec<[f32; 3
         let bind = |b, ty| {
             vk::DescriptorSetLayoutBinding::default().binding(b).descriptor_type(ty).descriptor_count(1).stage_flags(fr)
         };
-        let types = [
-            vk::DescriptorType::UNIFORM_BUFFER,
-            vk::DescriptorType::SAMPLER,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLER,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLED_IMAGE,
-        ];
-        let binds: Vec<_> = types.iter().enumerate().map(|(i, t)| bind(i as u32, *t)).collect();
+        let binds = [bind(0, vk::DescriptorType::UNIFORM_BUFFER), bind(8, vk::DescriptorType::SAMPLED_IMAGE)];
         let dsl = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&binds), None).unwrap();
         let dsls = [dsl];
         let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&dsls), None).unwrap();
         let out_fmt = vk::Format::R32G32B32A32_SFLOAT;
-        let mask_fmt = vk::Format::R16G16B16A16_SFLOAT;
-        let mk_pipe = |entry: &CStr, fmt: vk::Format| {
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(module).name(c"vs"),
-            vk::PipelineShaderStageCreateInfo::default().stage(fr).module(module).name(entry),
+            vk::PipelineShaderStageCreateInfo::default().stage(fr).module(module).name(c"fs_god"),
         ];
         let vi = vk::PipelineVertexInputStateCreateInfo::default();
         let ia = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
@@ -230,7 +216,7 @@ fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)], scale: u32) -> Vec<Vec<[f32; 3
         let cb = vk::PipelineColorBlendStateCreateInfo::default().attachments(&att);
         let dyns = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         let dy = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyns);
-        let fmts = [fmt];
+        let fmts = [out_fmt];
         let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&fmts);
         let pinfo = vk::GraphicsPipelineCreateInfo::default()
             .stages(&stages)
@@ -244,43 +230,13 @@ fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)], scale: u32) -> Vec<Vec<[f32; 3
             .dynamic_state(&dy)
             .layout(layout)
             .push_next(&mut rendering);
-        d.create_graphics_pipelines(vk::PipelineCache::null(), &[pinfo], None).map_err(|e| e.1).unwrap()[0]
-        };
-        let pipe = mk_pipe(c"fs_god", out_fmt);
-        let mask_pipe = mk_pipe(c"fs_god_mask", mask_fmt);
+        let pipe = d.create_graphics_pipelines(vk::PipelineCache::null(), &[pinfo], None).map_err(|e| e.1).unwrap()[0];
 
-        let smp = d
-            .create_sampler(
-                &vk::SamplerCreateInfo::default()
-                    .mag_filter(vk::Filter::LINEAR)
-                    .min_filter(vk::Filter::LINEAR)
-                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                    .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE),
-                None,
-            )
-            .unwrap();
-        let dim = GRID as u32 * scale;
-        let depth = gpu.image(
-            vk::Format::D32_SFLOAT,
-            dim,
-            dim,
-            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
-            vk::ImageAspectFlags::DEPTH,
-        );
-        let dummy = gpu.image(
-            vk::Format::R16G16B16A16_SFLOAT,
-            1,
-            1,
-            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
-            vk::ImageAspectFlags::COLOR,
-        );
-        // B-414: the sky mask the ray pass reads at binding 8, made by fs_god_mask from the depth texture.
         let maskimg = gpu.image(
-            mask_fmt,
+            vk::Format::R8_UNORM,
             GRID as u32,
             GRID as u32,
-            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+            vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
             vk::ImageAspectFlags::COLOR,
         );
         let target = gpu.image(
@@ -290,7 +246,7 @@ fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)], scale: u32) -> Vec<Vec<[f32; 3
             vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
             vk::ImageAspectFlags::COLOR,
         );
-        let depth_stage = gpu.buffer((dim * dim * 4) as u64, vk::BufferUsageFlags::TRANSFER_SRC);
+        let mask_stage = gpu.buffer((GRID * GRID) as u64, vk::BufferUsageFlags::TRANSFER_SRC);
         let ubo = gpu.buffer(POST_BYTES, vk::BufferUsageFlags::UNIFORM_BUFFER);
         let readback = gpu.buffer((GRID * GRID * 16) as u64, vk::BufferUsageFlags::TRANSFER_DST);
 
@@ -298,34 +254,17 @@ fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)], scale: u32) -> Vec<Vec<[f32; 3
             .create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&[
                     vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 1 },
-                    vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: 2 },
-                    vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: 6 },
+                    vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: 1 },
                 ]),
                 None,
             )
             .unwrap();
         let set = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&dsls)).unwrap()[0];
         let ub = [vk::DescriptorBufferInfo { buffer: ubo.buf, offset: 0, range: POST_BYTES }];
-        let sm = [vk::DescriptorImageInfo { sampler: smp, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];
-        let img = |v| [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: v, image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL }];
-        let (di, mi, du) = (img(dummy.view), img(maskimg.view), [vk::DescriptorImageInfo {
-            sampler: vk::Sampler::null(),
-            image_view: depth.view,
-            image_layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-        }]);
-        fn wimg<'a>(set: vk::DescriptorSet, b: u32, info: &'a [vk::DescriptorImageInfo]) -> vk::WriteDescriptorSet<'a> {
-            vk::WriteDescriptorSet::default().dst_set(set).dst_binding(b).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(info)
-        }
+        let mask = [vk::DescriptorImageInfo::default().image_view(maskimg.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let writes = [
             vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ub),
-            vk::WriteDescriptorSet::default().dst_set(set).dst_binding(1).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sm),
-            vk::WriteDescriptorSet::default().dst_set(set).dst_binding(6).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sm),
-            wimg(set, 2, &di),
-            wimg(set, 3, &di),
-            wimg(set, 4, &di),
-            wimg(set, 5, &du),
-            wimg(set, 7, &di),
-            wimg(set, 8, &mi),
+            vk::WriteDescriptorSet::default().dst_set(set).dst_binding(8).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&mask),
         ];
         d.update_descriptor_sets(&writes, &[]);
 
@@ -338,21 +277,13 @@ fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)], scale: u32) -> Vec<Vec<[f32; 3
         let fence = d.create_fence(&vk::FenceCreateInfo::default(), None).unwrap();
 
         let mut results = vec![];
-        let mut first = true;
         for (mask, p) in cases {
-            // Depth texture: texel (x, y) of the mask covers scale x scale depth texels.
-            let ptr = d.map_memory(depth_stage.mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).unwrap() as *mut f32;
-            for y in 0..dim as usize {
-                for x in 0..dim as usize {
-                    let m = mask.0[(y / scale as usize) * GRID + x / scale as usize];
-                    *ptr.add(y * dim as usize + x) = if m > 0.0 { 0.0 } else { 1.0 };
-                }
+            let ptr = d.map_memory(mask_stage.mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).unwrap() as *mut u8;
+            for (i, &m) in mask.0.iter().enumerate() {
+                *ptr.add(i) = (m * 255.0).round() as u8;
             }
-            d.unmap_memory(depth_stage.mem);
-            // P: g0 = light, magnitude, decay; g1 = colour, exposure; dof2.z = near plane 1; comp.x = sky distance 5e4.
+            d.unmap_memory(mask_stage.mem);
             let mut blk = [0f32; POST_FLOATS];
-            blk[4 * 2 + 2] = 1.0; // dof2.z
-            blk[4 * 4] = 5.0e4; // comp.x
             blk[4 * 5..4 * 5 + 4].copy_from_slice(&[p.light[0], p.light[1], p.magnitude, p.decay]);
             blk[4 * 6..4 * 6 + 4].copy_from_slice(&[p.color[0], p.color[1], p.color[2], p.exposure]);
             let up = d.map_memory(ubo.mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).unwrap() as *mut f32;
@@ -362,49 +293,27 @@ fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)], scale: u32) -> Vec<Vec<[f32; 3
             d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
             d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).unwrap();
             let all = vk::PipelineStageFlags::ALL_COMMANDS;
-            let dep = vk::ImageAspectFlags::DEPTH;
             let col = vk::ImageAspectFlags::COLOR;
             let l = vk::ImageLayout::UNDEFINED;
-            let mut pre = vec![
-                barrier(depth.img, dep, if first { l } else { vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL }, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE, vk::AccessFlags::TRANSFER_WRITE),
+            let pre = [
                 barrier(target.img, col, l, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::AccessFlags::empty(), vk::AccessFlags::COLOR_ATTACHMENT_WRITE),
-                barrier(maskimg.img, col, l, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::AccessFlags::empty(), vk::AccessFlags::COLOR_ATTACHMENT_WRITE),
+                barrier(maskimg.img, col, l, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE),
             ];
-            if first {
-                pre.push(barrier(dummy.img, col, l, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::empty(), vk::AccessFlags::SHADER_READ));
-            }
             d.cmd_pipeline_barrier(cmd, all, all, vk::DependencyFlags::empty(), &[], &[], &pre);
             d.cmd_copy_buffer_to_image(
                 cmd,
-                depth_stage.buf,
-                depth.img,
+                mask_stage.buf,
+                maskimg.img,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &[vk::BufferImageCopy::default()
-                    .image_subresource(vk::ImageSubresourceLayers { aspect_mask: dep, mip_level: 0, base_array_layer: 0, layer_count: 1 })
-                    .image_extent(vk::Extent3D { width: dim, height: dim, depth: 1 })],
+                    .image_subresource(vk::ImageSubresourceLayers { aspect_mask: col, mip_level: 0, base_array_layer: 0, layer_count: 1 })
+                    .image_extent(vk::Extent3D { width: GRID as u32, height: GRID as u32, depth: 1 })],
             );
             d.cmd_pipeline_barrier(
                 cmd, all, all, vk::DependencyFlags::empty(), &[], &[],
-                &[barrier(depth.img, dep, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ)],
+                &[barrier(maskimg.img, col, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ)],
             );
             let rect = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: vk::Extent2D { width: GRID as u32, height: GRID as u32 } };
-            // The sky mask pass, then the mask to the sampled layout for the ray pass.
-            let matt = [vk::RenderingAttachmentInfo::default()
-                .image_view(maskimg.view)
-                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .load_op(vk::AttachmentLoadOp::DONT_CARE)
-                .store_op(vk::AttachmentStoreOp::STORE)];
-            d.cmd_begin_rendering(cmd, &vk::RenderingInfo::default().render_area(rect).layer_count(1).color_attachments(&matt));
-            d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: GRID as f32, height: GRID as f32, min_depth: 0.0, max_depth: 1.0 }]);
-            d.cmd_set_scissor(cmd, 0, &[rect]);
-            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, mask_pipe);
-            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, layout, 0, &[set], &[]);
-            d.cmd_draw(cmd, 3, 1, 0, 0);
-            d.cmd_end_rendering(cmd);
-            d.cmd_pipeline_barrier(
-                cmd, all, all, vk::DependencyFlags::empty(), &[], &[],
-                &[barrier(maskimg.img, col, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::COLOR_ATTACHMENT_WRITE, vk::AccessFlags::SHADER_READ)],
-            );
             let catt = [vk::RenderingAttachmentInfo::default()
                 .image_view(target.view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -435,7 +344,6 @@ fn run_gpu(gpu: &Gpu, cases: &[(&Mask, &Params)], scale: u32) -> Vec<Vec<[f32; 3
             d.queue_submit(gpu.queue, &[vk::SubmitInfo::default().command_buffers(&cmds)], fence).unwrap();
             d.wait_for_fences(&[fence], true, u64::MAX).unwrap();
             d.reset_fences(&[fence]).unwrap();
-            first = false;
             let rp = d.map_memory(readback.mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).unwrap() as *const f32;
             let px: Vec<[f32; 3]> = (0..GRID * GRID).map(|i| [*rp.add(i * 4), *rp.add(i * 4 + 1), *rp.add(i * 4 + 2)]).collect();
             d.unmap_memory(readback.mem);
@@ -505,26 +413,23 @@ fn shader_matches_reference() {
             cases.push((format!("captured L=({:.2},{:.2})", l[0], l[1]), m.clone(), Params { light: l, ..params() }));
         }
     }
-    for scale in [1u32, 3] {
-        let refs: Vec<&(String, Mask, Params)> = cases.iter().collect();
-        let got = run_gpu(&gpu, &refs.iter().map(|c| (&c.1, &c.2)).collect::<Vec<_>>(), scale);
-        let (mut worst, mut mean_sum, mut bad_sum) = (0f32, 0f32, 0);
-        for (c, g) in cases.iter().zip(&got) {
-            let want = godref::render(&c.1, &c.2);
-            let (max, mean, bad) = stats(g, &want);
-            eprintln!("scale {scale} {:<28} max {max:.2e} mean {mean:.2e} pixels over 1e-3: {bad}", c.0);
-            worst = worst.max(max);
-            mean_sum += mean;
-            bad_sum += bad;
-            // Measured 4e-8 (float rounding). A flipped predicate or mask step would be about 0.01.
-            assert!(max < 1e-5, "{}: max error {max}", c.0);
-            assert!(mean < 1e-6, "{}: mean error {mean}", c.0);
-        }
-        eprintln!(
-            "scale {scale}: {} cases, worst max {worst:.2e}, mean of means {:.2e}, pixels over 1e-3 {bad_sum} of {}",
-            cases.len(),
-            mean_sum / cases.len() as f32,
-            cases.len() * GRID * GRID
-        );
+    let got = run_gpu(&gpu, &cases.iter().map(|(_, mask, params)| (mask, params)).collect::<Vec<_>>());
+    let (mut worst, mut mean_sum, mut bad_sum) = (0f32, 0f32, 0);
+    for (c, g) in cases.iter().zip(&got) {
+        let want = godref::render(&c.1, &c.2);
+        let (max, mean, bad) = stats(g, &want);
+        eprintln!("{:<28} max {max:.2e} mean {mean:.2e} pixels over 1e-3: {bad}", c.0);
+        worst = worst.max(max);
+        mean_sum += mean;
+        bad_sum += bad;
+        // Measured 4e-8 (float rounding). A flipped predicate or mask step would be about 0.01.
+        assert!(max < 1e-5, "{}: max error {max}", c.0);
+        assert!(mean < 1e-6, "{}: mean error {mean}", c.0);
     }
+    eprintln!(
+        "{} cases, worst max {worst:.2e}, mean of means {:.2e}, pixels over 1e-3 {bad_sum} of {}",
+        cases.len(),
+        mean_sum / cases.len() as f32,
+        cases.len() * GRID * GRID
+    );
 }

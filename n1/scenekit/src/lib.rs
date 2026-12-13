@@ -92,6 +92,8 @@ pub struct MaterialDesc<'a> {
     pub texture: u32, // NONE = flat grey
     pub blend: Blend,
     pub two_sided: bool,
+    /// Material.bCastsGodRays - inherited through material instances.
+    pub casts_god_rays: bool,
     /// N8's material graph, when the material resolved to one (backends that can't use it draw `texture`).
     pub def: Option<&'a assetdb::MatDef>,
     /// Texture ids for `def.textures`, in order (NONE = missing).
@@ -145,6 +147,8 @@ pub struct Instance {
     /// Upper and lower sky colors from the guest scene attachment.
     pub sky: [[f32; 3]; 2],
     pub sun_excluded: u32,
+    /// World-depth primitive eligible for the UE3 occluder prepass.
+    pub occluder: u32,
 }
 
 /// Interleaved vertex as both backends upload it.

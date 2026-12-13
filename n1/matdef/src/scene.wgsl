@@ -371,6 +371,8 @@ fn material_input(i: VOut, N: vec3<f32>, T0: vec3<f32>, B: vec3<f32>, V: vec3<f3
 
 {{DISTORTION}}
 
+{{GOD_MASK}}
+
 // Two entry points: `fs` for draws whose instance has cached static lights that reach it, `fs_nomask` for every other
 // draw. The cached light code costs the T480 (UHD 620) time even where it never runs (register pressure), so the draws
 // that can't use it get a pipeline without it; their `cached` term is zero either way.

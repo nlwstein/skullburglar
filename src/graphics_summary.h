@@ -56,6 +56,10 @@ struct GraphicsApplied {
   bool vertex_specular = true;  // the `vertex_specular` setting (it applies at the next start)
   bool bloom = true;
   bool depth_of_field = true;
+  bool god_rays = true;             // resolved: what the renderer applies
+  bool god_rays_auto = true;        // the setting is "auto" (god_rays is then the GPU's default)
+  std::string god_rays_setting = "auto";  // the `god_rays` setting as written
+  std::string gpu_kind = "unknown";  // discrete, integrated, apple, other (setup/god_rays_choice.h)
   // What the new renderer reports it applied (valid only when n1_reported).
   bool n1_reported = false;
   uint32_t n1_aa_mode = 0;  // 0 off, 1 FXAA, 2 SMAA
@@ -176,6 +180,13 @@ inline std::string PresentText(const GraphicsApplied& g) {
   return t + (g.present_vsync ? " (FIFO)" : " (IMMEDIATE if the driver has it, else MAILBOX or FIFO; the 'VulkanPresenter: Created' line has the mode used)");
 }
 
+// "auto -> on (gpu discrete)", "off", "original" without the new renderer.
+inline std::string GodRaysText(const GraphicsApplied& g) {
+  if (!g.n1_active) return "original";
+  if (!g.god_rays_auto) return OnOff(g.god_rays);
+  return std::string("auto -> ") + OnOff(g.god_rays) + " (gpu " + g.gpu_kind + ")";
+}
+
 inline std::string PauseBlurText(const GraphicsApplied& g) {
   if (!g.pause_blur_setting) return "off";
   if (!g.n1_active) return "off (needs the new renderer)";
@@ -220,6 +231,7 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"distortion", g.n1_active ? OnOff(g.distortion) : "original"},
       {"fullscreen", OnOff(g.fullscreen)},
       {"motion_blur", OnOff(g.motion_blur)},
+      {"god_rays", GodRaysText(g)},
       {"weapon_kick", WeaponKickText(g)},
       {"pre1_occlusion", g.pre1_occlusion + (g.n1_active ? " (only the pre-1.0 renderer uses it)" : "")},
       {"vulkan_hdr", HdrText(g)},

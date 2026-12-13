@@ -246,7 +246,7 @@ fn gamma_out(c0: vec3<f32>, frag: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(g, 1.0);
 }
 
-// B-307: the port's god-rays composite adds the mean of 8 jittered taps of the ray texture (stored /4) to the scene,
+// B-307: the port's god-rays composite adds 4x the mean of 8 jittered taps of the ray texture to the scene,
 // after the DOF/bloom mix and before the multiplier and gamma (draw 174's c252-c255).
 const GOD_TAPS = array<vec2<f32>, 8>(
     vec2<f32>(0.02255, -0.00457), vec2<f32>(0.01217, 0.01798),
@@ -262,33 +262,16 @@ const GOD_TAPS = array<vec2<f32>, 8>(
 //   - 80 iterations (loop constant 0x50) from the pixel toward L (uv -= step). The mask fetch is predicated on the
 //     remaining x distance, rx = |uv.x - L.x| - k * |step.x|, being >= 0, so the march stops at L (k <= 128 * max axis).
 //   - The mask is a 128x128 target sampled with the bilinear filter; the shader only keeps whether the value is > 0.
-//     It is alpha: 1 on sky, 0 on geometry (a weight under 1/512 counts as 0, see GOD_MASK_EPS). n1 has no mask target: a texel is sky when the depth at its centre says so.
+//     The shipped prepass resolves alpha from GodRaysBuffer. A depth-tested bCastsGodRays material writes 1,
+//     occluders and clear alpha leave 0. We draw the same coverage into R8 (vkr/god_mask.rs).
 //   - acc += step_mask * w; then w = sat(w - decay) (g0.w). Out = sat(acc * magnitude * (1 - |uv - L|^2) * colour)
 //     * exposure. magnitude is g0.z, colour^2.2 and exposure g1.
-// B-313: the port draws its mask without the sky dome, so its sky is everything past the level geometry. n1's depth
-// has the dome in it (a level's sky is a mesh, not the cleared background), so sky is a view distance of at least
-// comp.x (UE units), or nothing drawn.
-fn god_sky(px: vec2<i32>) -> bool {
-    let d = textureLoad(depth, px, 0);
-    return d <= 0.0 || p.dof2.z / d >= p.comp.x;
-}
-
 const GOD_GRID = 128;
 // The mask test is "the bilinear value is not 0". The hardware filters with an 8-bit fraction, so a texel weighing less than
 // half a step contributes nothing; the same threshold keeps the GPU and godref.rs from disagreeing on rounding noise.
 const GOD_MASK_EPS = 0.001953125;
 
-// One texel of the 128x128 sky mask: the depth at the texel's centre.
-fn god_texel(t: vec2<i32>) -> f32 {
-    let dims = vec2<i32>(textureDimensions(depth));
-    let c = clamp(t, vec2<i32>(0), vec2<i32>(GOD_GRID - 1));
-    let px = clamp(vec2<i32>((vec2<f32>(c) + 0.5) * vec2<f32>(dims) / f32(GOD_GRID)), vec2<i32>(0), dims - vec2<i32>(1));
-    return select(0.0, 1.0, god_sky(px));
-}
-
-// B-414: the mask is made once per frame (fs_god_mask, one depth fetch per texel) into a 128x128 target that the ray pass reads
-// through `gods` (binding 8: the ray pass doesn't read the rays texture). Before, each of the 80 steps of every ray pixel
-// fetched four depths at full resolution and ran the sky test (a division) on each. The values are the same 0 or 1.
+// Binding 8 is the prepass mask here and the ray texture in the composite.
 fn god_texel_m(t: vec2<i32>) -> f32 {
     return textureLoad(gods, clamp(t, vec2<i32>(0), vec2<i32>(GOD_GRID - 1)), 0).r;
 }
@@ -304,17 +287,11 @@ fn god_mask(uv: vec2<f32>) -> f32 {
     return mix(a, b, fr.y);
 }
 
-// The sky mask, one texel per pixel of the 128x128 target (r: 1 on sky, 0 on geometry).
-@fragment
-fn fs_god_mask(i: VOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(god_texel(vec2<i32>(i.pos.xy)), 0.0, 0.0, 1.0);
-}
-
 @fragment
 fn fs_god(i: VOut) -> @location(0) vec4<f32> {
     // B-313 diagnostics (debug bits 18-19, in comp.w): 2 = the sky mask texel at this pixel.
     if (p.comp.w > 1.5) {
-        return vec4<f32>(vec3<f32>(god_texel(vec2<i32>(floor(i.uv * f32(GOD_GRID)))) * 0.25), 1.0);
+        return vec4<f32>(vec3<f32>(god_texel_m(vec2<i32>(i.pos.xy)) * 0.25), 1.0);
     }
     let l = clamp(p.g0.xy, vec2<f32>(0.0), vec2<f32>(1.0));
     let d = i.uv - l;
@@ -340,16 +317,6 @@ fn fs_god(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(v, 1.0);
 }
 
-// B-320: the rays fade in with the distance of what they land on (taps[3]: x near, y 1 / (far - near); y = 0 is off).
-// godref.rs `depth_fade` is this function.
-fn god_depth_fade(z: f32) -> f32 {
-    if (p.taps[3].y <= 0.0) {
-        return 1.0;
-    }
-    let t = clamp((z - p.taps[3].x) * p.taps[3].y, 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
-}
-
 fn composite(px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
     var c = textureLoad(src, px, 0).rgb;
     if (p.comp.z > 0.5) {
@@ -365,10 +332,12 @@ fn composite(px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
         for (var k = 0; k < 8; k++) {
             g += textureSample(gods, smp, uv + GOD_TAPS[k]).rgb;
         }
-        // B-313: the mean of the 8 taps. The port stores its rays / 4 in an 8888 target and the composite's x4 undoes
-        // that; fs_god writes them unscaled into a float target, so a x4 here made them 4 times too strong (a sweep
-        // against the port at the 73575 sun views: x1, x1/2, x1/3, x1/4 gave mean abs. difference 9.9, 7.6, 6.7, 6.2).
-        c += g * 0.125 * god_depth_fade(view_z(px));
+        // At checkpoint 43310, camera turned 180 degrees from spawn, the shipped ray pass writes with full strength (c0.x = 1).
+        // The composite applies c251.x = 4 and c249.z = 1/8. Ray captures match Xenia Canary at that gain.
+        // B-313's earlier 73575 sweep (4x, 2x, 4/3x, 1x: mean errors 9.9, 7.6, 6.7, 6.2) used the old ray pass.
+        // B-320 faded the rays in over 2000-8000 UE units to keep the low sun from veiling nearby walls in Mountain City.
+        // Retail uses depth for DoF then adds the rays over the result.
+        c += g * (4.0 / 8.0);
         if (p.taps[4].w > 1.5) {
             // B-313 diagnostics: the god-rays texture alone (x4, to see it).
             c = textureLoad(gods, min(vec2<i32>(floor(uv * 128.0)), vec2<i32>(127)), 0).rgb * 4.0;

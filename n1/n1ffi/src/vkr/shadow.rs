@@ -710,7 +710,8 @@ impl Renderer {
         let cull = &self.shadows.cull;
         let casters = &self.shadows.casters;
         let on = self.knobs.shadow_imask && cull.len() == n;
-        for (i, g) in self.gpu_insts.iter_mut().enumerate() {
+        // Only the scene's instances: the god-ray mask's batched copies follow them (`god_mask::batch`) and don't read p2.
+        for (i, g) in self.gpu_insts.iter_mut().take(self.spheres.len()).enumerate() {
             g.p2 = if !on || n == 0 {
                 all
             } else {

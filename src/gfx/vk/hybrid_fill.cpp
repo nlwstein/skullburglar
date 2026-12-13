@@ -586,6 +586,15 @@ void Renderer::HoldN1Preload(void* h, bool may_flush) {
   host->any_scene = true, host->last_scene = end;
 }
 
+bool Renderer::GodRaysEnabled() {
+  const std::string setting = rex::cvar::GetFlagByName("god_rays");
+  const bots::setup::GpuKind gpu = gpu_kind();
+  const bots::setup::GodRaysResolved r = bots::setup::ResolveGodRays(setting, gpu);
+  const uint32_t state = 4u | (r.automatic ? 2u : 0u) | (r.on ? 1u : 0u);
+  if (god_rays_logged_.exchange(state) != state) REXLOG_INFO("{}", bots::setup::GodRaysLogLine(setting, r, gpu));
+  return r.on;
+}
+
 bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2D& area) {
   HybridState* state = FindHybridState();
   auto* host = static_cast<N1Host*>(n1_host_);
@@ -717,6 +726,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     out.light_channels = in.light_channels;
     std::memcpy(out.sky, in.sky, sizeof(out.sky));
     out.sun_excluded = in.sun_excluded;
+    out.occluder = in.occluder;
     out.mat_offset = uint32_t(host->material_handles.size());
     out.mat_count = in.mat_count;
     for (uint32_t i = 0; i < in.mat_count; ++i)
@@ -919,6 +929,8 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   std::memcpy(camera.view, view_cam->view, sizeof(camera.view));
   std::memcpy(camera.proj, view_cam->proj, sizeof(camera.proj));
   std::memcpy(camera.location, view_cam->location, sizeof(camera.location));
+  camera.god_exposure = view_cam->god_exposure;
+  std::memcpy(camera.god_screen, view_cam->god_screen, sizeof(camera.god_screen));
   // UE3's infinite perspective: proj[14] = -near * proj[10].
   camera.near_plane = view_cam->proj[10] != 0 ? -view_cam->proj[14] / view_cam->proj[10] : 5.0f;
   N1Target t{};
@@ -929,6 +941,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   t.anisotropic_filtering = uint32_t(rex::cvar::Query<int32_t>("anisotropic_filtering"));
   t.bloom = rex::cvar::Query<bool>("bloom");
   t.depth_of_field = rex::cvar::Query<bool>("depth_of_field");
+  t.god_rays = GodRaysEnabled();
   t.view = target.view;
   t.layout = VK_IMAGE_LAYOUT_GENERAL;
   t.width = target.width, t.height = target.height;
@@ -1592,6 +1605,12 @@ void Renderer::HoldN1Preload(void*, bool) {}
 double Renderer::n1_seconds_since_resume() const { return -1; }
 #endif
 
+bots::setup::GpuKind Renderer::gpu_kind() const {
+  const VkPhysicalDeviceProperties* p = nullptr;
+  vmaGetPhysicalDeviceProperties(allocator_, &p);
+  return p ? bots::setup::ClassifyGpu(uint32_t(p->deviceType), p->vendorID) : bots::setup::GpuKind::kUnknown;
+}
+
 void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   if (graphics_checks_++ % 30 != 0) return;  // the line only changes with a setting or the window: twice a second is plenty
   using rex::cvar::GetFlagByName;
@@ -1625,6 +1644,10 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.vertex_specular = Query<bool>("vertex_specular");
   g.bloom = Query<bool>("bloom");
   g.depth_of_field = Query<bool>("depth_of_field");
+  g.god_rays_setting = GetFlagByName("god_rays");
+  g.god_rays = bots::setup::ResolveGodRays(g.god_rays_setting, gpu_kind()).on;
+  g.god_rays_auto = bots::setup::ResolveGodRays(g.god_rays_setting, gpu_kind()).automatic;
+  g.gpu_kind = bots::setup::GpuKindName(gpu_kind());
   g.framerate_limit = Query<uint32_t>("framerate_limit");
   g.present_vsync = Query<bool>("present_vsync");
   for (const char* cvar : {"vulkan_allow_present_mode_immediate", "vulkan_allow_present_mode_mailbox",
