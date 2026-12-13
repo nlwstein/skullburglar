@@ -1346,6 +1346,13 @@ pub extern "C" fn n1_set_distortion(on: u32) {
     );
 }
 
+/// The launcher's "God rays" setting at the start (before `n1_create`). Off builds no mask pipelines and no position
+/// copies for the mask. `N1Target::god_rays` carries every later change (see `vkr::god_mask::set_setting`).
+#[unsafe(no_mangle)]
+pub extern "C" fn n1_set_god_rays(on: u32) {
+    vkr::god_mask::set_setting(on != 0);
+}
+
 /// #56: the "Pause background blur" setting. On (the default): the pause menu's backdrop is blurred (once per pause) and tinted;
 /// off: tinted only. The host calls it every frame with the setting's current value.
 #[unsafe(no_mangle)]
@@ -1810,6 +1817,7 @@ pub unsafe extern "C" fn n1_record(
             depth_of_field: t.depth_of_field != 0,
             god_rays: t.god_rays != 0,
         };
+        vkr::god_mask::set_setting(target.god_rays);
         i.env_map.clear();
         for p in &i.env_paths {
             let e = i.renderer.lighting.env_index.get(p).map(|&x| x as u32);

@@ -282,6 +282,9 @@ void n1_set_pause_blur(uint32_t on);
 /* The "Distortion" setting: refraction, heat haze and blast shimmer (the distortion pass) and the scene-color materials.
  * 0 is the picture and cost of 1.24.0. Takes effect at the next start: call once, before n1_create. */
 void n1_set_distortion(uint32_t on);
+/* The "God rays" setting at the start (call before n1_create): 0 skips building the mask's pipelines and the meshes'
+ * position copies. N1Target.god_rays then carries the setting every frame; turned on later, both paths still work. */
+void n1_set_god_rays(uint32_t on);
 /* B-292: the picture of the game's DamageEffectTexture render target (hit-direction marks): w x h texels, 4 bytes each in
  * B, G, R, A order (the guest's channels as drawn). Stays until the next call; NULL (or a zero size) clears it. */
 void n1_set_damage_tex(N1Renderer* r, const uint8_t* bgra, uint32_t w, uint32_t h);

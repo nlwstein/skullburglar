@@ -1,0 +1,3 @@
+[
+ "God rays now look like the original game's: strong light shafts around buildings and scenery, fading in and out smoothly at any frame rate. Thanks to boma for rebuilding them. They cost a few frames a second in sunny scenes on weak integrated graphics; turning off God rays on the launcher's Game page (or with F6 in the game) gives that speed back."
+]

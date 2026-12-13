@@ -38,7 +38,7 @@ use std::sync::Arc;
 mod ab;
 mod aa;
 pub(crate) mod distortion;
-mod god_mask;
+pub(crate) mod god_mask;
 mod gprof;
 pub(crate) mod ao;
 mod msaa;
@@ -172,7 +172,8 @@ struct GpuMesh {
     ibuf: Buf,
     /// Static meshes: byte offset in `vbuf` of a copy of the positions alone (12 bytes a vertex), after the interleaved
     /// vertices. The god-ray mask's position-only draws read it: the same floats at a fifth of the fetch (pr65opt).
-    pos_at: u64,
+    /// None: uploaded with God rays off, or a decal (never an occluder).
+    pos_at: Option<u64>,
 }
 
 struct Upload {
@@ -4159,10 +4160,10 @@ impl Renderer {
         let done = self.completed;
         if let Some(k) = self.free_skin.iter().position(|&(s, _)| s <= done) {
             let (_, id) = self.free_skin.swap_remove(k);
-            self.skin_meshes[id as usize] = GpuMesh { vbuf, ibuf, pos_at: 0 };
+            self.skin_meshes[id as usize] = GpuMesh { vbuf, ibuf, pos_at: None };
             return Ok(id);
         }
-        self.skin_meshes.push(GpuMesh { vbuf, ibuf, pos_at: 0 });
+        self.skin_meshes.push(GpuMesh { vbuf, ibuf, pos_at: None });
         Ok(self.skin_meshes.len() as u32 - 1)
     }
 
@@ -4173,7 +4174,7 @@ impl Renderer {
             return;
         }
         if let Some(gm) = self.skin_meshes.get_mut(id as usize) {
-            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null(), pos_at: 0 });
+            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null(), pos_at: None });
             self.ctr.bytes_freed += old.vbuf.cap + old.ibuf.cap;
             self.ctr.skin_meshes_freed += 1;
             self.defer_at(serial, Garbage::Buffer(old.vbuf));
@@ -4190,7 +4191,7 @@ impl Renderer {
             return;
         }
         if let Some(gm) = self.meshes.get_mut(id as usize) {
-            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null(), pos_at: 0 });
+            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null(), pos_at: None });
             self.ctr.bytes_freed += old.vbuf.cap + old.ibuf.cap;
             self.ctr.meshes_freed += 1;
             self.mesh_info[id as usize].sections.clear();
@@ -4321,15 +4322,18 @@ impl Renderer {
         let vb: &[u8] = bytemuck::cast_slice(&verts);
         let ib: &[u8] = bytemuck::cast_slice(m.indices);
         // The positions again, packed, for the god-ray mask's position-only draws (`GpuMesh::pos_at`).
-        let pb: &[u8] = bytemuck::cast_slice(m.positions);
-        let pos_at = (vb.len() as u64).next_multiple_of(16);
+        let pb: &[u8] = if !reuse && god_mask::setting_on() { bytemuck::cast_slice(m.positions) } else { &[] };
+        let copy_at = (vb.len() as u64).next_multiple_of(16);
+        let pos_at = (!pb.is_empty()).then_some(copy_at);
         let mut vbuf = self.buffer(
-            pos_at + pb.len() as u64,
+            pos_at.map_or(vb.len() as u64, |at| at + pb.len() as u64),
             vk::BufferUsageFlags::VERTEX_BUFFER,
             "n1 vertices",
         )?;
         vbuf.bytes()[..vb.len()].copy_from_slice(vb);
-        vbuf.bytes()[pos_at as usize..pos_at as usize + pb.len()].copy_from_slice(pb);
+        if let Some(at) = pos_at {
+            vbuf.bytes()[at as usize..at as usize + pb.len()].copy_from_slice(pb);
+        }
         let mut ibuf = self.buffer(
             ib.len() as u64,
             vk::BufferUsageFlags::INDEX_BUFFER,
@@ -4381,7 +4385,7 @@ impl Renderer {
     pub fn free_decal(&mut self, mesh: u32, light: u32) {
         let serial = self.last_serial + 1;
         if let Some(gm) = self.meshes.get_mut(mesh as usize) {
-            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null(), pos_at: 0 });
+            let old = std::mem::replace(gm, GpuMesh { vbuf: Buf::null(), ibuf: Buf::null(), pos_at: None });
             self.mesh_info[mesh as usize].sections.clear();
             self.defer_at(serial, Garbage::Buffer(old.vbuf));
             self.defer_at(serial, Garbage::Buffer(old.ibuf));

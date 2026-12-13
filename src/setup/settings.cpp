@@ -72,9 +72,8 @@ REXCVAR_DEFINE_BOOL(bloom, true, "bots/Display", "Glow around bright parts of th
 REXCVAR_DEFINE_BOOL(depth_of_field, true, "bots/Display", "The game's focus blur with the new renderer");
 REXCVAR_DEFINE_BOOL(distortion, true, "bots/Display",
                     "Water refraction, heat haze and blast shimmer with the new renderer (applies at the next start)");
-REXCVAR_DEFINE_STRING(god_rays, "auto", "bots/Display",
-                      "The game's light shafts with the new renderer (auto, on, off). auto is on with a dedicated graphics "
-                      "card or Apple graphics, off with other integrated graphics");
+REXCVAR_DEFINE_STRING(god_rays, "on", "bots/Display",
+                      "The game's light shafts with the new renderer (on, off); anything but off is on");
 REXCVAR_DEFINE_BOOL(pause_blur, true, "bots/Display", "Blur the game behind the pause menu (new renderer)");
 
 namespace bots::setup {
@@ -96,6 +95,7 @@ std::vector<std::pair<std::string, std::string>>& AppDefaultValues() {
 // the choice it matches.
 std::string Normalize(const Setting& s, const rex::cvar::FlagEntry* info, std::string text) {
   if (s.cvar == "renderer" && text != "pre1") return "new";
+  if (s.cvar == "god_rays") return GodRaysOn(text) ? "on" : "off";
   if (info && info->type == rex::cvar::FlagType::Double) {
     for (const auto& choice : s.choices) {
       if (SameValue(choice.value, text)) return choice.value;
@@ -120,15 +120,6 @@ void RegisterAppDefault(const std::string& cvar, const std::string& value) {
   AppDefaultValues().emplace_back(cvar, value);
 }
 
-namespace {
-fs::path& GpuHintPath() {
-  static fs::path path;
-  return path;
-}
-}  // namespace
-
-void SetGpuHintFile(const fs::path& file) { GpuHintPath() = file; }
-
 std::vector<Setting> LoadSettings() {
   auto settings = SettingsCatalog();
   // Settings whose cvar the GPU plugin didn't register aren't shown; the renderer choice needs a build with n1.
@@ -145,16 +136,6 @@ std::vector<Setting> LoadSettings() {
       if (cvar == s.cvar) s.default_value = value;
     }
     s.default_value = Normalize(s, info, s.default_value);
-    if (s.cvar == "god_rays") {
-      GpuKind kind = GpuKind::kUnknown;
-      if (std::ifstream in(GpuHintPath()); in) {
-        std::string text;
-        std::getline(in, text);
-        kind = ParseGpuKind(text);
-      }
-      for (auto& c : s.choices)
-        if (c.value == "auto") c.label = AutoGodRaysLabel(kind);
-    }
   }
   return settings;
 }

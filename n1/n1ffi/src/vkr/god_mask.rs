@@ -48,6 +48,19 @@ fn vs_skin(@location(0) pos: vec3<f32>, @location(3) bi: vec4<u32>, @location(4)
 fn fs_sky() -> @location(0) f32 { return 1.0; }
 "#;
 
+/// The "God rays" setting as last given by the host (`n1_set_god_rays`, then every frame's target). Off: cutout mask
+/// pipelines are not built ahead and static meshes are uploaded without their position copy. Turned on later, a missing
+/// pipeline is built on first use and such a mesh is drawn from its interleaved vertices: the same mask.
+static SETTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn set_setting(on: bool) {
+    SETTING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn setting_on() -> bool {
+    SETTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) struct Coverage {
     layout: vk::PipelineLayout,
     pipes: Vec<vk::Pipeline>,
@@ -283,7 +296,13 @@ impl Renderer {
                     (p, l)
                 } else {
                     let c = if self.dyn_cull { 0 } else { usize::from(k.two_sided) | usize::from(k.mirrored) << 1 };
-                    let kind = if k.skin { 1 } else if compact { 2 } else { 0 };
+                    let kind = if k.skin {
+                        1
+                    } else if compact && self.meshes[dr.mesh as usize].pos_at.is_some() {
+                        2
+                    } else {
+                        0
+                    };
                     let i = (kind * 2 + usize::from(sky)) * coverage.culls + c;
                     (coverage.pipes[i], coverage.layout)
                 };
@@ -310,10 +329,11 @@ impl Renderer {
                 }
                 // A static position-only draw reads the mesh's position copy; cutouts (their material's vertex shader) and
                 // skinned draws read the interleaved vertices.
-                let pos_only = compact && !k.skin && !masked;
+                let m = if k.skin { &self.skin_meshes[dr.mesh as usize] } else { &self.meshes[dr.mesh as usize] };
+                let pos_at = m.pos_at.filter(|_| compact && !k.skin && !masked);
+                let pos_only = pos_at.is_some();
                 if mesh != (k.skin, pos_only, dr.mesh) {
-                    let m = if k.skin { &self.skin_meshes[dr.mesh as usize] } else { &self.meshes[dr.mesh as usize] };
-                    d.cmd_bind_vertex_buffers(cmd, 0, &[m.vbuf.buffer], &[if pos_only { m.pos_at } else { 0 }]);
+                    d.cmd_bind_vertex_buffers(cmd, 0, &[m.vbuf.buffer], &[pos_at.unwrap_or(0)]);
                     d.cmd_bind_index_buffer(cmd, m.ibuf.buffer, 0, vk::IndexType::UINT32);
                     mesh = (k.skin, pos_only, dr.mesh);
                 }

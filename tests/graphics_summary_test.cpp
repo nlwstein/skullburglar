@@ -69,18 +69,14 @@ int main() {
     CHECK_HAS(AspectText(g), "auto -> back buffer 1280x720 (1.778:1)");
   }
 
-  // God rays: the setting, what automatic resolved to and the GPU kind (setup/god_rays_choice.h).
+  // God rays: on by default; the pre-1.0 renderer draws the game's own.
   {
     GraphicsApplied g;
-    g.n1_active = true;
-    g.god_rays_auto = true, g.god_rays = false, g.gpu_kind = "integrated";
-    CHECK_HAS(GodRaysText(g), "auto -> off (gpu integrated)");
-    g.god_rays = true, g.gpu_kind = "discrete";
-    CHECK_HAS(GodRaysText(g), "auto -> on (gpu discrete)");
-    g.god_rays_auto = false, g.god_rays = false;
-    CHECK(GodRaysText(g) == "off");
+    CHECK(FormatGraphicsSummary(g).find("god_rays=on; ") != std::string::npos);
+    g.god_rays = false;
+    CHECK(FormatGraphicsSummary(g).find("god_rays=off; ") != std::string::npos);
     g.n1_active = false;
-    CHECK(GodRaysText(g) == "original");
+    CHECK(FormatGraphicsSummary(g).find("god_rays=original; ") != std::string::npos);
   }
 
   // Render resolution: the setting, the scale in effect and the size the game is drawn at.
