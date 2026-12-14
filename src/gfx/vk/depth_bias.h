@@ -22,8 +22,11 @@ struct DepthBias {
 // street trash missing there, on a GTX 1070 as on the reporter's RTX 4060. Measured on the 1070 (Mission 2 street, and the wall
 // and floor decals of three other chapters): slope 4 restores nearly all of it and x32 adds margin; the cost is at most 66 changed
 // pixels of a 720p frame in the wall poses (no decal showing through walls); slope 6 and x64 start to show through (200+ pixels).
+// Slope 4 was still short on grazing surfaces: the #36 reporter (RTX 4060, 1.24) found slope 16 removes the Mission 2 moving-car
+// flicker. Measured on the 1070 (17 chapters, up to 9 poses each, slope 4 / 8 / 16 at constant x32): slope 16 only ever adds decal
+// (grazing graffiti, floor paper and a pillar's graffiti that slope 4 loses); no pose showed a decal through a wall. Slope 8 recovers only part.
 inline constexpr float kDecalBiasScale = 32.0f;
-inline constexpr float kDecalSlope = 4.0f;
+inline constexpr float kDecalSlope = 16.0f;
 
 // guest_constant: the game's offset after the format's factor; guest_slope: its slope factor times the guest's
 // subpixel unit (what Vulkan wants). constant_scale multiplies the constant of offset draws only (was every draw, but
