@@ -17,7 +17,7 @@ int main() {
   CHECK(HostDepthBias(335.5f, 0.0f, 1.0f, 1.0f).constant == 335.5f);
   CHECK(HostDepthBias(335.5f, 0.0f, 16.0f, 1.0f).constant == 335.5f * 16.0f);
   CHECK(HostDepthBias(335.5f, 0.0f, kDecalBiasScale, kDecalSlope).constant == 335.5f * 32.0f);
-  CHECK(HostDepthBias(335.5f, 0.0f, kDecalBiasScale, kDecalSlope).slope == 4.0f);
+  CHECK(HostDepthBias(335.5f, 0.0f, kDecalBiasScale, kDecalSlope).slope == 16.0f);
   // The 1.17 / 1.18 defaults stay reachable through the two environment values.
   CHECK(HostDepthBias(335.5f, 0.0f, 16.0f, 1.0f).slope == 1.0f);
   CHECK(HostDepthBias(335.5f, 0.0f, 1.0f, 1.0f).slope == 1.0f);
@@ -33,7 +33,7 @@ int main() {
   // Constant scale 0 switches the constant off.
   CHECK(HostDepthBias(335.5f, 0.0f, 0.0f, 1.0f).constant == 0.0f);
   // The defaults are what draw.cpp ships (kept here so a change is deliberate).
-  static_assert(kDecalSlope == 4.0f);
+  static_assert(kDecalSlope == 16.0f);
   static_assert(kDecalBiasScale == 32.0f);
 
   if (failures) return 1;

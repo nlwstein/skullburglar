@@ -1,0 +1,86 @@
+diff --git a/include/rex/audio/endpoint_channels.h b/include/rex/audio/endpoint_channels.h
+new file mode 100644
+index 0000000..57c83cb
+--- /dev/null
++++ b/include/rex/audio/endpoint_channels.h
+@@ -0,0 +1,37 @@
++/**
++ * @file        rex/audio/endpoint_channels.h
++ * @brief       How many channels to open the output device with
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++#pragma once
++
++#include <string_view>
++
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++
++namespace rex::audio {
++
++/// True for the SDL backends that know a device's own channel count before it is opened and that convert whatever layout
++/// the stream asks for. The others either open with the device's layout (WASAPI) or have no layout to report: SDL then
++/// says 2 channels for every device (ALSA, iOS, the dummy driver), which must not turn a surround setup into stereo.
++constexpr bool ReportsDeviceChannels(std::string_view backend) {
++#if defined(__ANDROID__) || (defined(__APPLE__) && !TARGET_OS_OSX)
++  (void)backend;
++  return false;
++#else
++  return backend == "pipewire" || backend == "pulseaudio" || backend == "coreaudio";
++#endif
++}
++
++/// Channels to ask for: stereo (so the driver folds the guest's 5.1 with headroom) when the device is known to be mono or
++/// stereo, else `guest_channels` as before.
++constexpr int ChannelsToRequest(std::string_view backend, int device_channels, int guest_channels) {
++  const bool stereo = ReportsDeviceChannels(backend) && (device_channels == 1 || device_channels == 2);
++  return stereo && guest_channels > 2 ? 2 : guest_channels;
++}
++
++}  // namespace rex::audio
+diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
+index 1998c41..7fa1677 100644
+--- a/src/audio/sdl/sdl_audio_driver.cpp
++++ b/src/audio/sdl/sdl_audio_driver.cpp
+@@ -26,6 +26,7 @@
+ #include <rex/audio/callback_gap.h>
+ #include <rex/audio/conversion.h>
+ #include <rex/audio/downmix.h>
++#include <rex/audio/endpoint_channels.h>
+ #include <rex/audio/flags.h>
+ #include <rex/audio/sdl/sdl_audio_driver.h>
+ #include <rex/cvar.h>
+@@ -40,6 +41,10 @@ REXCVAR_DEFINE_BOOL(audio_reopen_after_stop, true, "Audio",
+                     "Reopen the output device when it calls back again after a stop of 3 s or more (sleep/wake); "
+                     "CoreAudio only, the one backend that catches up the stop");
+ 
++REXCVAR_DEFINE_BOOL(audio_fold_for_stereo, true, "Audio",
++                    "On a stereo or mono device, mix the game's 5.1 sound to stereo ourselves, with headroom, instead of "
++                    "handing six channels to the system (Linux and macOS; Windows always does)");
++
+ namespace rex::audio::sdl {
+ 
+ namespace {
+@@ -142,6 +147,19 @@ bool SDLAudioDriver::Initialize() {
+   // faults SDL's audio thread. Phones and headsets are stereo endpoints anyway.
+   desired_spec.channels = 2;
+ #endif
++  // PipeWire, PulseAudio and CoreAudio accept a 6-channel stream on a stereo device and report it back as 6 channels, so
++  // the check below never saw a stereo device there. The system then did the fold, and PipeWire's adds the channels up at
++  // full weight with no headroom: loud scenes went up to 1.6x over full scale and crackled (GitHub issue 51). Ask for
++  // the device's own layout before opening it.
++  {
++    const char* backend = SDL_GetCurrentAudioDriver();
++    SDL_AudioSpec native = {};
++    if (backend && REXCVAR_GET(audio_fold_for_stereo) &&
++        SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &native, nullptr)) {
++      desired_spec.channels = ChannelsToRequest(backend, native.channels, desired_spec.channels);
++      REXAPU_INFO("audio: the default device has {} ch; asking for {} ch", native.channels, desired_spec.channels);
++    }
++  }
+   sdl_device_channels_ = desired_spec.channels;
+   sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired_spec,
+                                           SDLCallback, this);
