@@ -1,0 +1,5 @@
+[
+ "Linux, Steam Deck and Mac: loud scenes no longer crackle on stereo speakers and headphones. The sound was mixed too loud there and got cut off. The game is now a little quieter overall on those systems (about 4 dB, the same mix as on Windows), so you may want to turn the volume up a notch.",
+ "Pre-1.0 renderer: graffiti, blood and paper on the ground and walls no longer flicker when seen at a shallow angle, for example from a moving car.",
+ "Older AMD graphics cards with old drivers: the game no longer uses a shader feature that we believe crashed it when a level started. If your card was affected, please tell us if it works now."
+]
