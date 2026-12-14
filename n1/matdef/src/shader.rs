@@ -24,6 +24,29 @@ fn fs_distortion(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<
 
 "#;
 
+const GOD_MASK: &str = r#"
+fn god_mask_alpha(i: VOut, ff: bool) -> f32 {
+    let N = select(-normalize(i.nrm), normalize(i.nrm), ff);
+    let T = normalize(i.tan.xyz - N * dot(N, i.tan.xyz));
+    let B = cross(N, T) * i.tan.w;
+    let V = normalize(g.cam_pos.xyz - i.wpos);
+    return eval_material(material_input(i, N, T, B, V)).mask;
+}
+
+@fragment
+fn fs_god_block(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) f32 {
+    if (god_mask_alpha(i, ff) < CLIP) { discard; }
+    return 0.0;
+}
+
+@fragment
+fn fs_god_sky(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) f32 {
+    if (god_mask_alpha(i, ff) < CLIP) { discard; }
+    return 1.0;
+}
+
+"#;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ShaderFlags {
     pub masked: bool,
@@ -102,6 +125,7 @@ pub fn assemble_with(c: &Compiled, f: ShaderFlags, sample_shading: bool, vertex_
         .replace("UV_SETS_ON", if body.contains("fi.uv1") || body.contains("fi.uv2") { "true" } else { "false" })
         .replace("{{DISTORTION_FIELD}}", if c.distortion { "    distortion: vec2<f32>,\n" } else { "" })
         .replace("{{DISTORTION}}", if c.distortion { DISTORTION } else { "" })
+        .replace("{{GOD_MASK}}", if f.masked { GOD_MASK } else { "" })
         .replace("LM_PWL", if f.lm_pwl { "true" } else { "false" })
         .replace("LM_ON", if f.lm { "true" } else { "false" })
         .replace("NMAP_ON", if f.nmap { "true" } else { "false" })

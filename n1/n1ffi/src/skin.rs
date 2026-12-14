@@ -33,6 +33,7 @@ pub struct SkelInstance {
     /// SpaceBases. 0 (or a LOD the mesh doesn't have): every bone is taken as given.
     pub lod: u32,
     /// B-277(e): bit 0 = the owner has `bSpecialHighlight` (the engine outlines it in red).
+    /// Bit 1 = godrays / light shafts occluders.
     /// Bit 2 = casts dynamic shadows.
     pub flags: u32,
     pub scene_info: u32,
@@ -41,6 +42,7 @@ pub struct SkelInstance {
 
 /// `SkelInstance::flags` bit 0 (`bots::outline::kSkelOutline` on the C++ side).
 pub const FLAG_OUTLINE: u32 = 1;
+const FLAG_OCCLUDER: u32 = 2;
 const FLAG_CASTS_DYNAMIC_SHADOW: u32 = 4;
 
 enum State {
@@ -372,6 +374,7 @@ impl Skins {
                 bounds: inst.bounds,
                 outline: inst.flags & FLAG_OUTLINE != 0,
                 casts_dynamic_shadow: inst.flags & FLAG_CASTS_DYNAMIC_SHADOW != 0,
+                occluder: inst.flags & FLAG_OCCLUDER != 0,
             });
             let mut blended_instance = None;
             for s in &asset.sections {

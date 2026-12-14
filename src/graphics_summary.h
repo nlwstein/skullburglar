@@ -56,6 +56,7 @@ struct GraphicsApplied {
   bool vertex_specular = true;  // the `vertex_specular` setting (it applies at the next start)
   bool bloom = true;
   bool depth_of_field = true;
+  bool god_rays = true;
   // What the new renderer reports it applied (valid only when n1_reported).
   bool n1_reported = false;
   uint32_t n1_aa_mode = 0;  // 0 off, 1 FXAA, 2 SMAA
@@ -220,6 +221,7 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"distortion", g.n1_active ? OnOff(g.distortion) : "original"},
       {"fullscreen", OnOff(g.fullscreen)},
       {"motion_blur", OnOff(g.motion_blur)},
+      {"god_rays", g.n1_active ? OnOff(g.god_rays) : "original"},
       {"weapon_kick", WeaponKickText(g)},
       {"pre1_occlusion", g.pre1_occlusion + (g.n1_active ? " (only the pre-1.0 renderer uses it)" : "")},
       {"vulkan_hdr", HdrText(g)},

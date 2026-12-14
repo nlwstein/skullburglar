@@ -3,6 +3,7 @@
 #include "settings.h"
 
 #include "../renderer_choice.h"
+#include "god_rays_choice.h"
 #include "settings_logic.h"
 #include "update_check.h"
 
@@ -71,6 +72,8 @@ REXCVAR_DEFINE_BOOL(bloom, true, "bots/Display", "Glow around bright parts of th
 REXCVAR_DEFINE_BOOL(depth_of_field, true, "bots/Display", "The game's focus blur with the new renderer");
 REXCVAR_DEFINE_BOOL(distortion, true, "bots/Display",
                     "Water refraction, heat haze and blast shimmer with the new renderer (applies at the next start)");
+REXCVAR_DEFINE_STRING(god_rays, "on", "bots/Display",
+                      "The game's light shafts with the new renderer (on, off); anything but off is on");
 REXCVAR_DEFINE_BOOL(pause_blur, true, "bots/Display", "Blur the game behind the pause menu (new renderer)");
 
 namespace bots::setup {
@@ -92,6 +95,7 @@ std::vector<std::pair<std::string, std::string>>& AppDefaultValues() {
 // the choice it matches.
 std::string Normalize(const Setting& s, const rex::cvar::FlagEntry* info, std::string text) {
   if (s.cvar == "renderer" && text != "pre1") return "new";
+  if (s.cvar == "god_rays") return GodRaysOn(text) ? "on" : "off";
   if (info && info->type == rex::cvar::FlagType::Double) {
     for (const auto& choice : s.choices) {
       if (SameValue(choice.value, text)) return choice.value;

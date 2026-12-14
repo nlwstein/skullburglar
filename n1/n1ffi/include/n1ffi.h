@@ -83,6 +83,8 @@ typedef struct N1Camera {
   float proj[16]; /* FSceneView ProjectionMatrix (x/y scales used) */
   float location[3];
   float near_plane; /* 5 in this game; <= 0 means 5 */
+  float god_exposure;  /* eased exposure for this view */
+  float god_screen[2]; /* light point in texture space */
 } N1Camera;
 
 typedef struct N1Target {
@@ -98,6 +100,7 @@ typedef struct N1Target {
   uint32_t anisotropic_filtering;
   uint32_t bloom;
   uint32_t depth_of_field;
+  uint32_t god_rays;
 } N1Target;
 
 typedef struct N1Instance {
@@ -112,6 +115,7 @@ typedef struct N1Instance {
   uint32_t light_channels; /* guest LightingChannels, bInitialized masked out */
   float sky[2][3]; /* upper and lower sky colors from the guest scene attachment */
   uint32_t sun_excluded; /* selected directional light is excluded by its volumes */
+  uint32_t occluder;   /* bUseAsOccluder (SDPG_World) */
 } N1Instance;
 
 typedef struct N1UnmaskedLight {
@@ -132,7 +136,7 @@ typedef struct N1SkelInstance {
   uint32_t lod;          /* B-265: PredictedLODLevel. Bones outside that LOD's RequiredBones are stale in SpaceBases and
                             are rebuilt from the reference pose (0: all bones as given) */
   uint32_t flags;        /* B-277(e): bit 0 = the owner has bSpecialHighlight, draw the red enemy outline.
-                            Bit 2 = casts dynamic shadows. */
+                            Bit 1 = god-rays occluder. Bit 2 = casts dynamic shadows. */
   uint32_t scene_info;
   float sky[2][3];       /* upper and lower sky colors from the guest scene attachment */
 } N1SkelInstance;
@@ -278,6 +282,9 @@ void n1_set_pause_blur(uint32_t on);
 /* The "Distortion" setting: refraction, heat haze and blast shimmer (the distortion pass) and the scene-color materials.
  * 0 is the picture and cost of 1.24.0. Takes effect at the next start: call once, before n1_create. */
 void n1_set_distortion(uint32_t on);
+/* The "God rays" setting at the start (call before n1_create): 0 skips building the mask's pipelines and the meshes'
+ * position copies. N1Target.god_rays then carries the setting every frame; turned on later, both paths still work. */
+void n1_set_god_rays(uint32_t on);
 /* B-292: the picture of the game's DamageEffectTexture render target (hit-direction marks): w x h texels, 4 bytes each in
  * B, G, R, A order (the guest's channels as drawn). Stays until the next call; NULL (or a zero size) clears it. */
 void n1_set_damage_tex(N1Renderer* r, const uint8_t* bgra, uint32_t w, uint32_t h);

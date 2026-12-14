@@ -128,6 +128,10 @@ std::vector<Setting> SettingsCatalog() {
   add(LauncherPage::kGame, "Effects", {"motion_blur", "", "Motion blur",
                "The smear when the camera turns or things move fast. Off keeps every other effect.",
                {}});
+  add(LauncherPage::kGame, "Effects", {"god_rays", "", "God rays",
+               "Light shafts around buildings and other scenery, as in the original game. They cost a few frames a second "
+               "in sunny scenes on integrated graphics; Off gives that speed back. Requires the new renderer.",
+               {{"on", "On"}, {"off", "Off"}}});
   add(LauncherPage::kGame, "Effects", {"bloom", "", "Bloom",
                "Glow around bright parts of the scene. Requires the new renderer.", {}});
   add(LauncherPage::kGame, "Effects", {"depth_of_field", "", "Depth of field",

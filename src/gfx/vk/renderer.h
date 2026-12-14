@@ -10,6 +10,7 @@
 // guest memory bound as one storage buffer ("shared memory"), so there is no vertex input state.
 #pragma once
 
+#include "../../setup/god_rays_choice.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -147,6 +148,8 @@ class Renderer : public Pm4Sink {
   // On by default, except on Intel: the T480 (GPU-bound) gains no GPU time from the culled draws and loses the
   // CPU/GPU overlap while the guest waits for results (14.95 vs 15.5 fps). BOTS_GFX_OCCLUSION=0/1 overrides.
   bool occlusion_queries_by_default() const;
+  // The God rays setting (setup/god_rays_choice.h). Logs "god rays: on" or "off" at first and when it changes.
+  bool GodRaysEnabled();
   bool occlusion_queries() const { return occlusion_pool_size_ != 0; }
   void BeginOcclusionQuery();
   void EndOcclusionQuery(uint32_t address);
@@ -846,6 +849,7 @@ class Renderer : public Pm4Sink {
   // gets its own allocation instead of a share of VMA's large blocks (whose unused part still counts against the app
   // on Apple GPUs; ~250 MB of it in gameplay), and decoded BC1 textures are 16-bit. BOTS_GFX_TIGHT_MEMORY=0/1.
   bool tight_memory_ = false;
+  std::atomic<uint32_t> god_rays_logged_{0};  // GodRaysEnabled: 2 on, 1 off, 0 not logged yet
   bool pack_bc1_ = false;  // tight_memory_ and the GPU samples A1R5G5B5
   // Where the CPU and GPU share one memory and the OS kills an app for its footprint (Android, the Quest, iOS, tvOS):
   // no texture budget (textures unused for 600 frames are evicted, as before issue #12) and no texture pool made up

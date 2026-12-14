@@ -271,6 +271,8 @@ void* Renderer::EnsureN1(VkFormat format) {
   });
   // The "Distortion" setting (applies at the start: it decides which materials and pipelines are built).
   n1_set_distortion(rex::cvar::Query<bool>("distortion") ? 1u : 0u);
+  // God rays: off at the start skips building the mask's pipelines; DrawSceneN1 passes every later change per frame.
+  n1_set_god_rays(GodRaysEnabled() ? 1u : 0u);
   const auto t0 = std::chrono::steady_clock::now();
   // The "Vertex lighting highlights" setting (applies at the start: every shader is built with it).
   n1_set_vertex_specular(rex::cvar::Query<bool>("vertex_specular") ? 1u : 0u);
@@ -586,6 +588,13 @@ void Renderer::HoldN1Preload(void* h, bool may_flush) {
   host->any_scene = true, host->last_scene = end;
 }
 
+bool Renderer::GodRaysEnabled() {
+  const bool on = bots::setup::GodRaysOn(rex::cvar::GetFlagByName("god_rays"));
+  const uint32_t state = on ? 2 : 1;
+  if (god_rays_logged_.exchange(state) != state) REXLOG_INFO("god rays: {}", on ? "on" : "off");
+  return on;
+}
+
 bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2D& area) {
   HybridState* state = FindHybridState();
   auto* host = static_cast<N1Host*>(n1_host_);
@@ -717,6 +726,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     out.light_channels = in.light_channels;
     std::memcpy(out.sky, in.sky, sizeof(out.sky));
     out.sun_excluded = in.sun_excluded;
+    out.occluder = in.occluder;
     out.mat_offset = uint32_t(host->material_handles.size());
     out.mat_count = in.mat_count;
     for (uint32_t i = 0; i < in.mat_count; ++i)
@@ -919,6 +929,8 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   std::memcpy(camera.view, view_cam->view, sizeof(camera.view));
   std::memcpy(camera.proj, view_cam->proj, sizeof(camera.proj));
   std::memcpy(camera.location, view_cam->location, sizeof(camera.location));
+  camera.god_exposure = view_cam->god_exposure;
+  std::memcpy(camera.god_screen, view_cam->god_screen, sizeof(camera.god_screen));
   // UE3's infinite perspective: proj[14] = -near * proj[10].
   camera.near_plane = view_cam->proj[10] != 0 ? -view_cam->proj[14] / view_cam->proj[10] : 5.0f;
   N1Target t{};
@@ -929,6 +941,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   t.anisotropic_filtering = uint32_t(rex::cvar::Query<int32_t>("anisotropic_filtering"));
   t.bloom = rex::cvar::Query<bool>("bloom");
   t.depth_of_field = rex::cvar::Query<bool>("depth_of_field");
+  t.god_rays = GodRaysEnabled();
   t.view = target.view;
   t.layout = VK_IMAGE_LAYOUT_GENERAL;
   t.width = target.width, t.height = target.height;
@@ -1625,6 +1638,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.vertex_specular = Query<bool>("vertex_specular");
   g.bloom = Query<bool>("bloom");
   g.depth_of_field = Query<bool>("depth_of_field");
+  g.god_rays = bots::setup::GodRaysOn(GetFlagByName("god_rays"));
   g.framerate_limit = Query<uint32_t>("framerate_limit");
   g.present_vsync = Query<bool>("present_vsync");
   for (const char* cvar : {"vulkan_allow_present_mode_immediate", "vulkan_allow_present_mode_mailbox",

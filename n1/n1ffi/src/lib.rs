@@ -81,6 +81,8 @@ pub struct N1Camera {
     pub location: [f32; 3],
     /// Near plane (UE3: 5 in this game's FSceneView).
     pub near_plane: f32,
+    pub god_exposure: f32,
+    pub god_screen: [f32; 2],
 }
 
 #[repr(C)]
@@ -206,6 +208,7 @@ pub struct N1Target {
     pub anisotropic_filtering: u32,
     pub bloom: u32,
     pub depth_of_field: u32,
+    pub god_rays: u32,
 }
 
 /// One primitive this frame: handles from `n1_mesh` / `n1_light` (or N1_NONE), and a range in the frame's material
@@ -1343,6 +1346,13 @@ pub extern "C" fn n1_set_distortion(on: u32) {
     );
 }
 
+/// The launcher's "God rays" setting at the start (before `n1_create`). Off builds no mask pipelines and no position
+/// copies for the mask. `N1Target::god_rays` carries every later change (see `vkr::god_mask::set_setting`).
+#[unsafe(no_mangle)]
+pub extern "C" fn n1_set_god_rays(on: u32) {
+    vkr::god_mask::set_setting(on != 0);
+}
+
 /// #56: the "Pause background blur" setting. On (the default): the pause menu's backdrop is blurred (once per pause) and tinted;
 /// off: tinted only. The host calls it every frame with the setting's current value.
 #[unsafe(no_mangle)]
@@ -1805,7 +1815,9 @@ pub unsafe extern "C" fn n1_record(
             anisotropic_filtering: t.anisotropic_filtering,
             bloom: t.bloom != 0,
             depth_of_field: t.depth_of_field != 0,
+            god_rays: t.god_rays != 0,
         };
+        vkr::god_mask::set_setting(target.god_rays);
         i.env_map.clear();
         for p in &i.env_paths {
             let e = i.renderer.lighting.env_index.get(p).map(|&x| x as u32);
@@ -1837,6 +1849,10 @@ pub unsafe extern "C" fn n1_record(
         i.renderer.near = near;
         let skel_count = i.skel_instances.len() as u32;
         i.skel_instances.clear();
+        if let Some(god) = &mut i.renderer.lighting.post.god {
+            god.exposure = c.god_exposure;
+            god.screen = c.god_screen;
+        }
         let res = i.renderer.record(
             cmd,
             &target,

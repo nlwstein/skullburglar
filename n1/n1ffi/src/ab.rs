@@ -72,6 +72,12 @@ pub const FEATURES: &[(&str, u32)] = &[
     // split), B with the shipping choice (`fs_nomask` unless a masked light reaches the instance). Read only on the CPU; bit 30 (the
     // flag word's bits 0-15 are taken and 16-29 carry the `alu` count).
     ("litpipe", LIT_PIPE),
+    // pr65opt: A draws the god-ray mask the way PR #65 did (one draw per occluder section, in its sort order); B batches the
+    // position-only occluders into instanced draws and skips the draws when nothing in view writes sky (the mask stays 0).
+    // CPU side only (the shaders never read it); bits 16 and up carry the `alu` count, so don't combine it with `alu`.
+    ("godbatch", GOD_UNBATCHED),
+    // Self-test for `godbatch`: A draws nothing into the god-ray mask (no sky, so no rays). Must differ wherever rays show.
+    ("godnone", GOD_NONE),
 ];
 
 /// Flag bit of feature `litpipe` (CPU side only: which fragment entry a static draw's pipeline uses in variant A).
@@ -85,6 +91,12 @@ fn lit_loop_parts() -> (&'static str, &'static str) {
     let mut it = rest.split("// {{FS}}\n");
     (it.next().unwrap_or(""), it.next().unwrap_or(""))
 }
+
+/// Flag bit of feature `godbatch`: the variant draws the god-ray mask one draw per section (PR #65's loop).
+pub const GOD_UNBATCHED: u32 = 1 << 16;
+
+/// Flag bit of feature `godnone`: the variant draws nothing into the god-ray mask.
+pub const GOD_NONE: u32 = 1 << 17;
 
 /// Flag bit of feature `postprobe`, read only by the previous post.wgsl (`post_legacy_text`).
 pub const POST_PROBE: u32 = 1024;
