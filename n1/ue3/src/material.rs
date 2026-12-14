@@ -50,6 +50,7 @@ pub struct MatGraph {
     pub blend: String,
     pub two_sided: bool,
     pub masked: bool,
+    pub uses_distortion: bool,
     pub clip: f32,
     pub lighting_model: String,
     /// DiffuseColor, SpecularColor, Normal, EmissiveColor, Opacity, OpacityMask, SpecularPower, ...
@@ -168,6 +169,8 @@ pub fn read_material(pkg: &Package, idx: i32) -> Result<MatGraph> {
     g.lighting_model = enum_prop(pkg, &props, "LightingModel");
     g.two_sided = props.get("TwoSided").is_some_and(|x| x.bool_value);
     g.masked = props.get("bIsMasked").is_some_and(|x| x.bool_value);
+    g.uses_distortion = props.get("bUsesDistortion").is_some_and(|x| x.bool_value)
+        && !props.get("bUseOneLayerDistortion").is_some_and(|x| x.bool_value);
     if let Some(c) = props.get("OpacityMaskClipValue") {
         g.clip = c.as_f32();
     }

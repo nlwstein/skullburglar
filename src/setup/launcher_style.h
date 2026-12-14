@@ -156,6 +156,16 @@ class LauncherFonts {
                                              0x0048, 0x0048, 0x004C, 0x004C, 0x004E, 0x004F, 0x0053, 0x0054, 0};
 };
 
+// The launcher's mark for an unlocked achievement (its Achievements page, and the popup when the game has no picture): a gold
+// disc of radius `rad` with a dark tick of width `stroke`, faded to `alpha`.
+inline void DrawUnlockedMark(ImDrawList* dl, ImVec2 c, float rad, float stroke, float alpha = 1.0f) {
+  auto fade = [alpha](ImU32 col) { return (col & 0x00FFFFFF) | (ImU32(float((col >> 24) & 0xFF) * alpha + 0.5f) << 24); };
+  dl->AddCircleFilled(c, rad, fade(color::kGold), std::clamp(int(rad * 1.5f), 24, 64));
+  const ImVec2 tick[3] = {ImVec2(c.x - rad * 0.45f, c.y + rad * 0.02f), ImVec2(c.x - rad * 0.1f, c.y + rad * 0.4f),
+                          ImVec2(c.x + rad * 0.5f, c.y - rad * 0.38f)};
+  dl->AddPolyline(tick, 3, fade(color::kOnGold), ImDrawFlags_None, std::max(1.5f, stroke));
+}
+
 // The fonts embedded in the game (launcher_fonts.cpp; CMake writes the data from assets/fonts).
 LauncherFontData EmbeddedLauncherFontData();
 

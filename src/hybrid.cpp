@@ -77,6 +77,7 @@ extern "C" void __imp__sub_82BB3128(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_82BB1E78(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_82C6D220(PPCContext& __restrict ctx, uint8_t* base);  // FMeshLightingDrawingPolicyFactory::AddStaticMesh
 extern "C" void __imp__sub_82BCEB18(PPCContext& __restrict ctx, uint8_t* base);  // FStaticMesh::RemoveFromDrawLists
+extern "C" void __imp__sub_82BCDEA8(PPCContext& __restrict ctx, uint8_t* base);  // FLightPrimitiveInteraction constructor
 extern "C" void __imp__sub_82BCE128(PPCContext& __restrict ctx, uint8_t* base);  // FLightPrimitiveInteraction destructor
 extern "C" void sub_82BAD738(PPCContext& __restrict ctx, uint8_t* base);  // FSceneRenderer::InitViews
 extern "C" void sub_82BB1958(PPCContext& __restrict ctx, uint8_t* base);  // per visible primitive: LastRenderTime
@@ -126,6 +127,7 @@ bool Readable(uint32_t a) { return a >= 0x40000000u && a < 0xFFFF0000u && !(a & 
 // after the guest has picked its receivers and excluded materials it can't light in this pass.
 constexpr uint32_t kUncachedLight = 4;
 constexpr uint32_t kMeshMinDistSq = 0xd0, kMeshPrimitive = 0xd8;  // read together in InitViews
+constexpr uint32_t kPrimitiveScene = 0x04;
 constexpr uint32_t kPrimitiveMeshes = 0x14;  // FPrimitiveSceneInfo::StaticMeshes, TIndirectArray
 constexpr uint32_t kInteractionLight = 0x0c, kInteractionPrimitive = 0x10;
 constexpr uint32_t kLightGuid = 0x14, kLightEnvironment = 0x118;
@@ -137,6 +139,7 @@ struct UnmaskedMeshLight {
 
 // Registration and removal both run on UE3's render thread, before or between scene commands.
 std::unordered_map<uint32_t, std::vector<UnmaskedMeshLight>> g_unmasked_meshes;
+std::unordered_map<uint32_t, UnmaskedMeshLight> g_unmasked_dynamic;
 uint32_t g_unmasked_scene = 0;
 bool g_unmasked_dirty = false;
 
@@ -192,6 +195,9 @@ void PublishUnmaskedLights(uint8_t* base, uint32_t renderer) {
       if (link.scene == scene) receivers.push_back(link.receiver);
     }
   }
+  for (const auto& [interaction, link] : g_unmasked_dynamic) {
+    if (link.scene == scene) receivers.push_back(link.receiver);
+  }
   // A component may register several sections with the same light.
   std::sort(receivers.begin(), receivers.end(), [](const auto& a, const auto& b) {
     return a.receiver == b.receiver ? a.guid < b.guid : a.receiver < b.receiver;
@@ -238,7 +244,7 @@ int g_ab_seconds = 0;
 // B-240: between the projection and the view-projection, FLinearColor BackgroundColor +0xD0, OverlayColor +0xE0 and
 // ColorScale +0xF0 (dumps at 83650's fade-in: OverlayColor (0, 0, 0, 0.6558), ColorScale (1, 1, 1, 1), and the port's
 // composite multiplier c5.rgb = 0.3442 = 1 - 0.6558; after the fade, OverlayColor.a = 0).
-constexpr uint32_t kFamilyTime = 0x1C;
+constexpr uint32_t kFamilyTime = 0x1C, kFamilyDeltaTime = 0x20;
 constexpr uint32_t kOverlayColor = 0xE0, kColorScale = 0xF0;
 constexpr uint32_t kViewRect = 0x24, kViewMatrix = 0x50, kProjMatrix = 0x90, kViewProjMatrix = 0x110,
                    kInvViewProjMatrix = 0x190, kViewOrigin = 0x1D0;
@@ -631,6 +637,10 @@ extern "C" void sub_82BB3230(PPCContext& __restrict ctx, uint8_t* base) {
         if (ReadCamera(base, family, view, cam)) {
           cam.seq = seq;
           cam.time = F32(base, family + kFamilyTime);
+          if (g_state.fill.load(std::memory_order_relaxed) == 4)
+            bots::scenefeed::UpdateGodRays(base, cam, F32(base, family + kFamilyDeltaTime));
+          else
+            cam.god_exposure = 0;
           g_state.published.store(seq, std::memory_order_release);
           if (g_log_camera.exchange(false) || (g_camera_every > 0 && seq % uint32_t(g_camera_every) == 0))
             REXLOG_INFO("hybrid: camera {}", CameraJson(cam));
@@ -802,7 +812,25 @@ extern "C" void sub_82BCEB18(PPCContext& __restrict ctx, uint8_t* base) {
   __imp__sub_82BCEB18(ctx, base);
 }
 
+extern "C" void sub_82BCDEA8(PPCContext& __restrict ctx, uint8_t* base) {
+  const uint32_t interaction = ctx.r3.u32, light = ctx.r4.u32, primitive = ctx.r5.u32;
+  const bool dynamic = ctx.r6.u32 != 0, lightmapped = ctx.r7.u32 != 0;
+  __imp__sub_82BCDEA8(ctx, base);
+  // The proxy already accepted this light in Create (82bcf518).
+  // Skeletal proxies submit their sections via DrawDynamicElements.
+  // They get these links without going through AddStaticMesh at all.
+  if (!dynamic || lightmapped || U32(base, primitive + kPrimitiveMeshes + 4) || U32(base, light + kLightEnvironment))
+    return;
+  auto& link = g_unmasked_dynamic[interaction];
+  link.scene = U32(base, primitive + kPrimitiveScene);
+  link.light = light;
+  link.receiver.receiver = primitive;
+  for (uint32_t i = 0; i < 4; ++i) link.receiver.guid[i] = U32(base, light + kLightGuid + 4 * i);
+  g_unmasked_dirty = true;
+}
+
 extern "C" void sub_82BCE128(PPCContext& __restrict ctx, uint8_t* base) {
+  if (!g_unmasked_dynamic.empty()) g_unmasked_dirty |= g_unmasked_dynamic.erase(ctx.r3.u32) != 0;
   if (!g_unmasked_meshes.empty()) ForgetLightInteraction(base, ctx.r3.u32);
   __imp__sub_82BCE128(ctx, base);
 }

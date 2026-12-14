@@ -1,0 +1,33 @@
+# Input parity for the Achievements page: run with --state achievements-repeat (Reset leaves the unlocks up, so the
+# keyboard and the controller can each do it). The confirmation opens on Cancel; Esc / B cancels; Reset is Left + accept.
+page:achievements
+expect-page:achievements
+# Keyboard: the first row is Reset achievements. Enter opens the confirmation, Esc cancels, Enter then Left then Enter resets.
+key:Enter
+key:Escape
+expect-page:achievements
+key:Enter
+key:Left
+key:Enter
+expect-action:reset-achievements
+# Down moves through the list (no action from a list row), Q / E switch sections.
+key:Down
+key:Down
+key:Enter
+key:E
+expect-page:files
+key:Q
+expect-page:achievements
+# Controller
+pad:Up
+pad:Up
+pad:A
+pad:B
+pad:A
+pad:Left
+pad:A
+expect-action:reset-achievements
+pad:Down
+pad:A
+pad:RB
+expect-page:files

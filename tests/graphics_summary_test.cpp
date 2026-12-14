@@ -39,7 +39,7 @@ int main() {
       using bots::setup::LauncherPage;
       // The Graphics and HDR pages, plus rendering settings on the Game and Controls pages.
       if (s.page == LauncherPage::kGraphics || s.page == LauncherPage::kHdr || s.cvar == "motion_blur" ||
-          s.cvar == "bloom" || s.cvar == "depth_of_field" || s.cvar == "weapon_kick") launcher.insert(s.cvar);
+          s.cvar == "bloom" || s.cvar == "depth_of_field" || s.cvar == "weapon_kick" || s.cvar == "god_rays") launcher.insert(s.cvar);
     }
     CHECK(launcher.size() >= 20);  // the catalog really was read
     for (const std::string& key : launcher) {
@@ -50,6 +50,16 @@ int main() {
       if (!launcher.count(key)) std::fprintf(stderr, "summary field that is not a launcher graphics setting: %s\n", key.c_str()), ++failures;
   }
 
+  // Vertex lighting highlights: the setting as asked (it applies at the next start); the pre-1.0 renderer has none.
+  {
+    GraphicsApplied g;
+    CHECK(FormatGraphicsSummary(g).find("vertex_specular=on; ") != std::string::npos);
+    g.vertex_specular = false;
+    CHECK(FormatGraphicsSummary(g).find("vertex_specular=off; ") != std::string::npos);
+    g.n1_active = false;
+    CHECK(FormatGraphicsSummary(g).find("vertex_specular=original; ") != std::string::npos);
+  }
+
   // Aspect ratio: 16:10 gives an 800-line back buffer.
   {
     GraphicsApplied g;
@@ -57,6 +67,16 @@ int main() {
     CHECK_HAS(AspectText(g), "16:10 -> back buffer 1280x800 (1.6:1)");
     g.aspect_setting = "auto", g.guest_height = 720;
     CHECK_HAS(AspectText(g), "auto -> back buffer 1280x720 (1.778:1)");
+  }
+
+  // God rays: on by default; the pre-1.0 renderer draws the game's own.
+  {
+    GraphicsApplied g;
+    CHECK(FormatGraphicsSummary(g).find("god_rays=on; ") != std::string::npos);
+    g.god_rays = false;
+    CHECK(FormatGraphicsSummary(g).find("god_rays=off; ") != std::string::npos);
+    g.n1_active = false;
+    CHECK(FormatGraphicsSummary(g).find("god_rays=original; ") != std::string::npos);
   }
 
   // Render resolution: the setting, the scale in effect and the size the game is drawn at.
@@ -134,6 +154,14 @@ int main() {
     CHECK_HAS(PauseBlurText(g), "BOTS_N1_PAUSE_FX=0");
     g.pause_blur_setting = false;
     CHECK(PauseBlurText(g) == "off");
+
+    // Distortion: the setting as asked (it applies at the next start); the pre-1.0 renderer has none.
+    g = GraphicsApplied{};
+    CHECK(FormatGraphicsSummary(g).find("distortion=on; ") != std::string::npos);
+    g.distortion = false;
+    CHECK(FormatGraphicsSummary(g).find("distortion=off; ") != std::string::npos);
+    g.n1_active = false;
+    CHECK(FormatGraphicsSummary(g).find("distortion=original; ") != std::string::npos);
 
     g = GraphicsApplied{};
     CHECK(MsaaText(g) == "off");

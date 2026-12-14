@@ -48,6 +48,7 @@ enum class LauncherAction {
   kResetAll,        // Reset to defaults, confirmed
   kMoveSaves,       // portable mode: move the misplaced saves and settings into user/, confirmed (B-386)
   kDismissSaves,    // "Not now" on the misplaced-saves notice
+  kResetAchievements,  // Achievements: Reset achievements, confirmed (clears the unlock records only)
   kOpenLogFolder,   // About & logs: show the logs folder in the system's file browser
   kSaveDiagnostics, // About & logs: save the diagnostics file (summary block + newest logs) in the logs folder and show it
   // Portable mode keeps the game files in its own folder (B-400)
@@ -65,6 +66,15 @@ enum class LauncherAction {
   kGyroOn,          // switched On: Mouse and Aiming sensitivity set to the gyro starting point, the previous values saved
   kGyroOff,         // switched Off: the saved values put back and forgotten
   kGyroCustom,      // a sensitivity was edited while On: it reads Off, the saved values are discarded
+};
+
+// One line of the Achievements page.
+struct AchievementLine {
+  std::string name;
+  std::string description;  // the text for its state: what it takes while locked, what it was for once unlocked
+  std::string date;         // "2026-12-06" for an unlocked one whose time was stored
+  int gamerscore = 0;
+  bool unlocked = false;
 };
 
 // What the window knows that the menu shows. Filled every frame.
@@ -125,6 +135,14 @@ struct LauncherStatus {
   bool saves_note_is_error = true;
   std::string save_error;
 
+  // Achievements (achievements_store.h): this profile's list. Empty until the game has run once and written it.
+  std::vector<AchievementLine> ach_lines;
+  int ach_unlocked = 0, ach_total = 0, ach_score = 0, ach_score_total = 0;
+  int ach_records = 0;          // unlock records on disk: what Reset achievements clears
+  std::string ach_profile;      // the profile's name, for the confirmation
+  std::string ach_note;         // after Reset: what it did, or why it failed
+  bool ach_note_is_error = false;
+
   // Updates
   bool update_available_feature = false;  // a release build with an update URL
   bool update_checking = false;
@@ -167,7 +185,7 @@ class LauncherMenu {
   LauncherAction Draw(std::vector<Setting>& settings, const LauncherStatus& status, const LauncherFonts& fonts);
 
   // A key binding is waiting for its key, or a confirmation is open: the window's own shortcuts stay off.
-  bool Busy() const { return capture_ >= 0 || confirm_reset_ || confirm_move_ || offer_open_ || portable_offer_open_; }
+  bool Busy() const { return capture_ >= 0 || confirm_reset_ || confirm_move_ || confirm_ach_ || offer_open_ || portable_offer_open_; }
 
   // A slider is held by the mouse (auto-save waits for the release).
   bool Dragging() const { return dragging_row_ >= 0; }
@@ -191,6 +209,7 @@ class LauncherMenu {
   void ShowGlyphStrip(bool on) { glyph_strip_ = on; }  // Start and Back drawn in a corner, for previews
   void OpenResetConfirm() { confirm_reset_ = true; confirm_focus_ = 1; }
   void OpenMoveConfirm() { confirm_move_ = true; confirm_focus_ = 1; }
+  void OpenAchievementsConfirm() { confirm_ach_ = true; confirm_focus_ = 1; }
 
  private:
   struct Intent;
@@ -201,6 +220,8 @@ class LauncherMenu {
   void DrawPage(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in);
   void DrawPageRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);
   void DrawGameFilesRows(const LauncherStatus& st, Intent& in, float width);
+  void DrawAchievementsRows(const LauncherStatus& st, Intent& in, float width);
+  void AchievementRow(const AchievementLine& a, int index, float width);
   void DrawUpdatesRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);
   void DrawUpdatesRowsInner(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);
   void DrawAboutRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);
@@ -263,6 +284,7 @@ class LauncherMenu {
   float capture_escape_held_ = -1.0f;
   bool confirm_reset_ = false;
   bool confirm_move_ = false;   // the move-saves confirmation
+  bool confirm_ach_ = false;    // the Reset achievements confirmation
   bool offer_open_ = false;     // the portable copy offer (three buttons), from the status
   bool portable_offer_open_ = false;  // the portable-mode offer (two buttons), from the status
   int confirm_focus_ = 1;       // 0 reset, 1 cancel

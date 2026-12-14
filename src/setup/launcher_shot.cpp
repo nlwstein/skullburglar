@@ -321,6 +321,7 @@ const char* ActionName(LauncherAction a) {
     case LauncherAction::kResetAll: return "reset";
     case LauncherAction::kMoveSaves: return "move-saves";
     case LauncherAction::kDismissSaves: return "dismiss-saves";
+    case LauncherAction::kResetAchievements: return "reset-achievements";
     case LauncherAction::kOpenLogFolder: return "open-logs";
     case LauncherAction::kSaveDiagnostics: return "save-diagnostics";
     case LauncherAction::kCopyFromShared: return "copy-shared";
@@ -345,6 +346,7 @@ bool PageByName(const std::string& name, LauncherPage* page) {
       {"files", LauncherPage::kGameFiles},   {"updates", LauncherPage::kUpdates},   {"about", LauncherPage::kAbout},
       {"bindings", LauncherPage::kBindings},
       {"analytics", LauncherPage::kAnalytics},
+      {"achievements", LauncherPage::kAchievements},
   };
   for (const auto& [n, p] : kNames)
     if (name == n) return *page = p, true;
@@ -353,7 +355,7 @@ bool PageByName(const std::string& name, LauncherPage* page) {
 
 std::string PageName(LauncherPage page) {
   static constexpr const char* kNames[] = {"main", "graphics", "hdr", "game", "controls",
-                                           "coop", "files",    "updates", "about", "bindings", "analytics"};
+                                           "coop", "files",    "updates", "about", "bindings", "analytics", "achievements"};
   return kNames[int(page)];
 }
 
@@ -558,6 +560,9 @@ int RunShotScript(const ShotHost& host, const std::filesystem::path& dir, const 
         menu.OpenMoveConfirm();
       } else if (v == "reset-confirm") {
         menu.OpenResetConfirm();
+        frame();
+      } else if (v == "achievements-confirm") {
+        menu.OpenAchievementsConfirm();
         frame();
       } else {
         log("script: unknown step " + v), ++failures;

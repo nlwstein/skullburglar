@@ -81,6 +81,8 @@ pub struct N1Camera {
     pub location: [f32; 3],
     /// Near plane (UE3: 5 in this game's FSceneView).
     pub near_plane: f32,
+    pub god_exposure: f32,
+    pub god_screen: [f32; 2],
 }
 
 #[repr(C)]
@@ -132,6 +134,21 @@ pub unsafe extern "C" fn n1_set_aa(r: *const N1Renderer, mode: u32, sharpen: f32
 #[unsafe(no_mangle)]
 pub extern "C" fn n1_set_log(sink: Option<log::Sink>) {
     log::set_sink(sink);
+}
+
+/// The launcher's "Vertex lighting highlights" setting: the highlight baked into vertex-lit surfaces (the mall exterior's warm
+/// reflections), computed from the vertex lightmap's reflection weights. On (the default) is what the pull request does;
+/// off draws without that term (the sun lobe only, as before it). Takes effect at the next start: the host calls it once,
+/// before `n1_create`, and every shader is built with the choice. `BOTS_N1_VERTEX_SPECULAR=0` still forces it off.
+#[unsafe(no_mangle)]
+pub extern "C" fn n1_set_vertex_specular(on: u32) {
+    matdef::shader::set_vertex_specular_setting(on != 0);
+    n1log!(
+        log::INFO,
+        "n1ffi: vertex lighting highlights {} (launcher setting {}; BOTS_N1_VERTEX_SPECULAR can still turn them off)",
+        if matdef::shader::vertex_specular_on() { "on" } else { "off" },
+        if on != 0 { "on" } else { "off" }
+    );
 }
 
 /// What the renderer is doing with the player's settings, as applied (not as asked for): the host's startup summary line.
@@ -191,6 +208,7 @@ pub struct N1Target {
     pub anisotropic_filtering: u32,
     pub bloom: u32,
     pub depth_of_field: u32,
+    pub god_rays: u32,
 }
 
 /// One primitive this frame: handles from `n1_mesh` / `n1_light` (or N1_NONE), and a range in the frame's material
@@ -203,7 +221,7 @@ pub struct N1UnmaskedLight {
     pub guid: [u32; 4],
 }
 
-/// Replaces the guest's unmasked light assignments for static receivers.
+/// Replaces the guest's unmasked light assignments.
 ///
 /// # Safety
 /// `lights` must be readable for `count` entries, or null if empty.
@@ -1313,6 +1331,28 @@ pub unsafe extern "C" fn n1_set_fade(r: *const N1Renderer, scale: *const f32, ov
     with(r, (), |i| i.renderer.fade = fade);
 }
 
+/// The launcher's "Distortion" setting: water refraction, heat haze and blast shimmer (the distortion pass) and the
+/// scene-color materials. On (the default) is what the pull request does; off is exactly the picture and cost of 1.24.0
+/// (`BOTS_N1_DISTORTION=0 BOTS_N1_DEST_COLOR=0`). Takes effect at the next start: the host calls it once, before
+/// `n1_create`. The environment variables still force a part off.
+#[unsafe(no_mangle)]
+pub extern "C" fn n1_set_distortion(on: u32) {
+    vkr::distortion::set_setting(on != 0);
+    n1log!(
+        log::INFO,
+        "n1ffi: distortion {} (launcher setting {}; BOTS_N1_DISTORTION and BOTS_N1_DEST_COLOR can still turn it off)",
+        if vkr::distortion::enabled() { "on" } else { "off" },
+        if on != 0 { "on" } else { "off" }
+    );
+}
+
+/// The launcher's "God rays" setting at the start (before `n1_create`). Off builds no mask pipelines and no position
+/// copies for the mask. `N1Target::god_rays` carries every later change (see `vkr::god_mask::set_setting`).
+#[unsafe(no_mangle)]
+pub extern "C" fn n1_set_god_rays(on: u32) {
+    vkr::god_mask::set_setting(on != 0);
+}
+
 /// #56: the "Pause background blur" setting. On (the default): the pause menu's backdrop is blurred (once per pause) and tinted;
 /// off: tinted only. The host calls it every frame with the setting's current value.
 #[unsafe(no_mangle)]
@@ -1775,7 +1815,9 @@ pub unsafe extern "C" fn n1_record(
             anisotropic_filtering: t.anisotropic_filtering,
             bloom: t.bloom != 0,
             depth_of_field: t.depth_of_field != 0,
+            god_rays: t.god_rays != 0,
         };
+        vkr::god_mask::set_setting(target.god_rays);
         i.env_map.clear();
         for p in &i.env_paths {
             let e = i.renderer.lighting.env_index.get(p).map(|&x| x as u32);
@@ -1807,6 +1849,10 @@ pub unsafe extern "C" fn n1_record(
         i.renderer.near = near;
         let skel_count = i.skel_instances.len() as u32;
         i.skel_instances.clear();
+        if let Some(god) = &mut i.renderer.lighting.post.god {
+            god.exposure = c.god_exposure;
+            god.screen = c.god_screen;
+        }
         let res = i.renderer.record(
             cmd,
             &target,

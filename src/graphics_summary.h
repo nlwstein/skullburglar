@@ -53,8 +53,10 @@ struct GraphicsApplied {
   bool ambient_occlusion_setting = false;
   double ambient_occlusion_strength = 3.0;
   bool high_character_shadows = false;
+  bool vertex_specular = true;  // the `vertex_specular` setting (it applies at the next start)
   bool bloom = true;
   bool depth_of_field = true;
+  bool god_rays = true;
   // What the new renderer reports it applied (valid only when n1_reported).
   bool n1_reported = false;
   uint32_t n1_aa_mode = 0;  // 0 off, 1 FXAA, 2 SMAA
@@ -68,6 +70,7 @@ struct GraphicsApplied {
   bool present_mode_from_launch = false;  // a vulkan_allow_present_mode_* flag or environment value decides, not the setting
   bool fps_counter = false;
   bool pause_blur_setting = true;
+  bool distortion = true;  // the `distortion` setting (it applies at the next start)
   // HDR.
   bool hdr_requested = false;  // the `vulkan_hdr` setting as the player left it (before the pre-1.0 renderer forces it off)
   bool hdr_active = false;     // the game's output really is HDR (FP16 scRGB)
@@ -208,14 +211,17 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"ambient_occlusion", AmbientOcclusionText(g)},
       {"ambient_occlusion_strength", Num(g.ambient_occlusion_strength)},
       {"high_character_shadows", OnOff(g.high_character_shadows && g.n1_active)},
+      {"vertex_specular", g.n1_active ? OnOff(g.vertex_specular) : "original"},
       {"bloom", g.n1_active ? OnOff(g.bloom) : "original"},
       {"depth_of_field", g.n1_active ? OnOff(g.depth_of_field) : "original"},
       {"framerate_limit", FramerateText(g)},
       {"present_vsync", PresentText(g)},
       {"fps_counter", OnOff(g.fps_counter)},
       {"pause_blur", PauseBlurText(g)},
+      {"distortion", g.n1_active ? OnOff(g.distortion) : "original"},
       {"fullscreen", OnOff(g.fullscreen)},
       {"motion_blur", OnOff(g.motion_blur)},
+      {"god_rays", g.n1_active ? OnOff(g.god_rays) : "original"},
       {"weapon_kick", WeaponKickText(g)},
       {"pre1_occlusion", g.pre1_occlusion + (g.n1_active ? " (only the pre-1.0 renderer uses it)" : "")},
       {"vulkan_hdr", HdrText(g)},

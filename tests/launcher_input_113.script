@@ -40,16 +40,17 @@ pad:A
 expect:aim_toggle=true
 pad:Y
 expect:aim_toggle=false
-# Mouse: the arrows of a choice, a slider drag, a switch click
+# Mouse: the arrows of a choice, a slider drag, a switch click. Fixed screen positions (fractions of the window) of
+# the rows where the steps above leave each page scrolled: re-measure them (add shot: steps) when rows are added above.
 page:graphics
 focus:anti_aliasing
-click:0.38,0.662
+click:0.38,0.586
 expect:anti_aliasing=fxaa
 focus:sharpening
-drag:0.40,0.739,0.60,0.739
+drag:0.40,0.816,0.60,0.816
 expect:sharpening=1
 page:controls
-click:0.61,0.366
+click:0.60,0.26
 expect:aim_toggle=true
 # With the pre-1.0 renderer anti-aliasing is greyed out (Left changes nothing) and the pre-1.0 occlusion choice works
 page:graphics

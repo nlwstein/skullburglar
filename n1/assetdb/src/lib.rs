@@ -25,7 +25,7 @@ use ue3::Package;
 mod skel;
 pub use skel::{SkelAsset, SkelSectionAsset, SkinVertex, required_flags};
 pub use ue3::level::{ShadowMap, ShadowSamples};
-pub use ue3::matir::{MatDef, Node, TexRef};
+pub use ue3::matir::{MatDef, Node, TexRef, set_dest_color_setting};
 
 /// GPU-ready texture formats (what the 360's cooked textures use).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +151,7 @@ pub struct MaterialAsset {
     pub diffuse: Option<String>,
     pub blend: String,
     pub two_sided: bool,
+    pub casts_god_rays: bool,
     /// N8's material IR (the whole graph, MIC parameters folded in), when the chain resolves to a Material.
     #[serde(skip)]
     pub def: Option<Arc<ue3::matir::MatDef>>,
@@ -160,9 +161,9 @@ pub struct MaterialAsset {
 /// then directional vertex light, then the legacy single colour).
 #[derive(Clone, Debug)]
 pub enum ComponentLight {
-    /// B-399: a level-placed static mesh actor whose component has no baked light at all (lightmap type 0). The port lights
-    /// it with the level's sun and the skies as it does a dynamic object, but the sun reaches it whether or not the sun
-    /// reaches dynamic objects (CarParkBuilding00's `C1StaticMeshActor_6` in chapter 32215).
+    /// B-399: a level-placed static mesh actor whose component has no baked light at all (lightmap type 0). The port
+    /// lights it with the skies and adds the sun when its lighting channels overlap, even if that sun doesn't reach
+    /// dynamic objects (CarParkBuilding00's `C1StaticMeshActor_6` in chapter 32215).
     Unbaked,
     /// Per-vertex linear colour.
     Legacy(Vec<[f32; 3]>),
@@ -781,7 +782,7 @@ impl AssetDb {
                 path = parent;
                 continue;
             }
-            let (mat, graph) = ue3::pmaterial::material_graph(&p, ei, &["EmissiveColor", "Opacity", "OpacityMask", "DiffuseColor", "SpecularColor", "SpecularPower"]).ok()?;
+            let (mat, graph) = ue3::pmaterial::material_graph(&p, ei, &["EmissiveColor", "Opacity", "OpacityMask", "DiffuseColor", "SpecularColor", "SpecularPower", "Distortion"]).ok()?;
             let overrides = serde_json::json!({
                 "scalar": params.scalar,
                 "vector": params.vector,
@@ -813,6 +814,8 @@ impl AssetDb {
             })
             .unwrap_or_default();
         mo.two_sided = props.get("TwoSided").map(|x| x.bool_value).unwrap_or(false);
+        let casts_god_rays = props.get("bCastsGodRays").map(|x| x.bool_value);
+        mo.casts_god_rays = casts_god_rays.unwrap_or(false);
         let cands: Vec<String> = props
             .list
             .iter()
@@ -830,7 +833,8 @@ impl AssetDb {
             .map(|o| p.obj_path(o));
         if depth < 4 {
             if let Some(parent) = parent {
-                if mo.diffuse.is_none() || mo.blend.is_empty() {
+                let inherit_surface = mo.diffuse.is_none() || mo.blend.is_empty();
+                if inherit_surface || casts_god_rays.is_none() {
                     let pm = self.resolve_material(&parent, depth + 1);
                     if mo.diffuse.is_none() {
                         mo.diffuse = pm.diffuse;
@@ -838,7 +842,10 @@ impl AssetDb {
                     if mo.blend.is_empty() {
                         mo.blend = pm.blend;
                     }
-                    mo.two_sided |= pm.two_sided;
+                    if inherit_surface {
+                        mo.two_sided |= pm.two_sided;
+                    }
+                    mo.casts_god_rays = casts_god_rays.unwrap_or(pm.casts_god_rays);
                 }
             }
         }
@@ -1047,7 +1054,10 @@ impl AssetDb {
                 ComponentLight::Dir { words, scale: sc }
             } else if let Some(v) = pl.vertex_light {
                 ComponentLight::Legacy(v)
-            } else if pl.lightmap_kind == 0 && pl.actor_class.ends_with("StaticMeshActor") {
+            } else if pl.lightmap_kind == 0
+                && (pl.actor_class.ends_with("StaticMeshActor") || pl.actor_class.ends_with("InterpActor"))
+            {
+                // InterpActors can have lightmaps, but some movers have none.
                 ComponentLight::Unbaked
             } else {
                 continue;
@@ -1477,7 +1487,7 @@ fn decode_tree_lights(b: &[u8]) -> Result<HashMap<String, Arc<TreeLight>>> {
     Ok(out)
 }
 
-const LIGHT2_MAGIC: u32 = 0x5447_4C34; // "TGL4": includes cooked shadow masks
+const LIGHT2_MAGIC: u32 = 0x5447_4C35; // "TGL5": cooked shadow masks and unbaked InterpActors
 
 fn encode_light_full(lighting: &LevelLighting) -> Vec<u8> {
     let m = &lighting.baked;

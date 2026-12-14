@@ -16,11 +16,15 @@ focus:anti_aliasing
 key:Enter
 focus:sharpening
 pad:Right
+focus:vertex_specular
+key:Enter
 focus:ambient_occlusion
 key:Enter
 focus:ambient_occlusion_strength
 pad:Right
 focus:pause_blur
+key:Enter
+focus:distortion
 key:Enter
 focus:renderer
 pad:A

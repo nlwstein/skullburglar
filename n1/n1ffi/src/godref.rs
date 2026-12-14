@@ -26,7 +26,7 @@ pub const STEPS: usize = 80;
 /// B-320: how much of the ray texture the composite adds at a pixel whose scene is `z` UE units from the camera.
 /// The game adds the rays to every pixel, so a wall next to the camera is veiled as much as a far hill; here the veil
 /// fades in with distance (a smoothstep from `near` to `far`), like haze that needs air to scatter in. `far <= near`
-/// turns the fade off (1 everywhere). The composite in post.wgsl (`god_depth_fade`) is this function.
+/// turns the fade off (1 everywhere). The legacy A/B composite keeps this function as `god_depth_fade`.
 pub fn depth_fade(z: f32, near: f32, far: f32) -> f32 {
     if far <= near {
         return 1.0;

@@ -11,7 +11,7 @@
 
 use anyhow::{Result, anyhow};
 use matdef::codegen::Compiled;
-use matdef::shader::{ShaderFlags, assemble};
+use matdef::shader::ShaderFlags;
 
 /// Skinned vertex stage: the bone palette gives a UE3 world position; swizzled to the shader's Y-up. Skinned
 /// instances live in the same instance array (flags 0 = lit by sun/ambient/environment, p1 = first bone).
@@ -31,15 +31,20 @@ fn vs_skin(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2
     o.wpos = vec3<f32>(pu.x, pu.z, pu.y);
     o.pos = g.view_proj * vec4<f32>(o.wpos, 1.0);
     let n = normalize(vec3<f32>(nu.x, nu.z, nu.y) + vec3<f32>(0.0, 1e-6, 0.0));
+    let ray = g.cam_pos.xyz - o.wpos;
     o.nrm = n;
     if ({{SKIN_TANGENT}}) {
         // Skin the mesh's UV tangent with the same bones as its normal. Swapping Y and Z
         // reflects the basis, so flip the bitangent sign before reconstructing it in the fragment shader.
         let tu = (m * vec4<f32>(tn.xyz, 0.0)).xyz;
         o.tan = vec4<f32>(normalize(vec3<f32>(tu.x, tu.z, tu.y) + vec3<f32>(0.0, 1e-6, 0.0)), -tn.w);
+        // The GPU skin vertex factory skins all three tangent axes, including the mesh-space binormal.
+        let bu = (m * vec4<f32>(cross(nrm, tn.xyz) * tn.w, 0.0)).xyz;
+        o.view_ts = vec3<f32>(dot(ray.xzy, tu), dot(ray.xzy, bu), dot(ray.xzy, nu));
     } else {
         let a = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(n.x) > 0.9);
         o.tan = vec4<f32>(normalize(cross(a, n)), 1.0);
+        o.view_ts = vec3<f32>(dot(ray, o.tan.xyz), dot(ray, cross(n, o.tan.xyz)), dot(ray, n));
     }
     o.uv = vec4<f32>(uv, uv);
     o.uv2_lm = vec4<f32>(uv, 0.0, 0.0);
@@ -212,7 +217,12 @@ pub fn scene_source(c: &Compiled, f: ShaderFlags, sample_shading: bool) -> Strin
 
 /// `scene_source` with the same-frame A/B hooks (`ab.rs`) in or out. Off, the text has no extra code at all.
 pub fn scene_source_ab(c: &Compiled, f: ShaderFlags, sample_shading: bool, ab: bool) -> String {
-    let mut s = crate::ab::scene_text_with(&assemble(c, f, sample_shading), ab)
+    scene_source_with(c, f, sample_shading, ab, matdef::shader::vertex_specular_on())
+}
+
+/// `scene_source_ab` with the vertex specular chosen by the caller (the tests build both).
+pub fn scene_source_with(c: &Compiled, f: ShaderFlags, sample_shading: bool, ab: bool, vertex_specular: bool) -> String {
+    let mut s = crate::ab::scene_text_with(&matdef::shader::assemble_with(c, f, sample_shading, vertex_specular), ab)
         .replace(matdef::shader::SHADOW_STUB, SHADOW_WGSL)
         .replace("@group(1) @binding(0) var smp: sampler;", "@group(0) @binding(11) var smp: sampler;")
         .replace("@group(1)", "@group(9)")
@@ -450,6 +460,29 @@ mod tests {
         }
     }
 
+    /// The "Vertex lighting highlights" setting is a constant in the scene shader: both texts compile, differ only where
+    /// the vertex specular is, and the off text restores the sun lobe's visibility term and skips the camera vector.
+    #[test]
+    fn vertex_specular_switch_builds_both_ways() {
+        let grey = MatDef { diffuse_const: Some([0.6, 0.6, 0.6, 1.0]), ..Default::default() };
+        let c = matdef::codegen::compile(&grey, &[]);
+        let f = ShaderFlags::new(false, false, false, 330);
+        let text = |on| scene_source_with(&c, f, false, false, on);
+        let (on, off) = (text(true), text(false));
+        assert_ne!(on, off);
+        for t in [&on, &off] {
+            spirv(t).unwrap();
+        }
+        // The vertex specular branch and the sun lobe's term it replaces.
+        assert!(on.contains("inst.flags == 1u && true) {") && off.contains("inst.flags == 1u && false) {"));
+        assert!(on.contains("if (!true) { sun_vis = clamp(") && off.contains("if (!false) { sun_vis = clamp("));
+        // The camera vector is computed for lightmapped, specular statics only with the highlights on (this material
+        // doesn't read it).
+        assert!(on.contains("if (true) {\n        let c0 = cross(m3[1], m3[2]);"));
+        assert!(off.contains("if (false) {\n        let c0 = cross(m3[1], m3[2]);"));
+        assert!(!on.contains("VTX_SPEC_HL") && !off.contains("VTX_SPEC_HL"));
+    }
+
     /// The scene module has a fragment entry with the cached static light code (`fs`) and one without (`fs_nomask`), and
     /// splitting it keeps either alone; the A/B text (`litpipe`, `litloop`) still compiles.
     #[test]
@@ -465,6 +498,26 @@ mod tests {
         }
         for name in ["fs", "fs_nomask"] {
             assert_eq!(names(&keep_entry(&w, name)), vec![name.to_string()]);
+        }
+    }
+
+    #[test]
+    fn distortion_entry_compiles_for_scene_and_particles() {
+        let offset = Node::Const { v: [0.05, -0.03, 0.0, 0.0], n: 2 };
+        let def = MatDef { nodes: vec![offset], distortion: Some(0), ..Default::default() };
+        let c = matdef::codegen::compile(&def, &[]);
+        let f = ShaderFlags::new(true, false, true, 333);
+        let scene = spirv(&scene_source_ab(&c, f, false, false)).unwrap();
+        assert!(entry_points(&scene).iter().any(|(_, n, _)| n == "fs_distortion"));
+
+        let mat = serde_json::json!({
+            "props": {"bUsesDistortion": true, "BlendMode": "BLEND_Masked", "Distortion": {"Expression": {"obj": 1}}},
+            "expressions": {"1": {"class": "MaterialExpressionConstant2Vector", "props": {"R": 0.05, "G": -0.03}}}
+        });
+        let c = scenefmt::particles::matprog::compile(&mat);
+        for mesh in [false, true] {
+            let particle = spirv(&particle_source(&c, mesh)).unwrap();
+            assert!(entry_points(&particle).iter().any(|(_, n, _)| n == "fs_distortion"));
         }
     }
 

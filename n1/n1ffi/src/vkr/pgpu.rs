@@ -3,7 +3,8 @@
 //!
 //! Where they draw: mesh particles inside the scene pass (they test and write depth like geometry); sprites in a
 //! second pass over the same HDR target with the depth buffer bound read-only (tested, never written) and sampled
-//! for soft particles. Both draw after the opaque and blended scene geometry and before post.
+//! for soft particles. When distortion is active, its geometry tests opaque depth and blended meshes draw after the
+//! offsets have been applied.
 
 use super::*;
 use crate::particles::{LoadedMat, PDraw, PFrame, PNONE, tex_desc};
@@ -40,12 +41,14 @@ struct PMat {
     two_sided: bool,
     /// Reads the scene colour copy (DestColor).
     dest: bool,
+    distortion: bool,
 }
 
 struct PMesh {
     vbuf: Buf,
     ibuf: Buf,
     index_count: u32,
+    corners: [[f32; 3]; 8],
 }
 
 pub(super) struct PGpu {
@@ -55,8 +58,16 @@ pub(super) struct PGpu {
     mats: Vec<PMat>,
     meshes: Vec<PMesh>,
     /// Finished pipelines by (material, variant): a lock-free copy of the store's table.
-    pub(super) ready: HashMap<(u32, u8), vk::Pipeline>,
+    pub(super) ready: HashMap<(u32, u8, bool), vk::Pipeline>,
     tex_ids: HashMap<String, u32>,
+}
+
+pub(super) enum ParticlePass {
+    Meshes,
+    OpaqueMeshes,
+    BlendedMeshes,
+    Sprites { dest: bool },
+    Distortion { meshes: bool },
 }
 
 impl PGpu {
@@ -187,6 +198,7 @@ impl Renderer {
                 blend: blend_of(m.blend),
                 two_sided: m.two_sided,
                 dest: m.dest,
+                distortion: m.distortion,
             });
             Ok(self.pg.mats.len() as u32 - 1)
         }
@@ -195,10 +207,16 @@ impl Renderer {
     /// A mesh particle's mesh: 32-byte vertices (position, normal, uv) in Y-up, winding swapped for the reflection.
     pub fn pmesh_add(&mut self, m: &MeshAsset) -> Result<u32> {
         let mut verts: Vec<f32> = Vec::with_capacity(m.positions.len() * 8);
-        for (i, p) in m.positions.iter().enumerate() {
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for (i, &[x, z, y]) in m.positions.iter().enumerate() {
+            for (j, v) in [x, y, z].into_iter().enumerate() {
+                min[j] = min[j].min(v);
+                max[j] = max[j].max(v);
+            }
             let n = m.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
             let uv = m.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-            verts.extend_from_slice(&[p[0], p[2], p[1], n[0], n[2], n[1], uv[0], uv[1]]);
+            verts.extend_from_slice(&[x, y, z, n[0], n[2], n[1], uv[0], uv[1]]);
         }
         let mut idx = m.indices.clone();
         for t in idx.chunks_exact_mut(3) {
@@ -210,12 +228,15 @@ impl Renderer {
         vbuf.bytes()[..vb.len()].copy_from_slice(vb);
         let mut ibuf = self.buffer(ib.len() as u64, vk::BufferUsageFlags::INDEX_BUFFER, "n1 pmesh i")?;
         ibuf.bytes()[..ib.len()].copy_from_slice(ib);
-        self.pg.meshes.push(PMesh { vbuf, ibuf, index_count: idx.len() as u32 });
+        let corners = std::array::from_fn(|i| std::array::from_fn(|j| {
+            if i & (1 << j) == 0 { min[j] } else { max[j] }
+        }));
+        self.pg.meshes.push(PMesh { vbuf, ibuf, index_count: idx.len() as u32, corners });
         Ok(self.pg.meshes.len() as u32 - 1)
     }
 
     /// The store's key for (material, variant: 0 sprite, 1 velocity-aligned sprite, 2 mesh).
-    pub(super) fn part_key(&self, mat: u32, variant: u8) -> PartKey {
+    pub(super) fn part_key(&self, mat: u32, variant: u8, distortion: bool) -> PartKey {
         let m = &self.pg.mats[mat as usize];
         PartKey {
             module: if variant == 2 { m.mesh } else { m.sprite },
@@ -223,25 +244,51 @@ impl Renderer {
             // Only mesh particles cull.
             two_sided: m.two_sided || variant != 2,
             variant,
+            distortion,
         }
     }
 
     /// Picks up the pipelines the workers finished and asks for the rest (never builds one here); draws without a
     /// pipeline wait for it.
-    pub(super) fn pg_resolve(&mut self, pf: &PFrame) {
+    pub(super) fn pg_resolve(&mut self, pf: &PFrame, mut distortion_bounds: Option<&mut distortion::Bounds>) -> bool {
+        let mut has_distortion = false;
         for d in &pf.draws {
-            let k = (d.mat, d.variant);
-            if self.pg.ready.contains_key(&k) {
-                continue;
-            }
-            let pk = self.part_key(d.mat, d.variant);
-            match self.store.pipe_lookup(crate::store::AnyKeyRef::Part(pk)) {
-                Some(p) => {
-                    self.pg.ready.insert(k, p);
+            let m = &self.pg.mats[d.mat as usize];
+            for distortion in [false, true] {
+                if distortion && !(distortion_bounds.is_some() && m.distortion) {
+                    break;
                 }
-                None => self.store.want_part_pipe(pk),
+                let k = (d.mat, d.variant, distortion);
+                if !self.pg.ready.contains_key(&k) {
+                    let pk = self.part_key(d.mat, d.variant, distortion);
+                    if let Some(p) = self.store.pipe_lookup(crate::store::AnyKeyRef::Part(pk)) {
+                        self.pg.ready.insert(k, p);
+                    } else {
+                        self.store.want_part_pipe(pk);
+                        continue;
+                    }
+                }
+                if distortion {
+                    let bounds = distortion_bounds.as_deref_mut().unwrap();
+                    let start = d.first as usize * 20;
+                    let end = start + d.count as usize * 20;
+                    if d.variant == 2 {
+                        let Some(mesh) = self.pg.meshes.get(d.mesh as usize) else { continue };
+                        for row in pf.meshes[start..end].chunks_exact(20) {
+                            bounds.add_mesh(row, &mesh.corners);
+                        }
+                    } else {
+                        // The sprite VS rotates or axis-locks a centered quad. Its half-diagonal holds
+                        // all four corners under each alignment.
+                        for row in pf.sprites[start..end].chunks_exact(20) {
+                            bounds.add_sphere([row[0], row[1], row[2]], row[8].hypot(row[9]) * 0.5);
+                        }
+                    }
+                    has_distortion = true;
+                }
             }
         }
+        has_distortion
     }
 
     /// B-250: the lighting block for lit mesh particles: sun, sky hemisphere and the four dynamic lights that light
@@ -372,14 +419,20 @@ impl Renderer {
         Ok(())
     }
 
-    /// Some sprite draw this frame reads the scene colour copy (DestColor): the frame must take it before the sprite pass.
+    /// A ready sprite needs the same post-translucency scene copy as DestColor meshes.
     pub(super) fn pg_needs_dest(&self, pf: &PFrame) -> bool {
-        pf.draws.iter().any(|d| d.variant != 2 && self.pg.mats.get(d.mat as usize).is_some_and(|m| m.dest))
+        pf.draws.iter().any(|d| d.variant != 2 && self.pg.mats[d.mat as usize].dest
+            && self.pg.ready.contains_key(&(d.mat, d.variant, false)))
     }
 
-    /// Records the particle draws of one kind (`meshes`: inside the scene pass; otherwise the sprite pass).
-    /// Returns the draw count.
-    pub(super) fn pg_record(&self, cmd: vk::CommandBuffer, si: usize, pf: &PFrame, meshes: bool) -> u32 {
+    pub(super) fn pg_record(&self, cmd: vk::CommandBuffer, si: usize, pf: &PFrame, pass: ParticlePass) -> u32 {
+        let (meshes, blend, distortion) = match pass {
+            ParticlePass::Meshes => (true, None, false),
+            ParticlePass::OpaqueMeshes => (true, Some(false), false),
+            ParticlePass::BlendedMeshes => (true, Some(true), false),
+            ParticlePass::Sprites { .. } => (false, None, false),
+            ParticlePass::Distortion { meshes } => (meshes, None, true),
+        };
         let d = &self.device;
         let buf = self.slots[si].pbuf.buffer;
         let mesh_at = align(P_BASE + (pf.sprites.len() * 4) as u64);
@@ -389,7 +442,15 @@ impl Renderer {
         let mut cur_mat = u32::MAX;
         for dr in pf.draws.iter().filter(|x| (x.variant == 2) == meshes) {
             let PDraw { mat, variant, mesh, first, count } = *dr;
-            let Some(&pipe) = self.pg.ready.get(&(mat, variant)) else { continue };
+            let Some(&pipe) = self.pg.ready.get(&(mat, variant, distortion)) else { continue };
+            if let ParticlePass::Sprites { dest } = pass {
+                if self.pg.mats[mat as usize].dest != dest {
+                    continue;
+                }
+            }
+            if blend.is_some_and(|b| blended(self.pg.mats[mat as usize].blend) != b) {
+                continue;
+            }
             unsafe {
                 if !bound {
                     d.cmd_bind_descriptor_sets(

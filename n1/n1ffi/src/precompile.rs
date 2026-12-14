@@ -319,9 +319,20 @@ impl Stream {
                                 skin,
                                 cull,
                                 masks,
+                                distortion: false,
+                                god_mask: None,
                             },
                             Origin::Startup,
                         );
+                    }
+                    // The god-ray mask prepass draws cutout materials through their own fragment entries.
+                    if blend == 1 && crate::vkr::god_mask::setting_on() {
+                        for sky in [false, true] {
+                            s.build_scene_pipe(
+                                SceneKey { shader, blend, depth_read_only: false, skin, cull, masks: false, distortion: false, god_mask: Some(sky) },
+                                Origin::Startup,
+                            );
+                        }
                     }
                 }
             }
@@ -355,7 +366,7 @@ impl Stream {
         self.queue(Box::new(move |s| {
             let id = s.module_from_spv(key, &e.words, Origin::Startup);
             part_job_done(&e.counted, &prog.done, &missing, id, pipe.filter(|_| new_pipe), |module, (blend, two_sided, variant)| {
-                s.build_part_pipe(PartKey { module, blend, two_sided, variant }, Origin::Startup);
+                s.build_part_pipe(PartKey { module, blend, two_sided, variant, distortion: false }, Origin::Startup);
             });
         }));
     }
@@ -683,11 +694,16 @@ fn run(store: &Arc<Store>, jobs: Jobs, prog: &Arc<Progress>) -> u32 {
                         // Without dynamic cull state every combination is its own pipeline.
                         let culls: &[u8] = if dyn_cull { &[0] } else { &[0, 1, 2, 3] };
                         for &cull in culls {
-                            s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, masks }, Origin::Startup);
+                            s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, distortion: false, god_mask: None, masks }, Origin::Startup);
                             // The `fs` twin of every static pipeline (see `Stream::want_scene`); a pipeline that is
                             // already built is not built twice.
                             if !masks && static_light_variants(skin).contains(&true) {
-                                s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, masks: true }, Origin::Startup);
+                                s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, distortion: false, god_mask: None, masks: true }, Origin::Startup);
+                            }
+                            if blend == 1 && crate::vkr::god_mask::setting_on() {
+                                for sky in [false, true] {
+                                    s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: false, skin, cull, distortion: false, god_mask: Some(sky), masks: false }, Origin::Startup);
+                                }
                             }
                         }
                     }
@@ -708,7 +724,7 @@ fn run(store: &Arc<Store>, jobs: Jobs, prog: &Arc<Progress>) -> u32 {
                 prog.done.fetch_add(1, Relaxed);
                 for (blend, two_sided, variant) in job.pipes {
                     if let Some(module) = id {
-                        s.build_part_pipe(PartKey { module, blend, two_sided, variant }, Origin::Startup);
+                        s.build_part_pipe(PartKey { module, blend, two_sided, variant, distortion: false }, Origin::Startup);
                     }
                     prog.done.fetch_add(1, Relaxed);
                 }

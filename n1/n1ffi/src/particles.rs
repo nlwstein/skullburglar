@@ -62,6 +62,7 @@ pub struct LoadedMat {
     pub unknown: Vec<String>,
     /// Reads the scene colour copy (DestColor).
     pub dest: bool,
+    pub distortion: bool,
 }
 
 enum Job {
@@ -272,6 +273,7 @@ fn load_material(db: &AssetDb, path: &str) -> Result<LoadedMat> {
         sprite_spv: sh.sprite_spv,
         mesh_spv: sh.mesh_spv,
         dest: c.dest,
+        distortion: c.distortion,
         unknown: c.unknown,
     })
 }

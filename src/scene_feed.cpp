@@ -41,6 +41,7 @@
 //   LightToWorld (row 2, its Z axis, is the direction light travels: the owner's forward axis), Brightness, LightColor [R, G, B, A],
 //   Radius, FalloffExponent, CastShadows, CastDynamicShadows, LightEnvironment, LightShadowMode, Inner/OuterConeAngle
 //   (spot), LowerBrightness/LowerColor (sky), WorldSpaceIncidentLighting (spherical-harmonic environment lights).
+//   Live n1 checks the light and mesh masks before applying the sun.
 //   post: {chain [{class, name, props}] (the local player's PlayerPostProcess effects, e.g. SfUberPostProcessEffect,
 //   SfGodRaysEffect, MaterialEffect), chain_name, current (LocalPlayer.CurrentPPInfo: LastSettings, the blended
 //   PostProcessSettings the renderer uses, and LastVolumeUsed), world_default (WorldInfo.DefaultPostProcessSettings),
@@ -79,6 +80,7 @@
 #include "hybrid_state.h"
 #include "live_mic.h"
 #include "counterkill_port.h"
+#include "material_slots.h"
 #include "outline_flag.h"
 
 namespace bots::scenefeed {
@@ -203,6 +205,8 @@ struct Offsets {
       static_mesh_ref,
       forced_lod, skeletal_mesh_ref, space_bases, predicted_lod, template_ref, decal_material,
       special_highlight;  // B-277(e): SkeletalMeshComponent.bSpecialHighlight (the enemy outline)
+  Field irrelevant_lights, cast_shadow, cast_dynamic_shadow;
+  Field use_as_occluder, depth_priority;
   Field owner_no_see, only_owner_see;  // suspect detector: view-owner-dependent hide flags of a primitive
   bool actor = false;
   Field actor_hidden;
@@ -267,6 +271,10 @@ const ClassInfo& ClassifySlow(uint32_t cls) {
       o.scene_info = FindProp(cls, "SceneInfo");
       o.local_to_world = FindProp(cls, "LocalToWorld");
       o.bounds = FindProp(cls, "Bounds");
+      o.cast_shadow = FindProp(cls, "CastShadow");
+      o.cast_dynamic_shadow = FindProp(cls, "bCastDynamicShadow");
+      o.use_as_occluder = FindProp(cls, "bUseAsOccluder");
+      o.depth_priority = FindProp(cls, "DepthPriorityGroup");
       o.hidden_game = FindProp(cls, "HiddenGame");
       o.last_render_time = FindProp(cls, "LastRenderTime");
       o.owner = FindProp(cls, "Owner");
@@ -290,6 +298,7 @@ const ClassInfo& ClassifySlow(uint32_t cls) {
       o.static_mesh = true;
       o.static_mesh_ref = FindProp(cls, "StaticMesh");
       o.forced_lod = FindProp(cls, "ForcedLodModel");
+      o.irrelevant_lights = FindProp(cls, "IrrelevantLights");
       REXLOG_INFO("scenefeed: StaticMeshComponent StaticMesh +{:X} ForcedLodModel +{:X}", o.static_mesh_ref.offset,
                   o.forced_lod.offset);
     }
@@ -801,11 +810,13 @@ void CompactLightJson(std::string& s, uint32_t light) {
     const char* name = NameText(U32(f + 0x2C));
     Str(s, name);
     s += ':';
-    if (!std::strcmp(name, "LightingChannels")) {  // a struct of ~30 bools; the renderer reads two
+    if (!std::strcmp(name, "LightingChannels")) {
       static const Field st = FindProp(U32(f + 0x84), "Static"), dy = FindProp(U32(f + 0x84), "Dynamic");
+      static const Field initialized = FindProp(U32(f + 0x84), "bInitialized");
       const uint32_t at = light + U32(f + 0x64);
-      fmt::format_to(std::back_inserter(s), "{{\"Static\":{},\"Dynamic\":{}}}",
-                     st.ok() && (U32(at + st.offset) & st.mask), dy.ok() && (U32(at + dy.offset) & dy.mask));
+      fmt::format_to(std::back_inserter(s), "{{\"Static\":{},\"Dynamic\":{},\"Mask\":{}}}",
+                     st.ok() && (U32(at + st.offset) & st.mask), dy.ok() && (U32(at + dy.offset) & dy.mask),
+                     U32(at) & ~initialized.mask);
     } else {
       Value(s, f, light + U32(f + 0x64), 0);
     }
@@ -1411,6 +1422,7 @@ struct LiveComponent {
   const char* env_path = nullptr;
   bool runtime = false;  // a material was made at run time (MaterialPath): re-read its parameters every frame
   std::vector<const char*> materials;
+  std::vector<uint8_t> capped;  // per material: a variant past InternMaterial's cap (material_slots.h)
   std::vector<uint64_t> fingerprints;  // per material, when `runtime` (MaterialFingerprint)
   std::vector<struct MicWatch*> mics;  // the cooked material instances this component draws with
 };
@@ -1439,6 +1451,8 @@ struct LiveDecal {
   bool runtime = false;  // the material was made at run time (MaterialPath): re-read its parameters every frame
   const char* material = nullptr;
 };
+using LightVolume = std::vector<std::array<float, 4>>;
+
 struct LiveState {
   std::vector<Primitive> prims;
   // B-228 decals (BOTS_N1_DECALS=0: none). Tracked like lights (the walks; no hook adds them), sent while attached.
@@ -1497,6 +1511,8 @@ struct LiveState {
     const char* v = std::getenv("BOTS_N1_FEED_VERIFY");
     return v && v[0] == '1';
   }();
+  std::vector<LightVolume> sun_inclusions, sun_exclusions;
+  std::array<uint32_t, 4> sun_guid{};
   HybridLighting next_light, last_light;  // the build in progress; the last state the renderer was given
   HybridFog last_fog = {};
   HybridPost last_post = {};
@@ -1740,12 +1756,12 @@ struct ColorLayout {
 };
 
 constexpr uint32_t kLfEnabled = 1, kLfBaked = 2, kLfCast = 4, kLfStatic = 8, kLfDynamic = 16, kLfCastShadows = 32,
-                   kLfModulated = 64, kLfSkyRaw = 128, kLfUseVolumes = 256;
+                   kLfModulated = 64, kLfSkyRaw = 128, kLfUseVolumes = 256, kLfSun = 512;
 
 struct LightLayout {
   int kind = -1;  // HybridLight::kind, -1: not a class the renderer reads
   FieldEx l2w, brightness, color, affects, channels, direct, lower_b, lower_c, wsil, env, enabled, radius, falloff,
-      inner, outer, cast, ch_static, ch_dynamic, use_volumes, guid;
+      inner, outer, cast, ch_static, ch_dynamic, ch_initialized, use_volumes, inclusions, exclusions, guid, force_dynamic;
   // B-205: the shadow light's fields (modulated shadows). `modulate`: LightShadowMode's value for
   // LightShadow_Modulate, -1 if the enum has none.
   FieldEx cast_shadows, shadow_mode, mod_color, mod_r, mod_g, mod_b, mod_fade, shadow_falloff, min_falloff;
@@ -1753,6 +1769,11 @@ struct LightLayout {
   ColorLayout color_l, lower_l;
   FieldEx sh_r, sh_g, sh_b, sh_rv, sh_gv, sh_bv;
 };
+
+// bInitialized is masked out before testing whether a light and primitive component share a channel.
+uint32_t LightingChannels(uint32_t component, const FieldEx& channels, const FieldEx& initialized) {
+  return channels.ok() ? U32(component + channels.offset) & ~initialized.mask : ~0u;
+}
 
 const LightLayout& LayoutFor(uint32_t light) {
   static std::unordered_map<uint32_t, LightLayout> layouts;
@@ -1771,13 +1792,19 @@ const LightLayout& LayoutFor(uint32_t light) {
   L.l2w = FindEx(cls, "LightToWorld"), L.brightness = FindEx(cls, "Brightness"), L.color = FindEx(cls, "LightColor");
   L.affects = FindEx(cls, "LightAffectsClassification"), L.channels = FindEx(cls, "LightingChannels");
   L.guid = FindEx(cls, "LightGuid");
+  L.force_dynamic = FindEx(cls, "bForceDynamicLight");
   L.direct = FindEx(cls, "UseDirectLightMap"), L.lower_b = FindEx(cls, "LowerBrightness");
   L.lower_c = FindEx(cls, "LowerColor"), L.wsil = FindEx(cls, "WorldSpaceIncidentLighting");
   L.env = FindEx(cls, "LightEnvironment"), L.enabled = FindEx(cls, "bEnabled"), L.radius = FindEx(cls, "Radius");
   L.falloff = FindEx(cls, "FalloffExponent"), L.inner = FindEx(cls, "InnerConeAngle");
   L.outer = FindEx(cls, "OuterConeAngle"), L.cast = FindEx(cls, "CastDynamicShadows");
   L.ch_static = Member(L.channels, "Static"), L.ch_dynamic = Member(L.channels, "Dynamic");
+  L.ch_initialized = Member(L.channels, "bInitialized");
   L.use_volumes = FindEx(cls, "bUseVolumes");
+  if (L.kind == 2) {
+    L.inclusions = FindEx(cls, "InclusionConvexVolumes");
+    L.exclusions = FindEx(cls, "ExclusionConvexVolumes");
+  }
   L.cast_shadows = FindEx(cls, "CastShadows"), L.shadow_mode = FindEx(cls, "LightShadowMode");
   L.mod_color = FindEx(cls, "ModShadowColor"), L.mod_fade = FindEx(cls, "ModShadowFadeoutExponent");
   L.shadow_falloff = FindEx(cls, "ShadowFalloffExponent"), L.min_falloff = FindEx(cls, "MinShadowFalloffRadius");
@@ -1816,9 +1843,65 @@ uint32_t EnvIndex(HybridLighting& out, uint32_t dle, uint32_t stamp) {
   return d.index;
 }
 
+// FConvexVolume has two 12-byte arrays, planes and SIMD permuted planes.
+// We only need the ordinary planes for the UE3 bounds test.
+void ReadLightVolumes(std::vector<LightVolume>& out, uint32_t light, const FieldEx& field) {
+  const uint32_t at = light + field.offset;
+  const uint32_t count = field.ok() ? U32(at + 4) : 0;
+  const uint32_t data = count ? U32(at) : 0;
+  out.resize(count <= 1024 && Readable(data) ? count : 0);
+  for (size_t i = 0; i < out.size(); ++i) {
+    const uint32_t hull = data + uint32_t(i) * 24;
+    const uint32_t planes = U32(hull), n = U32(hull + 4);
+    auto& volume = out[i];
+    volume.resize(n <= 1024 && Readable(planes) ? n : 0);
+    for (size_t j = 0; j < volume.size(); ++j)
+      for (uint32_t k = 0; k < 4; ++k) volume[j][k] = F32(planes + uint32_t(j) * 16 + k * 4);
+  }
+  std::erase_if(out, [](const LightVolume& volume) { return volume.empty(); });
+}
+
+// As in FLightSceneInfoCompact::AffectsPrimitive, a box touching an exclusion hull loses the light.
+// A light with no inclusion hulls reaches the rest of the level.
+bool SunReachesBounds(const LiveState& st, uint32_t c) {
+  if (!g_off.bounds.ok() || (st.sun_inclusions.empty() && st.sun_exclusions.empty())) return true;
+  const uint32_t b = c + g_off.bounds.offset;
+  const std::array<float, 3> center{F32(b), F32(b + 4), F32(b + 8)};
+  const std::array<float, 3> extent{F32(b + 12), F32(b + 16), F32(b + 20)};
+  const auto intersects = [&](const LightVolume& volume) {
+    return std::ranges::none_of(volume, [&](const auto& p) {
+      const float distance = p[0] * center[0] + p[1] * center[1] + p[2] * center[2] - p[3];
+      const float radius = std::abs(p[0]) * extent[0] + std::abs(p[1]) * extent[1] + std::abs(p[2]) * extent[2];
+      return distance > radius;
+    });
+  };
+  return std::ranges::none_of(st.sun_exclusions, intersects) &&
+         (st.sun_inclusions.empty() || std::ranges::any_of(st.sun_inclusions, intersects));
+}
+
+// UE3's static mesh light cache checks IrrelevantLights even when the component has no lightmap.
+bool SunIsIrrelevant(const LiveState& st, uint32_t c) {
+  if (!g_off.irrelevant_lights.ok() || st.sun_guid == std::array<uint32_t, 4>{}) return false;
+  const uint32_t at = c + g_off.irrelevant_lights.offset;
+  const uint32_t count = U32(at + 4), data = U32(at);
+  if (!count || !Readable(data) || count > (0xA0000000u - data) / 16u) return false;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t guid = data + i * 16u;
+    if (U32(guid) == st.sun_guid[0] && U32(guid + 4) == st.sun_guid[1] &&
+        U32(guid + 8) == st.sun_guid[2] && U32(guid + 12) == st.sun_guid[3]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The renderer's cut of the feed's lights (see LightsPostJson): baked or disabled level point and spot lights are
 // the lightmaps' business and left out.
-void LightsBin(HybridLighting& out, uint32_t stamp) {
+void LightsBin(HybridLighting& out, LiveState& st) {
+  const uint32_t stamp = ++st.env_stamp;
+  uint32_t sun = 0;
+  size_t sun_index = 0;
+  float sun_luma = 0.0f;
   for (uint32_t l : g_extras.lights) {
     if (!IsObject(l)) continue;
     const LightLayout& L = LayoutFor(l);
@@ -1835,6 +1918,7 @@ void LightsBin(HybridLighting& out, uint32_t stamp) {
       for (size_t k = 0; k < guid.size(); ++k) guid[k] = U32(l + L.guid.offset + uint32_t(k * sizeof(uint32_t)));
     }
     out.light_guids.push_back(guid);
+    out.light_channels.push_back(LightingChannels(l, L.channels, L.ch_initialized));
     h.flags = (FieldB(l, L.enabled) ? kLfEnabled : 0) | (baked ? kLfBaked : 0) | (FieldB(l, L.cast) ? kLfCast : 0) |
               (!L.channels.ok() || (L.ch_static.ok() && (U32(l + L.channels.offset + L.ch_static.offset) & L.ch_static.mask))
                    ? kLfStatic
@@ -1862,6 +1946,14 @@ void LightsBin(HybridLighting& out, uint32_t stamp) {
     float c[3] = {0, 0, 0};
     if (L.color.ok()) L.color_l.Bytes(l, L.color, c);
     for (int k = 0; k < 3; ++k) h.color[k] = (c[k] / 255.f) * brightness;
+    if (L.kind == 2 && !has_env && (h.flags & (kLfEnabled | kLfCast)) == (kLfEnabled | kLfCast)) {
+      const float luma = h.color[0] * 0.3f + h.color[1] * 0.59f + h.color[2] * 0.11f;
+      if (!sun || luma >= sun_luma) {
+        sun = l;
+        sun_index = out.lights.size() - 1;
+        sun_luma = luma;
+      }
+    }
     const float lower_b = FieldF(l, L.lower_b, 0.f);
     float lc[3] = {0, 0, 0};
     if (L.lower_c.ok()) L.lower_l.Bytes(l, L.lower_c, lc);
@@ -1884,6 +1976,21 @@ void LightsBin(HybridLighting& out, uint32_t stamp) {
       for (const auto& [m, v] : {std::pair{&L.sh_r, &L.sh_rv}, {&L.sh_g, &L.sh_gv}, {&L.sh_b, &L.sh_bv}})
         for (int k = 0; k < 9; ++k) out.sh.push_back(F32(w + m->offset + v->offset + 4 * k));
     }
+  }
+  // Mark the same light whose volumes we use below.
+  // Older feeds still pick the brightest directional on the Rust side.
+  st.sun_guid = {};
+  if (sun) {
+    out.lights[sun_index].flags |= kLfSun;
+    if (!FieldB(sun, LayoutFor(sun).force_dynamic)) st.sun_guid = out.light_guids[sun_index];
+  }
+  if (sun && (out.lights[sun_index].flags & kLfUseVolumes)) {
+    const LightLayout& layout = LayoutFor(sun);
+    ReadLightVolumes(st.sun_inclusions, sun, layout.inclusions);
+    ReadLightVolumes(st.sun_exclusions, sun, layout.exclusions);
+  } else {
+    st.sun_inclusions.clear();
+    st.sun_exclusions.clear();
   }
 }
 
@@ -2296,21 +2403,13 @@ uint64_t PostQuick() {
   return h;
 }
 
-// The player's post chain and blended settings (LightsPostJson's `post`), as raw numbers.
 // B-313: the hybrid frame skips FSceneRenderer::Render, so SfGodRaysEffect's per-view update never runs and its
-// vTextureSpaceLightPoint / fExposureInterpolator stay at 0. Redo it here: the nearest SfGodLight actor's location
-// projected with the camera (texture space, y down), the exposure target (Exposure on screen, half within [-0.5, 1.5],
-// else 0), and the interpolator eased toward it at ExposureSpeed per second.
-struct GodLive {
-  bool have = false;
-  float x = 0, y = 0, eased = 0;
-};
-GodLive GodUpdate(uint32_t effect, uint32_t cls, float exposure) {
-  static std::vector<uint32_t> lights;
+// vTextureSpaceLightPoint / fExposureInterpolator stay at their initial values. Project the nearest SfGodLight
+// actor's location with the same FSceneView we publish to n1 (texture space, y down).
+bool GodLightPoint(const HybridCamera& cam, float (&screen)[2], bool compare) {
+  static std::vector<std::pair<uint32_t, uint32_t>> lights;  // UObject and its slot, checked after level unloads
   static std::unordered_map<uint32_t, bool> is_light;
   static auto last_scan = std::chrono::steady_clock::time_point{};
-  static auto last_tick = std::chrono::steady_clock::time_point{};
-  static float eased = 0;
   const auto now = std::chrono::steady_clock::now();
   if (now - last_scan > std::chrono::seconds(2) && FindObjectTable()) {
     last_scan = now;
@@ -2322,71 +2421,69 @@ GodLive GodUpdate(uint32_t effect, uint32_t cls, float exposure) {
       const uint32_t c = U32(o + 0x34);
       auto [it, fresh] = is_light.try_emplace(c, false);
       if (fresh) it->second = Readable(c) && std::string_view(ClassName(o)) == "SfGodLight";
-      if (it->second && Path(o).find("Default__") == std::string::npos) lights.push_back(o);  // not the class default object
+      if (it->second && Path(o).find("Default__") == std::string::npos) lights.emplace_back(o, i);  // not the class default object
     }
   }
-  if (std::getenv("BOTS_N1_GODCMP")) {
-    static size_t seen = ~size_t(0);
-    if (seen != lights.size()) {
-      seen = lights.size();
-      static FieldEx l2;
-      for (uint32_t a : lights) {
-        if (!l2.ok()) l2 = FindEx(U32(a + 0x34), "Location");
-        REXLOG_INFO("god light {} at {} {} {}", Path(a), F32(a + l2.offset), F32(a + l2.offset + 4), F32(a + l2.offset + 8));
-      }
-      REXLOG_INFO("god lights: {}", lights.size());
-    }
+  static size_t seen = ~size_t(0);
+  const bool log_lights = compare && seen != lights.size();
+  static FieldEx loc;
+  std::array<float, 3> nearest{};
+  float best = 1e30f;
+  bool found = false;
+  for (const auto& [a, index] : lights) {
+    if (!AliveAt(a, index) || ClassName(a) != std::string_view("SfGodLight")) continue;
+    if (!loc.ok()) loc = FindEx(U32(a + 0x34), "Location");
+    if (!loc.ok()) break;
+    const std::array<float, 3> w = {F32(a + loc.offset), F32(a + loc.offset + 4), F32(a + loc.offset + 8)};
+    if (log_lights) REXLOG_INFO("god light {} at {} {} {}", Path(a), w[0], w[1], w[2]);
+    const float dx = w[0] - cam.location[0], dy = w[1] - cam.location[1], dz = w[2] - cam.location[2];
+    const float d2 = dx * dx + dy * dy + dz * dz;
+    if (!(d2 < best)) continue;
+    best = d2;
+    nearest = w;
+    found = true;
   }
-  double dt = last_tick.time_since_epoch().count() ? std::chrono::duration<double>(now - last_tick).count() : 0;
-  last_tick = now;
-  dt = std::min(dt, 0.25);
-  GodLive out;
-  Camera cam;
-  uint32_t wi = 0;
-  float target = 0;
-  if (ReadCamera(cam, wi)) {
-    static FieldEx loc;
-    float best = 1e30f;
-    for (uint32_t a : lights) {
-      if (!IsObject(a)) continue;
-      if (!loc.ok()) loc = FindEx(U32(a + 0x34), "Location");
-      if (!loc.ok()) break;
-      float w[4] = {F32(a + loc.offset), F32(a + loc.offset + 4), F32(a + loc.offset + 8), 1};
-      const float dx = w[0] - cam.location[0], dy = w[1] - cam.location[1], dz = w[2] - cam.location[2];
-      const float d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 >= best) continue;
-      float v[4], c[4];
-      for (int k = 0; k < 4; ++k) v[k] = w[0] * cam.view[k] + w[1] * cam.view[4 + k] + w[2] * cam.view[8 + k] + cam.view[12 + k];
-      for (int k = 0; k < 4; ++k) c[k] = v[0] * cam.proj[k] + v[1] * cam.proj[4 + k] + v[2] * cam.proj[8 + k] + v[3] * cam.proj[12 + k];
-      best = d2;
-      out.have = true;
-      if (std::fabs(c[3]) < 1e-6f) c[3] = 1e-6f;  // the game does not reject points behind the camera: they project mirrored
-      out.x = c[0] / c[3] * 0.5f + 0.5f;
-      out.y = 0.5f - c[1] / c[3] * 0.5f;
-    }
+  if (log_lights) {
+    seen = lights.size();
+    REXLOG_INFO("god lights: {}", seen);
   }
-  if (out.have) {
-    const bool on = out.x >= 0 && out.x <= 1 && out.y >= 0 && out.y <= 1;
-    const bool close_by = out.x >= -0.5f && out.x <= 1.5f && out.y >= -0.5f && out.y <= 1.5f;
-    target = on ? exposure : close_by ? exposure * 0.5f : 0.f;
-  }
-  float speed = FieldF(effect, FindEx(cls, "ExposureSpeed"), 1.f);
-  if (!(speed > 0)) speed = 1.f;
-  const float step = speed * float(dt);
-  eased = eased < target ? std::min(eased + step, target) : std::max(eased - step, target);
-  out.eased = eased;
-  return out;
+  if (!found) return false;
+
+  const auto& [x, y, z] = nearest;
+  const float* m = cam.view_proj;
+  const float cx = x * m[0] + y * m[4] + z * m[8] + m[12];
+  const float cy = x * m[1] + y * m[5] + z * m[9] + m[13];
+  float cw = x * m[3] + y * m[7] + z * m[11] + m[15];
+  // Retail projects points behind the camera too!
+  // Negative w mirrors the point.
+  if (std::fabs(cw) < 1e-6f) cw = 1e-6f;
+  screen[0] = cx / cw * 0.5f + 0.5f;
+  screen[1] = 0.5f - cy / cw * 0.5f;
+  return std::isfinite(screen[0]) && std::isfinite(screen[1]);
 }
 
-// BOTS_N1_GODUPDATE=0 keeps the game's own state (right when the game renders the view itself, as in dual mode).
-bool HybridGodUpdate() {
-  static const bool on = [] {
-    const char* v = std::getenv("BOTS_N1_GODUPDATE");
-    return !(v && v[0] == '0');
-  }();
-  return on;
+uint32_t GodEffect() {
+  const uint32_t chain = PlayerPostChain();
+  if (!IsObject(chain)) return 0;
+  const Field effects = Prop(chain, "Effects");
+  if (!effects.ok()) return 0;
+  const uint32_t data = U32(chain + effects.offset), n = U32(chain + effects.offset + 4);
+  uint32_t effect = 0;
+  for (uint32_t i = 0; Readable(data) && i < n && i < 32; ++i) {
+    const uint32_t e = U32(data + 4 * i);
+    if (IsObject(e) && ClassName(e) == std::string_view("SfGodRaysEffect") && PropBool(e, "Enabled")) effect = e;
+  }
+  return effect;
 }
 
+bool GodRayOccluder(uint32_t component) {
+  // The retail world prepass walks the visible static mesh bitset before testing the primitive's occluder flag
+  // (82BB0104-82BB01A4). MeshComponent and ModelComponent supply bUseAsOccluder in their cooked defaults.
+  return g_off.use_as_occluder.ok() && (U32(component + g_off.use_as_occluder.offset) & g_off.use_as_occluder.mask) &&
+         g_off.depth_priority.ok() && *Raw(component + g_off.depth_priority.offset) == 1;  // SDPG_World
+}
+
+// The player's post chain and blended settings (LightsPostJson's `post`), as raw numbers.
 void PostBin(HybridLighting& out) {
   HybridPost& p = out.post;
   std::memset(&p, 0, sizeof(p));
@@ -2454,35 +2551,12 @@ void PostBin(HybridLighting& out) {
                       FieldF(e, FindEx(cls, "vTextureSpaceLightPointY"), nan));
         if (!FieldB(e, FindEx(cls, "Enabled"))) continue;
         p.flags |= kPfGod;
-        // B-313: the port renders with the eased exposure, not Exposure. SfGodRaysEffect's per-view update
-        // (vtable +0x128) projects the nearest SfGodLight actor to texture space (vTextureSpaceLightPoint), sets
-        // fExposureTarget = Exposure with the point on screen, Exposure / 2 within [-0.5, 1.5], else 0, and moves
-        // fExposureInterpolator toward it at ExposureSpeed per second; the scene proxy takes the interpolator as
-        // its exposure and the pass is skipped at <= 0.
-        float eased = FieldF(e, FindEx(cls, "fExposureInterpolator"), nan);
-        float lx = FieldF(e, FindEx(cls, "vTextureSpaceLightPointX"), nan), ly = FieldF(e, FindEx(cls, "vTextureSpaceLightPointY"), nan);
-        if (HybridGodUpdate()) {
-          const GodLive g = GodUpdate(e, cls, FieldF(e, FindEx(cls, "Exposure"), 0.f));
-          if (std::getenv("BOTS_N1_GODCMP"))  // the game's own state next to ours (only meaningful when the game renders the view)
-            REXLOG_INFO("god cmp: game {} {} {} ours {} {} {}", eased, lx, ly, g.eased, g.x, g.y);
-          if (g.have) eased = g.eased, lx = g.x, ly = g.y;
-        }
-        p.god[0] = std::isnan(eased) ? FieldF(e, FindEx(cls, "Exposure"), nan) : std::max(eased, 0.f);
+        // The view supplies the light point and eased exposure. The post feed carries the effect's parameters.
         p.god[1] = FieldF(e, FindEx(cls, "DecayPerSample"), nan);
         p.god[2] = FieldF(e, FindEx(cls, "RayMagnitude"), nan);
         float c[3];
         Triple(e, FindEx(cls, "ModulateRayColour"), c);
         for (int k = 0; k < 3; ++k) p.god[3 + k] = std::isnan(c[k]) ? 255.f : c[k];
-        p.god[6] = lx;
-        p.god[7] = ly;
-        if (std::getenv("BOTS_N1_POST_LOG")) {  // B-313: the effect's live state, when it moves (a frozen state = no per-view update)
-          static int last[3] = {-99, -99, -99};
-          const int q[3] = {int(p.god[0] * 100.f), int(p.god[6] * 20.f), int(p.god[7] * 20.f)};
-          if (q[0] != last[0] || q[1] != last[1] || q[2] != last[2]) {
-            std::copy(q, q + 3, last);
-            REXLOG_INFO("god feed: exposure {} light {} {}", p.god[0], p.god[6], p.god[7]);
-          }
-        }
       }
     }
   }
@@ -2530,6 +2604,7 @@ void PostBin(HybridLighting& out) {
 
 bool SameLights(const HybridLighting& a, const HybridLighting& b) {
   return a.lights.size() == b.lights.size() && a.sh == b.sh && a.paths == b.paths && a.light_guids == b.light_guids &&
+         a.light_channels == b.light_channels &&
          (a.lights.empty() || !std::memcmp(a.lights.data(), b.lights.data(), a.lights.size() * sizeof(HybridLight)));
 }
 }  // namespace
@@ -3157,6 +3232,76 @@ bool StylizedKill() { return g_stylized_kill.load(std::memory_order_acquire); }
 
 bool StylizedKillToGame() { return g_kill_to_game.load(std::memory_order_acquire); }
 
+void UpdateGodRays(uint8_t* base, HybridCamera& cam, float delta) {
+  g_base = base;
+  cam.god_exposure = 0.f;
+  cam.god_screen[0] = cam.god_screen[1] = 0.f;
+  static uint32_t last_effect = 0;
+  static float last_time = 0, eased = 0;
+  const uint32_t effect = GodEffect();
+  if (effect != last_effect || cam.time < last_time) {
+    eased = 0;
+    last_effect = effect;
+  } else if (cam.time == last_time) {
+    delta = 0;  // a repeated view can move the light point without advancing exposure
+  }
+  last_time = cam.time;
+  if (!effect) return;
+
+  static uint32_t cls = 0;
+  static FieldEx exposure, speed, guest_eased, guest_x, guest_y;
+  if (const uint32_t c = U32(effect + 0x34); c != cls) {
+    cls = c;
+    exposure = FindEx(c, "Exposure");
+    speed = FindEx(c, "ExposureSpeed");
+    guest_eased = FindEx(c, "fExposureInterpolator");
+    guest_x = FindEx(c, "vTextureSpaceLightPointX");
+    guest_y = FindEx(c, "vTextureSpaceLightPointY");
+  }
+  static const bool compare = std::getenv("BOTS_N1_GODCMP") != nullptr;
+  // BOTS_N1_GODUPDATE=0 keeps the game's own state (right when the game renders the view itself, as in dual mode).
+  static const bool use_guest_state = [] {
+    const char* v = std::getenv("BOTS_N1_GODUPDATE");
+    return v && v[0] == '0';
+  }();
+  if (!use_guest_state) {
+    if (GodLightPoint(cam, cam.god_screen, compare)) {
+      // B-313: SfGodRaysEffect's per-view update (vtable +0x128) sets fExposureTarget = Exposure with the point on
+      // screen, Exposure / 2 within [-0.5, 1.5], else 0, and moves fExposureInterpolator toward it at ExposureSpeed
+      // per second. The scene proxy takes the interpolator as its exposure and skips the pass at <= 0.
+      const auto& [x, y] = cam.god_screen;
+      const bool on = x >= 0 && x <= 1 && y >= 0 && y <= 1;
+      const bool close_by = x >= -0.5f && x <= 1.5f && y >= -0.5f && y <= 1.5f;
+      const float amount = std::max(0.f, FieldF(effect, exposure, 0.f));
+      const float target = on ? amount : close_by ? amount * 0.5f : 0.f;
+      const float rate = FieldF(effect, speed, 1.f);
+      const float step = std::max(delta, 0.f) * (rate > 0 ? rate : 1.f);
+      eased += std::clamp(target - eased, -step, step);
+      cam.god_exposure = eased;
+    } else {
+      eased = 0;
+    }
+  } else {
+    cam.god_exposure = std::max(0.f, FieldF(effect, guest_eased, 0.f));
+    cam.god_screen[0] = FieldF(effect, guest_x, 0.f);
+    cam.god_screen[1] = FieldF(effect, guest_y, 0.f);
+  }
+  if (compare)  // the game's state next to ours (only meaningful when the game renders the view)
+    REXLOG_INFO("god cmp: game {} {} {} ours {} {} {}",
+                FieldF(effect, guest_eased, 0.f), FieldF(effect, guest_x, 0.f), FieldF(effect, guest_y, 0.f),
+                cam.god_exposure, cam.god_screen[0], cam.god_screen[1]);
+  static const bool post_log = std::getenv("BOTS_N1_POST_LOG") != nullptr;
+  if (post_log) {  // B-313: the effect's live state, when it moves
+    static std::array<float, 3> last = {-99, -99, -99};
+    const std::array q = {std::trunc(cam.god_exposure * 100.f), std::trunc(cam.god_screen[0] * 20.f),
+                          std::trunc(cam.god_screen[1] * 20.f)};
+    if (q != last) {
+      last = q;
+      REXLOG_INFO("god feed: exposure {} light {} {}", cam.god_exposure, cam.god_screen[0], cam.god_screen[1]);
+    }
+  }
+}
+
 void UpdateStylizedKill(uint8_t* base) {
   if (!StylizedKillPortOn()) return;
   g_base = base;
@@ -3266,9 +3411,14 @@ void Live(uint8_t* base) {
   const bool feed_fog_post = feed_lighting &&
                             (st.lighting_builds++ % 16 == 0 ||
                              (PostMatsOn() && st.have_fog_post && PostQuick() != st.post_quick));
+  float lights_ms = 0.0f;
   if (feed_lighting && !st.json_feed) {
+    const auto start = std::chrono::steady_clock::now();
     st.next_light.Clear();
+    LightsBin(st.next_light, st);
     if (feed_fog_post) FogVolumesBin(st.next_light.fogvols, st.fog_volume_prims);
+    lights_ms = float(Ms(start, std::chrono::steady_clock::now()));
+    lap(g_prof.lighting);
   }
   // B-345: in a stylized counter-kill n1 draws (native), only what the game's view of it draws: the primitives whose
   // LastRenderTime is the newest any has (KeepInKill).
@@ -3354,9 +3504,13 @@ void Live(uint8_t* base) {
       lc.mesh_path = Intern(Path(mesh));
       lc.light_path = Intern(Path(c));
       lc.materials.clear();
+      lc.capped.assign(mat_count, 0);
       lc.runtime = false;
-      for (uint32_t i = 0; i < mat_count; ++i)
-        lc.materials.push_back(InternMaterial(MaterialPath(U32(mats + 4 * i), true, &lc.runtime)));
+      for (uint32_t i = 0; i < mat_count; ++i) {
+        const std::string path = MaterialPath(U32(mats + 4 * i), true, &lc.runtime);
+        lc.materials.push_back(InternMaterial(path));
+        lc.capped[i] = bots::matslots::Capped(path.empty(), lc.materials[i]);
+      }
       if (lc.runtime) {
         lc.fingerprints.resize(mat_count);
         for (uint32_t i = 0; i < mat_count; ++i) lc.fingerprints[i] = MaterialFingerprint(U32(mats + 4 * i));
@@ -3382,7 +3536,9 @@ void Live(uint8_t* base) {
           continue;
         }
         lc.fingerprints[i] = fp;
-        lc.materials[i] = InternMaterial(MaterialPath(U32(mats + 4 * i), true));
+        const std::string path = MaterialPath(U32(mats + 4 * i), true);
+        lc.materials[i] = InternMaterial(path);
+        lc.capped[i] = bots::matslots::Capped(path.empty(), lc.materials[i]);
       }
     }
     for (MicWatch* w : lc.mics)  // the cooked instances a fed component draws with are read after the walk
@@ -3393,12 +3549,33 @@ void Live(uint8_t* base) {
     const uint32_t dle = info.light_env.ok() ? U32(c + info.light_env.offset) : 0;
     if (dle != lc.dle) lc.dle = dle, lc.env_path = IsObject(dle) ? Intern(Path(dle)) : nullptr;
     if (!lc.mesh_path) continue;
-    // A run-time material past the variant cap (InternMaterial): skip the primitive rather than draw it wrong.
-    if (lc.runtime && std::find(lc.materials.begin(), lc.materials.end(), nullptr) != lc.materials.end()) continue;
+    // A run-time material past the variant cap (InternMaterial): skip the primitive rather than draw it wrong. An empty
+    // slot is nullptr too, but the mesh's own material draws there (B-441: a destroyed truck sets its paint instance to
+    // None, and the wreck vanished).
+    if (lc.runtime && bots::matslots::AnyCapped(lc.capped)) continue;
+    // FPrimitiveSceneInfo requires both component flags for dynamic casting.
+    // A mover can have a modulated light environment with its mesh disabled as a caster.
+    const auto allows_shadow = [c](const Field& field) {
+      return !field.ok() || (U32(c + field.offset) & field.mask);
+    };
+    const bool casts_dynamic_shadow = !lc.env_path ||
+        (allows_shadow(g_off.cast_shadow) && allows_shadow(g_off.cast_dynamic_shadow));
+    const uint32_t scene_info = U32(c + g_off.scene_info.offset);
+    // FPrimitiveSceneInfo::UpperSkyLightColor and LowerSkyLightColor (0x74 and +0x84).
+    // UE3 updates these as skylights attach/detach after the primitive's channel and volume tests.
+    const auto read_sky = [scene_info](float (&sky)[2][3]) {
+      if (!scene_info) return;
+      for (uint32_t i = 0; i < 3; ++i) {
+        sky[0][i] = F32(scene_info + 0x74 + 4 * i);
+        sky[1][i] = F32(scene_info + 0x84 + 4 * i);
+      }
+    };
     if (skel) {  // culled by bounds in n1 (the feed's `rendered` flag flickers)
       HybridScene::Skel& sk = out.skeletal.emplace_back();
       for (int i = 0; i < 16; ++i) sk.transform[i] = F32(c + g_off.local_to_world.offset + 4 * i);
       sk.mesh = lc.mesh_path;
+      sk.scene_info = scene_info;
+      read_sky(sk.sky);
       sk.bone_offset = uint32_t(out.bones.size() / 16);
       sk.bone_count = 0;
       if (g_off.space_bases.ok()) {
@@ -3414,6 +3591,8 @@ void Live(uint8_t* base) {
       sk.flags = g_off.special_highlight.ok()
                      ? bots::outline::SkelFlags(U32(c + g_off.special_highlight.offset), g_off.special_highlight.mask)
                      : 0;
+      if (casts_dynamic_shadow) sk.flags |= HybridScene::Skel::kCastsDynamicShadow;
+      if (GodRayOccluder(c)) sk.flags |= HybridScene::Skel::kGodOccluder;
       if (g_off.bounds.ok()) {  // FBoxSphereBounds {Origin, BoxExtent, SphereRadius}
         const uint32_t b = c + g_off.bounds.offset;
         sk.bounds[0] = F32(b), sk.bounds[1] = F32(b + 4), sk.bounds[2] = F32(b + 8), sk.bounds[3] = F32(b + 24);
@@ -3432,7 +3611,14 @@ void Live(uint8_t* base) {
     inst.mesh = lc.mesh_path;
     inst.light = lc.light_path;
     inst.env = lc.env_path;
-    inst.scene_info = U32(c + g_off.scene_info.offset);
+    inst.scene_info = scene_info;
+    inst.casts_dynamic_shadow = casts_dynamic_shadow;
+    read_sky(inst.sky);
+    static const auto channels = FindEx(U32(c + 0x34), "LightingChannels");
+    static const auto initialized = Member(channels, "bInitialized");
+    inst.light_channels = LightingChannels(c, channels, initialized);
+    inst.sun_excluded = !SunReachesBounds(st, c) || SunIsIrrelevant(st, c);
+    inst.occluder = GodRayOccluder(c);
     inst.mat_offset = uint32_t(out.materials.size());
     inst.mat_count = uint32_t(lc.materials.size());
     out.materials.insert(out.materials.end(), lc.materials.begin(), lc.materials.end());
@@ -3505,7 +3691,7 @@ void Live(uint8_t* base) {
   // (B-188) unless BOTS_N1_FEED=json; both with BOTS_N1_FEED_VERIFY=1.
   lap(g_prof.particles);
   out.lighting.clear();
-  out.lighting_ms = 0;
+  out.lighting_ms = lights_ms;
   out.light_pending = false;
   if (feed_lighting) {
     const auto tl = std::chrono::steady_clock::now();
@@ -3516,7 +3702,6 @@ void Live(uint8_t* base) {
     }
     if (!st.json_feed) {
       HybridLighting& nl = st.next_light;
-      LightsBin(nl, ++st.env_stamp);
       bool post_changed = false;
       if (feed_fog_post) {
         if (std::getenv("BOTS_N1_FOGLOG")) {  // B-297: every attached fog component and its properties, as JSON
@@ -3553,11 +3738,12 @@ void Live(uint8_t* base) {
         st.have_fog_post |= post_changed;
         st.last_light.lights = nl.lights, st.last_light.sh = nl.sh, st.last_light.paths = nl.paths;
         st.last_light.light_guids = nl.light_guids;
+        st.last_light.light_channels = nl.light_channels;
         out.light = nl;
         out.light_pending = true;
       }
     }
-    out.lighting_ms = float(Ms(tl, std::chrono::steady_clock::now()));
+    out.lighting_ms += float(Ms(tl, std::chrono::steady_clock::now()));
   }
   lap(g_prof.lighting);
   out.frame = ++st.frame;

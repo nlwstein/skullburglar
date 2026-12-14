@@ -1,7 +1,8 @@
 //! GPU-ready packing of the feed's lights (plain Rust, `bytemuck`-free: flat `f32` / `u32` arrays).
 //!
 //! Layout (mirrors `matdef/src/scene.wgsl`):
-//! - dynamic light, 4 x vec4: `[pos.xyz, 1/radius] [rgb, falloff] [axis.xyz, cos_outer] [kind(0 point, 1 spot), 1/(cos_inner - cos_outer), 0, 0]`
+//! - dynamic light, 4 x vec4: `[pos.xyz, 1/radius] [rgb, falloff] [axis.xyz, cos_outer] [kind, 1/(cos_inner - cos_outer), 0, 0]`
+//!   Kind is 0 for a point, 1 for a spot or 2 for a directional. A directional uses only its color and travel axis.
 //! - light environment, 13 x vec4: `[to_light.xyz, on] [dir rgb, 0] [pos.xyz, 1/radius] [pt rgb, falloff] [sh coefficient i rgb, 0] x9`
 //! - per-instance word pair: `[four 8-bit light indices (0xFF = none), environment index + 1 (0 = none)]`
 
@@ -12,11 +13,16 @@ pub const MAX_ENVS: usize = 256;
 pub const LIGHT_F32: usize = 16;
 pub const ENV_F32: usize = 52;
 pub const LISTED: usize = 4;
+pub const DIRECTIONAL: f32 = 2.0;
 
 /// `ue3_gamma` (B-230): use the colour UE3's light pass uses ([`Light::ue3_color`]) instead of the plain
 /// `LightColor / 255 * Brightness`.
 pub fn pack_light(l: &Light, ue3_gamma: bool) -> [f32; LIGHT_F32] {
-    let spot = l.kind == Kind::Spot;
+    let kind = match l.kind {
+        Kind::Directional => DIRECTIONAL,
+        Kind::Spot => 1.0,
+        _ => 0.0,
+    };
     let color = if ue3_gamma { l.ue3_color() } else { l.color };
     let co = l.outer_deg.to_radians().cos();
     let ci = l.inner_deg.to_radians().cos().max(co + 1e-4);
@@ -24,7 +30,7 @@ pub fn pack_light(l: &Light, ue3_gamma: bool) -> [f32; LIGHT_F32] {
         l.pos[0], l.pos[1], l.pos[2], 1.0 / l.radius.max(1e-3),
         color[0], color[1], color[2], l.falloff,
         l.travel[0], l.travel[1], l.travel[2], co,
-        spot as u32 as f32, 1.0 / (ci - co), 0.0, 0.0,
+        kind, 1.0 / (ci - co), 0.0, 0.0,
     ]
 }
 
@@ -173,10 +179,15 @@ impl DynFrame {
                         if has_shadow_mask(i, li) {
                             continue;
                         }
+                        let luma = l[4] * 0.3 + l[5] * 0.59 + l[6] * 0.11;
+                        if l[12] == DIRECTIONAL {
+                            cand.push((luma, li));
+                            continue;
+                        }
                         let rad = 1.0 / l[3];
                         let d = ((l[0] - c[0]).powi(2) + (l[1] - c[1]).powi(2) + (l[2] - c[2]).powi(2)).sqrt();
                         if d < rad + r {
-                            let strength = (l[4] * 0.3 + l[5] * 0.59 + l[6] * 0.11) * crate::point_attenuation((d - r).max(0.0), rad, l[7].max(1.0));
+                            let strength = luma * crate::point_attenuation((d - r).max(0.0), rad, l[7].max(1.0));
                             cand.push((strength, li));
                         }
                     }
@@ -223,6 +234,20 @@ fn extra_lights_are_ranked_for_their_registered_receiver() {
     let words = frame.instance_words(&spheres, |_| None, |_, _| false, &extra,
         |i| 0..if i == 0 { extra.len() } else { 0 }, LISTED);
     assert_eq!(words, [[0x0102_0304, 0], [u32::MAX, 0]]);
+}
+
+#[cfg(test)]
+#[test]
+fn directional_fill_follows_its_receiver_without_a_radius() {
+    let mut packed = [0.0; LIGHT_F32];
+    packed[3] = 1.0;
+    packed[4..7].copy_from_slice(&[0.2, 0.15, 0.1]);
+    packed[12] = DIRECTIONAL;
+    let frame = DynFrame::default();
+    let spheres = [([10000.0, 3000.0, 300.0], 10.0); 2];
+    let words = frame.instance_words(&spheres, |_| None, |_, _| false, &[packed],
+                                     |i| 0..usize::from(i == 0), LISTED);
+    assert_eq!(words, [[0xffff_ff00, 0], [u32::MAX, 0]]);
 }
 
 /// Convenience: Y-up point from a UE3 position.
