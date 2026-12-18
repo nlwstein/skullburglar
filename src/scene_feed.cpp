@@ -206,7 +206,7 @@ struct Offsets {
       forced_lod, skeletal_mesh_ref, space_bases, predicted_lod, template_ref, decal_material,
       special_highlight;  // B-277(e): SkeletalMeshComponent.bSpecialHighlight (the enemy outline)
   Field irrelevant_lights, cast_shadow, cast_dynamic_shadow;
-  Field use_as_occluder, depth_priority;
+  Field use_as_occluder, depth_priority, motion_blur_scale;
   Field owner_no_see, only_owner_see;  // suspect detector: view-owner-dependent hide flags of a primitive
   bool actor = false;
   Field actor_hidden;
@@ -275,6 +275,7 @@ const ClassInfo& ClassifySlow(uint32_t cls) {
       o.cast_dynamic_shadow = FindProp(cls, "bCastDynamicShadow");
       o.use_as_occluder = FindProp(cls, "bUseAsOccluder");
       o.depth_priority = FindProp(cls, "DepthPriorityGroup");
+      o.motion_blur_scale = FindProp(cls, "MotionBlurScale");
       o.hidden_game = FindProp(cls, "HiddenGame");
       o.last_render_time = FindProp(cls, "LastRenderTime");
       o.owner = FindProp(cls, "Owner");
@@ -3232,6 +3233,35 @@ bool StylizedKill() { return g_stylized_kill.load(std::memory_order_acquire); }
 
 bool StylizedKillToGame() { return g_kill_to_game.load(std::memory_order_acquire); }
 
+void ReadMotionBlur(uint8_t* base, HybridCamera& cam) {
+  g_base = base;
+  cam.motion_blur = {};
+  // SfUber normally leaves bFullMotionBlur set.
+  // `FullMotionBlur 0` through UEngine::Exec makes the velocity pass stretch the mesh (82D1CD70).
+  cam.motion_stretch = U32(0x837830FC) == 0;
+  const uint32_t chain = PlayerPostChain();
+  if (!IsObject(chain)) return;
+  const Field effects = Prop(chain, "Effects");
+  if (!effects.ok()) return;
+  const uint32_t data = U32(chain + effects.offset), n = U32(chain + effects.offset + 4);
+  for (uint32_t i = 0; Readable(data) && i < n && i < 32; ++i) {
+    const uint32_t e = U32(data + 4 * i);
+    if (!IsObject(e) || ClassName(e) != std::string_view("SfUberPostProcessEffect") || !PropBool(e, "bShowInGame"))
+      continue;
+    // Read the settings from the active effect.
+    // Certain maps set Amount and MaxVelocity below/above class defaults.
+    static constexpr const char* names[] = {"MotionBlurAmount", "MaxVelocity", "CameraRotationThreshold",
+                                             "CameraTranslationThreshold"};
+    static uint32_t cls = 0;
+    static std::array<FieldEx, 4> fields;
+    if (const uint32_t c = U32(e + 0x34); c != cls) {
+      cls = c;
+      for (size_t k = 0; k < fields.size(); ++k) fields[k] = FindEx(c, names[k]);
+    }
+    for (size_t k = 0; k < fields.size(); ++k) cam.motion_blur[k] = FieldF(e, fields[k], 0.0f);
+  }
+}
+
 void UpdateGodRays(uint8_t* base, HybridCamera& cam, float delta) {
   g_base = base;
   cam.god_exposure = 0.f;
@@ -3576,6 +3606,7 @@ void Live(uint8_t* base) {
       sk.mesh = lc.mesh_path;
       sk.scene_info = scene_info;
       read_sky(sk.sky);
+      if (g_off.motion_blur_scale.ok()) sk.motion_blur_scale = F32(c + g_off.motion_blur_scale.offset);
       sk.bone_offset = uint32_t(out.bones.size() / 16);
       sk.bone_count = 0;
       if (g_off.space_bases.ok()) {
@@ -3614,6 +3645,7 @@ void Live(uint8_t* base) {
     inst.scene_info = scene_info;
     inst.casts_dynamic_shadow = casts_dynamic_shadow;
     read_sky(inst.sky);
+    if (g_off.motion_blur_scale.ok()) inst.motion_blur_scale = F32(c + g_off.motion_blur_scale.offset);
     static const auto channels = FindEx(U32(c + 0x34), "LightingChannels");
     static const auto initialized = Member(channels, "bInitialized");
     inst.light_channels = LightingChannels(c, channels, initialized);

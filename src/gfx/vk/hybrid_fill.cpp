@@ -736,6 +736,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     std::memcpy(out.sky, in.sky, sizeof(out.sky));
     out.sun_excluded = in.sun_excluded;
     out.occluder = in.occluder;
+    out.motion_blur_scale = in.motion_blur_scale;
     out.mat_offset = uint32_t(host->material_handles.size());
     out.mat_count = in.mat_count;
     for (uint32_t i = 0; i < in.mat_count; ++i)
@@ -769,7 +770,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   n1_set_decals(host->r, host->decals.data(), uint32_t(host->decals.size()), host->scene.decal_receivers.data(),
                 uint32_t(host->scene.decal_receivers.size()));
   // Skinned primitives: bones are passed as published (n1 rebuilds unset ones from the reference pose).
-  static_assert(sizeof(N1SkelInstance) == 140, "N1SkelInstance layout");
+  static_assert(sizeof(N1SkelInstance) == 144, "N1SkelInstance layout");
   host->skeletal.clear();
   host->skel_materials.clear();
   for (const HybridScene::Skel& in : host->scene.skeletal) {
@@ -782,6 +783,7 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     out.flags = in.flags;  // B-277(e): bSpecialHighlight -> n1 draws the enemy outline (BOTS_N1_OUTLINE=0: off)
     out.scene_info = in.scene_info;
     std::memcpy(out.sky, in.sky, sizeof(out.sky));
+    out.motion_blur_scale = in.motion_blur_scale;
     out.lod = in.lod;  // B-265: n1 rebuilds bones outside this LOD (BOTS_N1_LOD_BONES=0: off)
     out.mat_offset = uint32_t(host->skel_materials.size());
     out.mat_count = in.mat_count;
@@ -942,6 +944,19 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   std::memcpy(camera.god_screen, view_cam->god_screen, sizeof(camera.god_screen));
   // UE3's infinite perspective: proj[14] = -near * proj[10].
   camera.near_plane = view_cam->proj[10] != 0 ? -view_cam->proj[14] / view_cam->proj[10] : 5.0f;
+  // Take the camera from the same snapshot as the meshes.
+  // n1 can redraw a scene after the live camera has moved on.
+  const auto motion_blur = ParseMotionBlur(rex::cvar::GetFlagByName("motion_blur"));
+  if (motion_blur != MotionBlurMode::kOff && view_cam->seq == host->scene.cam_seq) {
+    camera.motion_seq = view_cam->seq;
+    camera.motion_time = view_cam->real_time;
+    camera.motion_world_time = view_cam->time;
+    camera.motion_state = view_cam->view_state;
+    camera.motion_scene = view_cam->scene;
+    camera.motion_stretch = view_cam->motion_stretch;
+    camera.motion_mode = static_cast<uint32_t>(motion_blur);
+    std::copy(view_cam->motion_blur.begin(), view_cam->motion_blur.end(), camera.motion_blur);
+  }
   N1Target t{};
   t.ambient_occlusion_strength = rex::cvar::Query<bool>("ambient_occlusion")
                                     ? float(std::clamp(rex::cvar::Query<double>("ambient_occlusion_strength"), 0.0, 6.0))
@@ -1659,7 +1674,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.pause_blur_setting = Query<bool>("pause_blur");
   g.distortion = Query<bool>("distortion");
   g.fullscreen = g.window_known ? hs->window_fullscreen.load(std::memory_order_relaxed) : Query<bool>("fullscreen");
-  g.motion_blur = Query<bool>("motion_blur");
+  g.motion_blur = ParseMotionBlur(rex::cvar::GetFlagByName("motion_blur"));
   g.pre1_occlusion = GetFlagByName("pre1_occlusion");
   g.n1_split_shaders = GetFlagByName("n1_split_shaders");
   g.hdr_requested = hs ? hs->hdr_requested.load(std::memory_order_relaxed) : Query<bool>("vulkan_hdr");

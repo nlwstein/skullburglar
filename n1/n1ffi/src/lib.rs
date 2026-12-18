@@ -83,6 +83,14 @@ pub struct N1Camera {
     pub near_plane: f32,
     pub god_exposure: f32,
     pub god_screen: [f32; 2],
+    pub motion_seq: u32,
+    pub motion_state: u32,
+    pub motion_scene: u32,
+    pub motion_time: f32,
+    pub motion_world_time: f32,
+    pub motion_blur: [f32; 4],
+    pub motion_stretch: u32,
+    pub motion_mode: u32,
 }
 
 #[repr(C)]
@@ -1854,6 +1862,7 @@ pub unsafe extern "C" fn n1_record(
             bloom: t.bloom != 0,
             depth_of_field: t.depth_of_field != 0,
             god_rays: t.god_rays != 0,
+            motion: vkr::motion::View::from_camera(c, vp),
         };
         vkr::god_mask::set_setting(target.god_rays);
         i.env_map.clear();

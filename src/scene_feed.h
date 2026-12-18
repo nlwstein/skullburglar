@@ -22,6 +22,7 @@ bool LiveAtDraw();
 
 // Game thread before FSceneView is published. delta is the view family's DeltaWorldTime.
 void UpdateGodRays(uint8_t* base, HybridCamera& cam, float delta);
+void ReadMotionBlur(uint8_t* base, HybridCamera& cam);
 
 // B-323: game thread, once per scene view family in n1 mode. Reads the player's post chain and notes whether a stylized
 // counter-kill (a MerkYouSpace post material) is on; StylizedKill() returns the last result, StylizedKillToGame()

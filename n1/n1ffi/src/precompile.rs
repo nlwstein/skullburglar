@@ -64,7 +64,9 @@ fn header(db: &AssetDb, o: &Opts, store: &Store) -> String {
         ^ fnv(include_str!("../../ue3/src/matir.rs").as_bytes()).rotate_left(6)
         // The particle material compiler and its templates: their SPIR-V hashes are the particle pipeline keys (B-229).
         ^ fnv(include_str!("../../scenefmt/src/particles/matprog.rs").as_bytes()).rotate_left(7)
-        ^ fnv(include_str!("../../scenefmt/src/particles/shader.rs").as_bytes()).rotate_left(8);
+        ^ fnv(include_str!("../../scenefmt/src/particles/shader.rs").as_bytes()).rotate_left(8)
+        ^ fnv(include_str!("velocity_vertex.wgsl").as_bytes()).rotate_left(9)
+        ^ fnv(include_str!("velocity_masked.wgsl").as_bytes()).rotate_left(10);
     // B-235: the PWL switches change which shaders the materials ask for.
     // B-418: the final shader text for a probe set and the shader-relevant switches, so a runtime switch or setting
     // gets a manifest of its own (see `cachekey`). `store.shading()`: multisampling changes the sample-shading text.
@@ -321,6 +323,7 @@ impl Stream {
                                 masks,
                                 distortion: false,
                                 god_mask: None,
+                                velocity: false,
                             },
                             Origin::Startup,
                         );
@@ -329,7 +332,7 @@ impl Stream {
                     if blend == 1 && crate::vkr::god_mask::setting_on() {
                         for sky in [false, true] {
                             s.build_scene_pipe(
-                                SceneKey { shader, blend, depth_read_only: false, skin, cull, masks: false, distortion: false, god_mask: Some(sky) },
+                                SceneKey { shader, blend, depth_read_only: false, skin, cull, masks: false, distortion: false, velocity: false, god_mask: Some(sky) },
                                 Origin::Startup,
                             );
                         }
@@ -694,15 +697,15 @@ fn run(store: &Arc<Store>, jobs: Jobs, prog: &Arc<Progress>) -> u32 {
                         // Without dynamic cull state every combination is its own pipeline.
                         let culls: &[u8] = if dyn_cull { &[0] } else { &[0, 1, 2, 3] };
                         for &cull in culls {
-                            s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, distortion: false, god_mask: None, masks }, Origin::Startup);
+                            s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, distortion: false, velocity: false, god_mask: None, masks }, Origin::Startup);
                             // The `fs` twin of every static pipeline (see `Stream::want_scene`); a pipeline that is
                             // already built is not built twice.
                             if !masks && static_light_variants(skin).contains(&true) {
-                                s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, distortion: false, god_mask: None, masks: true }, Origin::Startup);
+                                s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: ro, skin, cull, distortion: false, velocity: false, god_mask: None, masks: true }, Origin::Startup);
                             }
                             if blend == 1 && crate::vkr::god_mask::setting_on() {
                                 for sky in [false, true] {
-                                    s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: false, skin, cull, distortion: false, god_mask: Some(sky), masks: false }, Origin::Startup);
+                                    s.build_scene_pipe(SceneKey { shader, blend, depth_read_only: false, skin, cull, distortion: false, velocity: false, god_mask: Some(sky), masks: false }, Origin::Startup);
                                 }
                             }
                         }
