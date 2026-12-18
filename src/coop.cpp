@@ -1,5 +1,6 @@
 #include "path_utf8.h"
 #include "coop.h"
+#include "gamertag.h"
 #include "script_input.h"
 
 #include <algorithm>
@@ -19,7 +20,9 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
+#include <pwd.h>
 #include <spawn.h>
+#include <unistd.h>
 extern char** environ;
 #endif
 
@@ -183,6 +186,38 @@ bool Spawn(const std::vector<std::string>& args, const std::vector<std::string>&
 
 int CoopPad() {
   return std::clamp(REXCVAR_GET(pad), 0, 4);
+}
+
+std::string DefaultPlayerName() {
+  std::string user, host;
+#if defined(_WIN32)
+  // ASCII only: gamertag.h drops the rest anyway, and this avoids the ANSI code page.
+  auto narrow = [](const wchar_t* w) {
+    std::string out;
+    for (; w && *w; ++w)
+      if (*w < 0x80) out.push_back(char(*w));
+    return out;
+  };
+  user = narrow(_wgetenv(L"USERNAME"));
+  host = narrow(_wgetenv(L"COMPUTERNAME"));
+#else
+  for (const char* var : {"USER", "LOGNAME"}) {
+    const char* v = std::getenv(var);
+    if (v && *v) {
+      user = v;
+      break;
+    }
+  }
+  if (user.empty()) {
+    if (const passwd* pw = getpwuid(geteuid()); pw && pw->pw_name) user = pw->pw_name;
+  }
+  char name[256] = {};
+  if (gethostname(name, sizeof(name) - 1) == 0) host = name;
+#endif
+  const std::string result = DefaultGamertag(user, GamertagSeed(host + "/" + user));
+  REXLOG_INFO("coop: default player name \"{}\" (from the user name \"{}\")", result,
+              SanitizeGamertag(user));
+  return result;
 }
 
 // BOTS_SPLIT_TEST (experiment): pads N -> user N as usual, and scripted input drives users 0 and 1 alike, so a second

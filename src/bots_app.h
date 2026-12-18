@@ -880,6 +880,9 @@ class BotsApp : public rex::ReXApp {
     // a joiner needs). On by default so LAN co-op needs no setup; the launcher's "LAN co-op" setting turns it off. A core
     // SDK cvar, registered before this hook, so it is set directly rather than through REX_* like the ones above.
     SetCoreCvarDefault("user_signin_live", "true");
+    // The player's name for LAN co-op (L3): the computer's user name instead of "User" on every computer, so the two
+    // players can be told apart. A name set in the launcher, bots.toml or --user_gamertag (and Player2 of --coop) wins.
+    if (bots::CoopPlayer() != 2) SetCoreCvarDefault("user_gamertag", bots::DefaultPlayerName().c_str());
     ApplyVsync();
     ApplyDiagnosticLogging();
     ApplyPre1Occlusion();
