@@ -1,0 +1,4 @@
+[
+  "Fixed the game crashing on startup with AMD's last driver for Radeon HD 7000/8000 (GCN 1) cards, and the New renderer now draws the world on it.",
+  "New Advanced section on the Graphics page with a \"New renderer: separate shader modules\" setting for older AMD and Qualcomm graphics drivers. Automatic turns it on only where it's needed and shows what it picked for your graphics card."
+]
