@@ -127,6 +127,7 @@ SERIES.append(
     # settings under the profile's content root, XAM user calls answering for signed-in users 1-3).
     ("0018-netplay-system-link.patch",
      ["src/system/xsocket.cpp", "src/kernel/xam/xam_net.cpp", "include/rex/system/xsocket.h",
+      "include/rex/system/netplay_addr.h",
       "include/rex/kernel/xam/apps/xgi_app.h", "include/rex/system/xam/user_profile.h",
       "src/system/xam/user_profile.cpp", "src/kernel/xam/xam_user.cpp"],
      {"src/kernel/xam/apps/xgi_app.cpp": r"netplay"}))
