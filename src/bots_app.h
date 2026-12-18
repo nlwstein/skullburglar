@@ -78,6 +78,7 @@
 #include "setup/config_migrate.h"
 #include "setup/setup_dialog.h"
 #include "fps_counter.h"
+#include "lan_search_dialog.h"
 #include "shader_progress.h"
 
 #if defined(_WIN32)
@@ -630,6 +631,7 @@ class BotsApp : public rex::ReXApp {
                            : nullptr;
         });
     if (rex::cvar::Query<bool>("fps_counter")) new FpsCounterDialog(drawer);  // B-279; lives for the whole run
+    new bots::lan_search::SearchHintDialog(drawer);  // the Join COOP list's "Searching..." / "No games found" (draws nothing otherwise)
   }
 
   // Our own popup (achievement_toast.h), in the launcher's look and a passive overlay: it costs the presenter nothing while it

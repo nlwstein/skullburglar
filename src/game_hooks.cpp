@@ -6,6 +6,7 @@
 // sites pass a constant (C1Character/C1VehicleBase/C1GunTurret: IsCheatActive(2)), so the cheat id
 // is peeked from the bytecode before the original runs: EX_IntZero 0x25, EX_IntOne 0x26,
 // EX_IntConstByte 0x2C <byte>.
+#include "lan_search_dialog.h"
 #include "path_utf8.h"
 #include <cstdint>
 #include <cstdio>
@@ -275,6 +276,7 @@ extern "C" void sub_82BF31D8(PPCContext& __restrict ctx, uint8_t* base) {
     const uint32_t timeout = ctx.r3.u32 + 744;
     if (LoadU32(base, timeout) == 0) StoreU32(base, timeout, 0x40000000u);  // 2.0f
     REXLOG_INFO("B-057: FindOnlineGames -> LAN query");
+    bots::lan_search::NoteSearch();  // the "Searching..." / "No games found" overlay (lan_search_dialog.h)
   }
   __imp__sub_82BF31D8(ctx, base);
 }

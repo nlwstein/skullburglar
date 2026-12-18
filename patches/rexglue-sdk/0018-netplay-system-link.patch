@@ -31,7 +31,7 @@ index ec37017..9a08583 100644
  
    void set_kernel_state(KernelState* ks) { kernel_state_ = ks; }
 diff --git a/include/rex/system/xsocket.h b/include/rex/system/xsocket.h
-index a1b4443..0a17e56 100644
+index a1b4443..9ce307d 100644
 --- a/include/rex/system/xsocket.h
 +++ b/include/rex/system/xsocket.h
 @@ -127,6 +127,13 @@ class XSocket : public XObject {
@@ -48,7 +48,7 @@ index a1b4443..0a17e56 100644
   private:
    XSocket(KernelState* kernel_state, uint64_t native_handle);
    uint64_t native_handle_ = -1;
-@@ -140,10 +147,40 @@ class XSocket : public XObject {
+@@ -140,10 +147,42 @@ class XSocket : public XObject {
    uint16_t bound_port_ = 0;
  
    bool broadcast_socket_ = false;
@@ -77,6 +77,8 @@ index a1b4443..0a17e56 100644
 +uint32_t LocalIp();
 +// True for one of this machine's own addresses (a datagram from it is our own, looped back).
 +bool IsLocalAddress(uint32_t ip);
++// How many datagrams other machines have sent us so far (a game list that is empty while this stays put found nobody).
++uint64_t PeerDatagrams();
 +uint16_t PortOffset(uint32_t slot);
 +bool Trace();
 +// XNADDR (36 bytes, guest layout) of the instance at (ip, slot), and back.
@@ -1080,7 +1082,7 @@ index a77f5e6..1d99636 100644
      auto setting_id = fmt::format("{:08X}", setting->setting_id);
      auto file_path = content_dir / setting_id;
 diff --git a/src/system/xsocket.cpp b/src/system/xsocket.cpp
-index 2d13ac8..6881a9e 100644
+index 2d13ac8..c9b9dca 100644
 --- a/src/system/xsocket.cpp
 +++ b/src/system/xsocket.cpp
 @@ -9,11 +9,24 @@
@@ -1109,7 +1111,7 @@ index 2d13ac8..6881a9e 100644
  #include <rex/system/xsocket.h>
  // #include <rex/system/xnet.h>
  
-@@ -26,13 +39,514 @@
+@@ -26,13 +39,516 @@
  #include <WS2tcpip.h>
  #else
  #include <arpa/inet.h>
@@ -1141,6 +1143,7 @@ index 2d13ac8..6881a9e 100644
  
 +namespace netplay {
 +namespace {
++std::atomic<uint64_t> g_peer_datagrams{0};
 +
 +constexpr uint16_t kPortBase = 10000;
 +constexpr uint16_t kSlotStride = 16;
@@ -1433,6 +1436,7 @@ index 2d13ac8..6881a9e 100644
 +  Init();
 +  return local_ip_;
 +}
++uint64_t PeerDatagrams() { return g_peer_datagrams.load(std::memory_order_relaxed); }
 +bool IsLocalAddress(uint32_t ip) {
 +  Init();
 +  return std::find(local_ips_.begin(), local_ips_.end(), ip) != local_ips_.end();
@@ -1624,7 +1628,7 @@ index 2d13ac8..6881a9e 100644
  XSocket::XSocket(KernelState* kernel_state) : XObject(kernel_state, kObjectType) {}
  
  XSocket::XSocket(KernelState* kernel_state, uint64_t native_handle)
-@@ -46,6 +560,7 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
+@@ -46,6 +562,7 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
    af_ = af;
    type_ = type;
    proto_ = proto;
@@ -1632,7 +1636,7 @@ index 2d13ac8..6881a9e 100644
  
    if (proto == Protocol::X_IPPROTO_VDP) {
      // VDP is a layer on top of UDP.
-@@ -53,15 +568,24 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
+@@ -53,15 +570,24 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
    }
  
    native_handle_ = socket(af, type, proto);
@@ -1658,7 +1662,7 @@ index 2d13ac8..6881a9e 100644
    if (ret != 0) {
      return X_STATUS_UNSUCCESSFUL;
    }
-@@ -69,6 +593,8 @@ X_STATUS XSocket::Close() {
+@@ -69,6 +595,8 @@ X_STATUS XSocket::Close() {
    return X_STATUS_SUCCESS;
  }
  
@@ -1667,7 +1671,7 @@ index 2d13ac8..6881a9e 100644
  X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t optlen) {
    if (level == 0xFFFF && (optname == 0x5801 || optname == 0x5802)) {
      // Disable socket encryption
-@@ -76,32 +602,159 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
+@@ -76,32 +604,159 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
      return X_STATUS_SUCCESS;
    }
  
@@ -1840,7 +1844,7 @@ index 2d13ac8..6881a9e 100644
    if (ret < 0) {
      return X_STATUS_UNSUCCESSFUL;
    }
-@@ -110,14 +763,42 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+@@ -110,14 +765,42 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
  }
  
  X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
@@ -1885,7 +1889,7 @@ index 2d13ac8..6881a9e 100644
    return X_STATUS_SUCCESS;
  }
  
-@@ -131,21 +812,25 @@ X_STATUS XSocket::Listen(int backlog) {
+@@ -131,21 +814,25 @@ X_STATUS XSocket::Listen(int backlog) {
  }
  
  object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
@@ -1918,7 +1922,7 @@ index 2d13ac8..6881a9e 100644
    socket->af_ = af_;
    socket->type_ = type_;
    socket->proto_ = proto_;
-@@ -158,78 +843,150 @@ int XSocket::Shutdown(int how) {
+@@ -158,78 +845,151 @@ int XSocket::Shutdown(int how) {
  }
  
  int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
@@ -1994,6 +1998,7 @@ index 2d13ac8..6881a9e 100644
 +                    (broadcast_socket_ && slot == netplay::Slot()))) {
 +        continue;
 +      }
++      netplay::g_peer_datagrams.fetch_add(1, std::memory_order_relaxed);
 +      if (slot != 0 || !netplay::PlainPeer(netplay::Canonical(src_ip), &guest_ip)) {
 +        guest_ip = netplay::SecureAddr(src_ip, slot);
 +      }
