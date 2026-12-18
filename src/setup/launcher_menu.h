@@ -277,6 +277,7 @@ class LauncherMenu {
   bool was_extracting_ = false;  // an install was running last frame: when it ends well, Play is the next step
   int row_index_ = 0;           // rows drawn so far this frame
   int prev_rows_ = 0;           // rows on the page last frame
+  int pin_end_frames_ = 0;      // frames left to re-pin the view to the page's end after a jump to the last row
   int dragging_row_ = -1;       // a slider held by the mouse
   int capture_ = -1;            // settings index of the binding waiting for a key
   bool capture_append_ = false;

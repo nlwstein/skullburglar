@@ -55,6 +55,17 @@ int main() {
   static_assert(!UseDemote(4, true, false, "1"));                          // unsupported: never
   static_assert(UseDemote(kDriverIdAmdProprietary, false, true, "1"));
   static_assert(!UseDemote(4, true, true, "0"));
+
+  // UseSingleKill: on for AMD without dynamic rendering, env overrides.
+  static_assert(UseSingleKill(kDriverIdAmdProprietary, false, nullptr));
+  static_assert(UseSingleKill(kDriverIdAmdOpenSource, false, ""));
+  static_assert(!UseSingleKill(kDriverIdAmdProprietary, true, nullptr));  // newer AMD drivers: off
+  static_assert(!UseSingleKill(4, false, nullptr));                       // NVIDIA on the shim: off
+  static_assert(!UseSingleKill(4, true, nullptr));
+  static_assert(UseSingleKill(4, true, "1"));
+  static_assert(UseSingleKill(kDriverIdAmdProprietary, true, "1"));
+  static_assert(!UseSingleKill(kDriverIdAmdProprietary, false, "0"));
+  static_assert(!UseSingleKill(kDriverIdAmdOpenSource, false, "0"));
   // Sample-rate shading: same gating as demote.
   static_assert(!UseSampleRateShading(kDriverIdAmdProprietary, false, true, nullptr));
   static_assert(UseSampleRateShading(kDriverIdAmdProprietary, true, true, nullptr));

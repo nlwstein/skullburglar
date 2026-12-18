@@ -40,6 +40,7 @@
 #include <glslang/Public/ShaderLang.h>
 
 #include "../../graphics_summary.h"
+#include "../../setup/split_shaders_choice.h"
 #include "../../hybrid_state.h"
 #include "../../instr_state.h"
 #include "../image_diff.h"
@@ -302,6 +303,14 @@ void* Renderer::EnsureN1(VkFormat format) {
   } else {
     REXLOG_INFO("hybrid n1: renderer up in {:.1f} ms (target format {})",
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), int(format));
+    // "New renderer: separate shader modules": tell the game what Automatic is on this GPU, whatever was forced, so the launcher
+    // can show it (setup/split_shaders_choice.h).
+    N1SplitEntries split{};
+    if (n1_split_entries(&split) == 0 && split.valid) {
+      if (const HybridState* hs = FindHybridState())
+        if (auto sink = hs->n1_split_auto.load(std::memory_order_acquire))
+          sink(bots::setup::FormatSplitShadersAuto(split.auto_on != 0, split.reason ? split.reason : "").c_str());
+    }
     // Most Android GPUs have no BC formats: n1 then decodes the game's DXT textures on the CPU (n1ffi bcdec.rs).
     if (!bc_textures_)
       REXLOG_INFO("hybrid n1: no BC texture formats on this GPU: textures are decoded on the CPU");
@@ -1652,6 +1661,7 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
   g.fullscreen = g.window_known ? hs->window_fullscreen.load(std::memory_order_relaxed) : Query<bool>("fullscreen");
   g.motion_blur = Query<bool>("motion_blur");
   g.pre1_occlusion = GetFlagByName("pre1_occlusion");
+  g.n1_split_shaders = GetFlagByName("n1_split_shaders");
   g.hdr_requested = hs ? hs->hdr_requested.load(std::memory_order_relaxed) : Query<bool>("vulkan_hdr");
   g.hdr_active = hdr_;
   g.hdr_paper_white = std::clamp(Query<double>("vulkan_hdr_paper_white"), 80.0, 500.0);
@@ -1671,6 +1681,9 @@ void Renderer::NoteGraphics(uint32_t internal_w, uint32_t internal_h) {
       g.n1_aa_mode = applied.aa_mode;
       g.anisotropic_filtering = applied.anisotropic_filtering;
       g.n1_sharpen = double(applied.sharpen);
+      N1SplitEntries split{};
+      if (n1_split_entries(&split) == 0 && split.valid)
+        g.n1_split_reported = true, g.n1_split_active = split.active != 0, g.n1_split_auto_on = split.auto_on != 0;
       g.n1_ao_active = applied.ao_active != 0;
       g.n1_ao_failed = applied.ao_failed != 0;
       g.n1_pause_blur = applied.pause_blur != 0;

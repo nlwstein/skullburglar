@@ -212,6 +212,51 @@ const ANISO_OPTIONS: [u32; 5] = [0, 2, 4, 8, 16];
 
 /// Anisotropy for the material sampler: `BOTS_N1_ANISO` (`0`/`1` off, `2`..`16` the cap) or, unset or not a number,
 /// the game's own `GAME_MAX_ANISO`; limited to what the device offers. 0.0 means plain trilinear.
+/// Whether each shader stage gets a module with only its own entry point (`shaders::split_entries`) by default.
+/// Adreno (vendor 0x5143, B-332) and AMD's own drivers without dynamic rendering (GitHub #64: AMD's last GCN 1 driver,
+/// 2021) both fail vkCreateGraphicsPipelines with VK_ERROR_UNKNOWN for a stage whose module declares other entry
+/// points. `amd_driver` is the driver ID, read only on AMD GPUs (vendor 0x1002). AMD drivers with dynamic rendering
+/// (2022 and later) and every other GPU keep shared modules. Same rule as the host's AMD workarounds
+/// (src/gfx/vk/dr_shim_policy.h).
+fn split_entries_default(vendor: u32, amd_driver: Option<vk::DriverId>, dynamic_rendering: bool) -> bool {
+    split_entries_auto(vendor, amd_driver, dynamic_rendering).0
+}
+
+/// `split_entries_default` with its reason, in words the launcher shows the player ("Automatic (on for this GPU)").
+fn split_entries_auto(vendor: u32, amd_driver: Option<vk::DriverId>, dynamic_rendering: bool) -> (bool, &'static str) {
+    let amd_own = matches!(amd_driver, Some(vk::DriverId::AMD_PROPRIETARY | vk::DriverId::AMD_OPEN_SOURCE));
+    if vendor == 0x5143 {
+        (true, "Qualcomm Adreno")
+    } else if amd_own && !dynamic_rendering {
+        (true, "AMD driver without dynamic rendering")
+    } else {
+        (false, "not needed on this GPU")
+    }
+}
+
+/// The start-up choice: `BOTS_N1_SPLIT_ENTRIES=1`/`0` forces it (the launcher's "New renderer: separate shader modules"
+/// setting arrives the same way, with `BOTS_N1_SPLIT_ENTRIES_FROM=setting` saying so); anything else is the GPU rule.
+fn split_entries_decision(
+    vendor: u32,
+    amd_driver: Option<vk::DriverId>,
+    dynamic_rendering: bool,
+    env: Option<&str>,
+    from: Option<&str>,
+) -> shaders::SplitDecision {
+    let (auto_on, auto_reason) = split_entries_auto(vendor, amd_driver, dynamic_rendering);
+    let forced = match env {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    };
+    let source = match (forced, from) {
+        (None, _) => shaders::SplitSource::Auto,
+        (Some(_), Some("setting")) => shaders::SplitSource::Setting,
+        (Some(_), _) => shaders::SplitSource::Env,
+    };
+    shaders::SplitDecision { on: forced.unwrap_or(auto_on), source, auto_on, auto_reason }
+}
+
 fn aniso_level(requested: Option<&str>, supported: bool, device_max: f32) -> f32 {
     let want = requested.and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(GAME_MAX_ANISO);
     if !supported || want < 2.0 {
@@ -923,13 +968,41 @@ impl Renderer {
             }
             let lm_sampler = mk_sampler(vk::SamplerAddressMode::CLAMP_TO_EDGE, 0.0)?;
             let post_sampler = mk_sampler(vk::SamplerAddressMode::CLAMP_TO_EDGE, 0.0)?;
-            // B-332: one entry point per module on Adreno (`shaders::split_entries`); BOTS_N1_SPLIT_ENTRIES=1/0 forces it.
-            let vendor = instance.get_physical_device_properties(ctx.physical_device).vendor_id;
-            shaders::set_split_entries(match std::env::var("BOTS_N1_SPLIT_ENTRIES").as_deref() {
-                Ok("1") => true,
-                Ok("0") => false,
-                _ => vendor == 0x5143,
+            // B-332: one entry point per module on Adreno, and (GitHub #64) on AMD's own drivers without dynamic
+            // rendering (`shaders::split_entries`, `split_entries_default`); BOTS_N1_SPLIT_ENTRIES=1/0 forces it.
+            let props = instance.get_physical_device_properties(ctx.physical_device);
+            let amd_driver = (props.vendor_id == 0x1002 && props.api_version >= vk::API_VERSION_1_2).then(|| {
+                let mut driver = vk::PhysicalDeviceDriverProperties::default();
+                let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+                instance.get_physical_device_properties2(ctx.physical_device, &mut p2);
+                driver.driver_id
             });
+            let dynamic_rendering = props.api_version >= vk::API_VERSION_1_3
+                || instance
+                    .enumerate_device_extension_properties(ctx.physical_device)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str() == Ok(c"VK_KHR_dynamic_rendering"));
+            let split = split_entries_decision(
+                props.vendor_id,
+                amd_driver,
+                dynamic_rendering,
+                std::env::var("BOTS_N1_SPLIT_ENTRIES").ok().as_deref(),
+                std::env::var("BOTS_N1_SPLIT_ENTRIES_FROM").ok().as_deref(),
+            );
+            shaders::set_split_decision(split);
+            n1log!(
+                log::INFO,
+                "n1ffi: separate shader modules {} ({}; automatic would be {}: {})",
+                if split.on { "on" } else { "off" },
+                match split.source {
+                    shaders::SplitSource::Auto => "automatic",
+                    shaders::SplitSource::Env => "BOTS_N1_SPLIT_ENTRIES in the environment",
+                    shaders::SplitSource::Setting => "the launcher setting",
+                },
+                if split.auto_on { "on" } else { "off" },
+                split.auto_reason
+            );
             let knobs = Knobs::from_env();
             let pg = pgpu::PGpu::new(&device)?;
             let tg = tgpu::TGpu::new(&device)?;
@@ -5001,3 +5074,55 @@ mod scope_shape_tests {
         assert!((scope_shape_factor(2880, 1800) - 800.0 / 720.0).abs() < 1e-5);
     }
 }
+
+#[cfg(test)]
+mod split_entries_tests {
+    use super::*;
+
+    #[test]
+    fn split_entries_only_on_adreno_and_old_amd_drivers() {
+        use vk::DriverId as D;
+        // Adreno: always (B-332), whatever else is true.
+        assert!(split_entries_default(0x5143, None, true));
+        assert!(split_entries_default(0x5143, None, false));
+        // AMD's own drivers without dynamic rendering (GitHub #64): split.
+        assert!(split_entries_default(0x1002, Some(D::AMD_PROPRIETARY), false));
+        assert!(split_entries_default(0x1002, Some(D::AMD_OPEN_SOURCE), false));
+        // AMD's own drivers with dynamic rendering (newer drivers and cards): unchanged.
+        assert!(!split_entries_default(0x1002, Some(D::AMD_PROPRIETARY), true));
+        assert!(!split_entries_default(0x1002, Some(D::AMD_OPEN_SOURCE), true));
+        // AMD cards on Mesa (RADV, the Steam Deck), or an AMD driver too old to report its ID: unchanged.
+        assert!(!split_entries_default(0x1002, Some(D::MESA_RADV), false));
+        assert!(!split_entries_default(0x1002, None, false));
+        // NVIDIA, Intel, Apple and others: unchanged, with or without dynamic rendering.
+        for vendor in [0x10de, 0x8086, 0x106b, 0x13b5] {
+            assert!(!split_entries_default(vendor, None, false));
+            assert!(!split_entries_default(vendor, None, true));
+        }
+    }
+
+    #[test]
+    fn decision_reports_the_automatic_choice_whatever_was_forced() {
+        use shaders::SplitSource::{Auto, Env, Setting};
+        use vk::DriverId as D;
+        let old_amd = Some(D::AMD_PROPRIETARY);
+        let d = split_entries_decision(0x1002, old_amd, false, None, None);
+        assert_eq!((d.on, d.source, d.auto_on, d.auto_reason), (true, Auto, true, "AMD driver without dynamic rendering"));
+        let d = split_entries_decision(0x5143, None, true, None, None);
+        assert_eq!((d.on, d.source, d.auto_on, d.auto_reason), (true, Auto, true, "Qualcomm Adreno"));
+        let d = split_entries_decision(0x10de, None, true, None, None);
+        assert_eq!((d.on, d.source, d.auto_on, d.auto_reason), (false, Auto, false, "not needed on this GPU"));
+        // Forced off on an old AMD driver: off, but the automatic answer stays "on" so the launcher's label is true.
+        let d = split_entries_decision(0x1002, old_amd, false, Some("0"), Some("setting"));
+        assert_eq!((d.on, d.source, d.auto_on), (false, Setting, true));
+        // Forced on elsewhere; the player's own environment variable.
+        let d = split_entries_decision(0x10de, None, true, Some("1"), None);
+        assert_eq!((d.on, d.source, d.auto_on), (true, Env, false));
+        let d = split_entries_decision(0x10de, None, true, Some("1"), Some("other"));
+        assert_eq!(d.source, Env);
+        // Anything but 1 or 0 is automatic, and a stray "from" without a value changes nothing.
+        let d = split_entries_decision(0x10de, None, true, Some("yes"), Some("setting"));
+        assert_eq!((d.on, d.source), (false, Auto));
+    }
+}
+

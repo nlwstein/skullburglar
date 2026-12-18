@@ -93,6 +93,12 @@ std::vector<Setting> SettingsCatalog() {
                "and doesn't draw them. Off draws everything in view every frame, which can help if the pre-1.0 "
                "renderer shows objects popping in or out wrongly. Takes effect the next time the game starts.",
                {{"auto", "Automatic"}, {"on", "On"}, {"off", "Off (troubleshooting)"}}});
+  add(LauncherPage::kGraphics, "Advanced", {"n1_split_shaders", "", "New renderer: separate shader modules",
+               "Hands your graphics driver each shader as its own piece. Some older drivers need this, or the 3D "
+               "world doesn't draw: AMD's 2021-22 drivers for Radeon HD 7000 and 8000-era cards, and Qualcomm Adreno. "
+               "Automatic turns it on only for those. Turning it on for any other card is harmless but not needed. "
+               "Requires the new renderer. Takes effect the next time the game starts.",
+               {{"auto", "Automatic"}, {"on", "On"}, {"off", "Off"}}});
   // Page Hdr: Output
   add(LauncherPage::kHdr, "Output", {"vulkan_hdr", "", "Enable HDR (restart required)",
                "Native scRGB output on an HDR display. Requires the new renderer. "

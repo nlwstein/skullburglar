@@ -69,6 +69,7 @@
 #include "setup/portable_io.h"
 #include "setup/game_location.h"
 #include "setup/occlusion_choice.h"
+#include "setup/split_shaders_choice.h"
 #include "save_backup.h"
 #include "setup/app_paths.h"
 #include "setup/update_check.h"
@@ -175,6 +176,38 @@ class BotsApp : public rex::ReXApp {
     path = config_path;
     if (bots::HybridState* hs = bots::FindHybridState())
       hs->pick_pre1.store(+[] { bots::setup::SetConfigString(path, "renderer", "pre1"); });
+  }
+
+  // The launcher's "New renderer: separate shader modules" setting (GitHub #64) becomes BOTS_N1_SPLIT_ENTRIES for this process,
+  // which the new renderer reads when it starts (n1ffi vkr.rs). One already in the environment is the player's own and stays;
+  // BOTS_N1_SPLIT_ENTRIES_FROM=setting tells the renderer's log line which of the two it was.
+  static void ApplySplitShaders() {
+    static bool set_here = false;
+    const char* value = bots::setup::SplitShadersEnv(rex::cvar::GetFlagByName("n1_split_shaders"));
+    if (set_here) {  // ours from an earlier call (the launcher may have changed the setting since): start clean
+#if defined(_WIN32)
+      _putenv_s("BOTS_N1_SPLIT_ENTRIES", "");  // removes it
+      _putenv_s("BOTS_N1_SPLIT_ENTRIES_FROM", "");
+#else
+      unsetenv("BOTS_N1_SPLIT_ENTRIES");
+      unsetenv("BOTS_N1_SPLIT_ENTRIES_FROM");
+#endif
+      set_here = false;
+    }
+    if (value && !std::getenv("BOTS_N1_SPLIT_ENTRIES")) {
+      SetEnvDefault("BOTS_N1_SPLIT_ENTRIES", value);
+      SetEnvDefault("BOTS_N1_SPLIT_ENTRIES_FROM", "setting");
+      set_here = true;
+    }
+  }
+
+  // The new renderer's automatic choice for this GPU, kept in bots.toml for the launcher (split_shaders_choice.h). Written only
+  // when it changed. Static: the renderer's callback has no state.
+  static inline std::filesystem::path split_auto_path_;
+  static void SaveSplitAuto(const char* text) {
+    if (split_auto_path_.empty()) return;
+    if (bots::setup::ConfigString(split_auto_path_, bots::setup::kSplitShadersAutoKey) != text)
+      bots::setup::SetConfigString(split_auto_path_, bots::setup::kSplitShadersAutoKey, text);
   }
 
   void OnConfigurePaths(rex::PathConfig& paths) override {
@@ -490,6 +523,7 @@ class BotsApp : public rex::ReXApp {
           ApplyVsync();  // the game's swapchain doesn't exist yet
           ApplyDiagnosticLogging();  // switched on or off in the launcher
           ApplyPre1Occlusion();
+          ApplySplitShaders();
           bots::ApplyCoopDefaults();  // co-op may have been switched on in the launcher
           rex::PathConfig paths = defaults;
           paths.game_data_root = dir;
@@ -849,6 +883,7 @@ class BotsApp : public rex::ReXApp {
     ApplyVsync();
     ApplyDiagnosticLogging();
     ApplyPre1Occlusion();
+    ApplySplitShaders();
     // D3D12 (Windows): the ROV render-target path does exact 24-bit float depth in the shader, the
     // D3D12 counterpart of the float24 fix above. The default host-RTV path renders characters black
     // like B-035. RTX 3090: locked 60 fps either way (2026-10-01).
@@ -997,6 +1032,10 @@ class BotsApp : public rex::ReXApp {
   void OnPostSetup() override {
     if (bots::HybridState* hs = bots::FindHybridState())  // the renderer's "summary: graphics:" line, for the diagnostics file
       hs->graphics_summary.store(+[](const char* line) { bots::diag::SetGraphicsSummary(line); });
+    if (bots::HybridState* hs = bots::FindHybridState()) {
+      split_auto_path_ = config_path_;
+      hs->n1_split_auto.store(&SaveSplitAuto);
+    }
     if (rex::ui::Window* window = runtime() ? runtime()->display_window() : nullptr) {
       auto* note = new WindowSizeNote(window);  // lives as long as the window
       window->AddListener(note);

@@ -188,6 +188,44 @@ pub unsafe extern "C" fn n1_applied(r: *const N1Renderer, out: *mut N1Applied) -
     })
 }
 
+/// What the renderer decided about one shader module per entry point (the launcher's "New renderer: separate shader
+/// modules" setting), for the host to record. See `n1_split_entries`.
+#[repr(C)]
+pub struct N1SplitEntries {
+    /// 1 once the renderer has started (the rest is then valid), else 0.
+    pub valid: u32,
+    /// In effect (1) or not (0).
+    pub active: u32,
+    /// What the automatic rule says for this GPU (1 on, 0 off), whatever was forced.
+    pub auto_on: u32,
+    /// Where `active` came from: 0 automatic, 1 BOTS_N1_SPLIT_ENTRIES in the environment, 2 the launcher's setting.
+    pub source: u32,
+    /// Why the automatic rule says what it says: a static NUL-terminated English phrase.
+    pub reason: *const std::ffi::c_char,
+}
+
+/// Fills `out` with the start-up decision. Not tied to a renderer: it is made once per process. Returns 0, or -1 when
+/// `out` is null; `valid` is 0 until a renderer has started.
+///
+/// # Safety
+/// `out` null or valid for one `N1SplitEntries`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn n1_split_entries(out: *mut N1SplitEntries) -> i32 {
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return -1;
+    };
+    *out = N1SplitEntries { valid: 0, active: 0, auto_on: 0, source: 0, reason: c"".as_ptr() };
+    if let Some(d) = shaders::split_decision() {
+        let reason: &'static std::ffi::CStr = match d.auto_reason {
+            "Qualcomm Adreno" => c"Qualcomm Adreno",
+            "AMD driver without dynamic rendering" => c"AMD driver without dynamic rendering",
+            _ => c"not needed on this GPU",
+        };
+        *out = N1SplitEntries { valid: 1, active: d.on as u32, auto_on: d.auto_on as u32, source: d.source as u32, reason: reason.as_ptr() };
+    }
+    0
+}
+
 #[repr(C)]
 pub struct N1Target {
     pub view: vk::ImageView,

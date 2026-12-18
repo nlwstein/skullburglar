@@ -323,6 +323,36 @@ pub fn split_entries() -> bool {
     SPLIT_ENTRIES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Where the `split_entries` choice came from: the GPU rule, the player's environment, or the launcher's setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitSource {
+    Auto = 0,
+    Env = 1,
+    Setting = 2,
+}
+
+/// What the renderer decided at start (`vkr.rs`: `split_entries_decision`): what is in effect, where that came from, and
+/// what the automatic rule says for this GPU whether or not it was used (the launcher shows that for "Automatic").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SplitDecision {
+    pub on: bool,
+    pub source: SplitSource,
+    pub auto_on: bool,
+    pub auto_reason: &'static str,
+}
+
+static SPLIT_DECISION: std::sync::Mutex<Option<SplitDecision>> = std::sync::Mutex::new(None);
+
+/// Records the decision (`n1_split_entries` reads it) and applies it (`set_split_entries`).
+pub fn set_split_decision(d: SplitDecision) {
+    set_split_entries(d.on);
+    *SPLIT_DECISION.lock().unwrap_or_else(|e| e.into_inner()) = Some(d);
+}
+
+pub fn split_decision() -> Option<SplitDecision> {
+    *SPLIT_DECISION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The instructions of a SPIR-V module after its header: (word index, word count, opcode).
 fn insts(words: &[u32]) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
     let mut i = 5;

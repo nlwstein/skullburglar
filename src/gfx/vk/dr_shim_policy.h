@@ -48,6 +48,16 @@ constexpr bool UseDemote(uint32_t driver_id, bool dynamic_rendering, bool suppor
   return EnvSwitch(env, !(IsAmd(driver_id) && !dynamic_rendering));
 }
 
+// One OpKill per translated fragment shader (BOTS_GFX_SINGLE_KILL), used with the kill-flag fallback above (no effect
+// with demote). AMD's GCN 1 driver also crashes (GitHub #64; reproduced offline with AMD's shader compiler, 458 of 575
+// shaders) on a fragment shader with two reachable conditional OpKill sites: the kill flag's OpKill and the Xenos alpha
+// test's. With this on, the alpha test only sets the flag too, and the one flag-guarded OpKill ends main. The
+// translator skips shaders that write gl_FragDepth (they fail the other way) and those with early depth tests, so
+// every other shader keeps its SPIR-V. On by default for the same drivers as the demote switch; 0/1 overrides.
+constexpr bool UseSingleKill(uint32_t driver_id, bool dynamic_rendering, const char* env) {
+  return EnvSwitch(env, IsAmd(driver_id) && !dynamic_rendering);
+}
+
 // Sample-rate shading in translated fragment shaders. With it, the translator gives every fragment shader that
 // writes render target 0 without early depth tests (in this game: the alpha-tested ones) a gl_SampleMask output for
 // alpha-to-coverage. AMD's GCN 1 driver crashes compiling such a shader when it doesn't also write gl_FragDepth:

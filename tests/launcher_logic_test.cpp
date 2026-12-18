@@ -56,6 +56,7 @@ int main() {
   assert(page_of("ambient_occlusion") == LauncherPage::kGraphics && page_of("ambient_occlusion_strength") == LauncherPage::kGraphics);
   assert(page_of("kbm_noise_gate_strict") == LauncherPage::kControls);
   assert(page_of("pre1_occlusion") == LauncherPage::kGraphics);
+  assert(page_of("n1_split_shaders") == LauncherPage::kGraphics);
   assert(page_of("aim_toggle") == LauncherPage::kControls);
   assert(page_of("vulkan_hdr_peak") == LauncherPage::kHdr);
   assert(page_of("movie_volume") == LauncherPage::kGame);
@@ -93,7 +94,7 @@ int main() {
     PageGroups(catalog, LauncherPage::kControls, &g);
     assert((g == std::vector<std::string>{"Aiming", "Controller", "Keyboard and mouse"}));
     PageGroups(catalog, LauncherPage::kGraphics, &g);
-    assert((g == std::vector<std::string>{"Display", "Image quality", "Performance", "Renderer"}));
+    assert((g == std::vector<std::string>{"Display", "Image quality", "Performance", "Renderer", "Advanced"}));
   }
   // A group split in two (a setting from another group between its members) is caught.
   {
