@@ -646,11 +646,12 @@ fn fs_merk_burnout(i: VOut) -> @location(0) vec4<f32> {
 fn fs_distortion_apply(i: VOut) -> @location(0) vec4<f32> {
     let channels = textureLoad(bloom, vec2<i32>(i.pos.xy), 0);
     let offset = channels.rg - channels.ba;
-    if (all(offset == vec2<f32>(0.0))) { discard; }
     let inv_size = 1.0 / vec2<f32>(textureDimensions(src));
     let uv = i.pos.xy * inv_size + offset * vec2<f32>(0.25, -0.25);
-    // Keep the original pixel if the displaced sample would leave the view.
+    // Keep the original pixel where nothing is displaced, or where the displaced sample would leave the view.
+    // One discard, not two: AMD's last GCN 1 driver crashes compiling a pixel shader with two conditional
+    // discards (GitHub #64).
     let edge = 0.5 * inv_size;
-    if (any(uv < edge) || any(uv > 1.0 - edge)) { discard; }
+    if (all(offset == vec2<f32>(0.0)) || any(uv < edge) || any(uv > 1.0 - edge)) { discard; }
     return textureSampleLevel(src, smp, uv, 0.0);
 }

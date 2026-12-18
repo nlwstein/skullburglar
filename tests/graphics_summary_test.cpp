@@ -155,6 +155,23 @@ int main() {
     g.pause_blur_setting = false;
     CHECK(PauseBlurText(g) == "off");
 
+    // New renderer: separate shader modules: the setting, what n1 decided, and what Automatic would be.
+    g = GraphicsApplied{};
+    CHECK(SplitShadersText(g) == "auto");  // n1 has not reported yet
+    CHECK(FormatGraphicsSummary(g).find("n1_split_shaders=auto; ") != std::string::npos);
+    g.n1_split_reported = true, g.n1_split_active = true, g.n1_split_auto_on = true;
+    CHECK(SplitShadersText(g) == "auto -> on");
+    g.n1_split_active = false, g.n1_split_auto_on = false;
+    CHECK(SplitShadersText(g) == "auto -> off");
+    g.n1_split_shaders = "off", g.n1_split_auto_on = true;
+    CHECK(SplitShadersText(g) == "off -> off (automatic is on for this GPU)");
+    g.n1_split_shaders = "on", g.n1_split_active = true, g.n1_split_auto_on = false;
+    CHECK(SplitShadersText(g) == "on -> on (automatic is off for this GPU)");
+    g.n1_split_auto_on = true;
+    CHECK(SplitShadersText(g) == "on -> on");
+    g.n1_active = false;
+    CHECK_HAS(SplitShadersText(g), "only the new renderer uses it");
+
     // Distortion: the setting as asked (it applies at the next start); the pre-1.0 renderer has none.
     g = GraphicsApplied{};
     CHECK(FormatGraphicsSummary(g).find("distortion=on; ") != std::string::npos);

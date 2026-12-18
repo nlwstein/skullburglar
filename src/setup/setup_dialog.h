@@ -55,6 +55,7 @@
 #include "pad_nav.h"
 #include "settings.h"
 #include "settings_logic.h"
+#include "split_shaders_choice.h"
 #include "ui_scale.h"
 #include "firewall.h"
 #include "update_check.h"
@@ -152,6 +153,8 @@ class SetupDialog : public rex::ui::ImGuiDialog {
         settings_(LoadSettings()),
         pad_(std::make_unique<PadNav>()) {
     Instance() = this;
+    // What the new renderer picked for "Automatic" on this GPU the last time the game started (split_shaders_choice.h).
+    ApplySplitShadersAuto(settings_, ConfigString(config_path_, kSplitShadersAutoKey));
     saved_ = settings_;
     menu_.SetGyroSaved(ConfigString(config_path_, gyro::kSavedMouseKey), ConfigString(config_path_, gyro::kSavedAimKey));
     installed_ = IsGameDir(game_dir_);

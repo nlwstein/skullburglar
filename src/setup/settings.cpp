@@ -39,6 +39,10 @@ REXCVAR_DEFINE_STRING(pre1_occlusion, "auto", "bots",
                       "Pre-1.0 renderer only: skip objects the graphics card says are hidden behind walls (auto, on, "
                       "off). auto is on, except on Intel graphics. Off draws everything in view (a BOTS_GFX_OCCLUSION "
                       "in the environment wins)");
+REXCVAR_DEFINE_STRING(n1_split_shaders, "auto", "bots",
+                      "New renderer only: give the graphics driver each shader as its own module (auto, on, off). auto is "
+                      "on only for Qualcomm Adreno and AMD's own drivers without dynamic rendering (GitHub #64). "
+                      "BOTS_N1_SPLIT_ENTRIES in the environment wins");
 REXCVAR_DEFINE_STRING(render_scale, "auto", "bots",
                       "Render resolution as a multiple of the back buffer (auto, 3, 2.25, 2, 1.5, 1.25, 1, 0.75, "
                       "0.667, 0.5); auto is 2/3 on Intel GPUs, else 1");

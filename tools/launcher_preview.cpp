@@ -6,7 +6,7 @@
 //   launcher_preview [--out DIR] [--sizes LIST] [--script STEPS|@FILE] [--state NAME] [--check] [--fonts DIR]
 //
 // --state picks what the launcher knows: installed (default), first-run, installing, update, updating, locked
-// (a setting set by a launch option), kbm-off. --check exits 1 if any shot's layout check saw text cut off, prompts
+// (a setting set by a launch option), kbm-off, split-auto-on, split-auto-off. --check exits 1 if any shot's layout check saw text cut off, prompts
 // left out or the focused row out of view, or an expect: step failed. The values are the settings' built-in defaults
 // (a copy of the cvar definitions; the game reads the real ones).
 #include <cstdio>
@@ -27,6 +27,7 @@
 #include "setup/launcher_shot.h"
 #include "setup/loading_screen.h"
 #include "setup/settings.h"
+#include "setup/split_shaders_choice.h"
 
 using namespace bots::setup;
 
@@ -192,6 +193,11 @@ int main(int argc, char** argv) {
       if (state == "pre1" && s.cvar == "renderer") s.value = "pre1";
       if (state == "split" && s.cvar == "split_screen") s.value = "true";
     }
+    // The renderer's automatic choice for "New renderer: separate shader modules" (the game keeps it in bots.toml): -on, -off, or
+    // none (the game has not run with the new renderer yet).
+    if (state == "split-auto-on") ApplySplitShadersAuto(list, FormatSplitShadersAuto(true, "AMD driver without dynamic rendering"));
+    else if (state == "split-auto-off") ApplySplitShadersAuto(list, FormatSplitShadersAuto(false, "not needed on this GPU"));
+    else ApplySplitShadersAuto(list, "");
     return list;
   }();
   std::vector<Setting> settings = pristine;

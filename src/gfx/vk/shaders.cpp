@@ -51,13 +51,18 @@ rg::SpirvShaderTranslator::Features TranslatorFeatures(const rex::ui::vulkan::Vu
   features.demote_to_helper_invocation =
       drshim::UseDemote(uint32_t(props.driverID), props.dynamicRendering, props.shaderDemoteToHelperInvocation,
                         std::getenv("BOTS_GFX_DEMOTE"));
+  features.single_pixel_kill = drshim::UseSingleKill(uint32_t(props.driverID), props.dynamicRendering,
+                                                     std::getenv("BOTS_GFX_SINGLE_KILL"));
   features.sample_rate_shading =
       drshim::UseSampleRateShading(uint32_t(props.driverID), props.dynamicRendering, props.sampleRateShading,
                                    std::getenv("BOTS_GFX_SAMPLE_SHADING"));
   static const bool logged = [&] {
-    REXLOG_INFO("gfx native: pixel kill in shaders uses {} (BOTS_GFX_DEMOTE); sample-rate shading {} "
-                "(BOTS_GFX_SAMPLE_SHADING)",
+    REXLOG_INFO("gfx native: pixel kill in shaders uses {} (BOTS_GFX_DEMOTE); single kill at the end of main {} "
+                "(BOTS_GFX_SINGLE_KILL); sample-rate shading {} (BOTS_GFX_SAMPLE_SHADING)",
                 features.demote_to_helper_invocation ? "demote-to-helper" : "a kill flag (no demote on this driver)",
+                features.demote_to_helper_invocation
+                    ? "n/a (demote)"
+                    : (features.single_pixel_kill ? "on (shaders without gl_FragDepth)" : "off"),
                 features.sample_rate_shading ? "on" : "off (no gl_SampleMask output on this driver)");
     return true;
   }();

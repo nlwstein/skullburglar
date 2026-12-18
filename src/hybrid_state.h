@@ -309,6 +309,9 @@ struct HybridState {
   // The "summary: graphics:" line (graphics_summary.h): the renderer plugin hands each new one to the game, which keeps
   // the newest for the diagnostics file (diagnostics.h SetGraphicsSummary).
   std::atomic<void (*)(const char*)> graphics_summary{nullptr};
+  // What the new renderer decided for "New renderer: separate shader modules" (split_shaders_choice.h), as the text kept in
+  // bots.toml ("on|reason"): the renderer calls it once when it has started, the game saves it for the launcher.
+  std::atomic<void (*)(const char*)> n1_split_auto{nullptr};
   // The `vulkan_hdr` setting as the player left it: the game turns it off for the pre-1.0 renderer, and the line reports both.
   std::atomic<bool> hdr_requested{false};
   // The game window's drawable size and whether it is fullscreen (the game keeps them current; the graphics summary line reports

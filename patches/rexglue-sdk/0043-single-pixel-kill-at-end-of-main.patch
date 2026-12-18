@@ -1,0 +1,97 @@
+diff --git a/include/rex/graphics/pipeline/shader/spirv_translator.h b/include/rex/graphics/pipeline/shader/spirv_translator.h
+index bcb2f67..907dccf 100644
+--- a/include/rex/graphics/pipeline/shader/spirv_translator.h
++++ b/include/rex/graphics/pipeline/shader/spirv_translator.h
+@@ -399,6 +399,10 @@ class SpirvShaderTranslator : public ShaderTranslator {
+ 
+     bool demote_to_helper_invocation;
+     bool sample_rate_shading;
++    // With the kill flag (no demote), every pixel kill of a pixel shader that doesn't write gl_FragDepth only sets
++    // the flag, and one flag-guarded OpKill ends main. AMD's last GCN 1 driver crashes its shader compiler on a
++    // fragment shader with two reachable conditional OpKill sites (the guest kill and the alpha test; GitHub #64).
++    bool single_pixel_kill = false;
+ 
+     // Let the host compiler contract (fuse into FMA) float ops in pixel shaders: no NoContraction decorations
+     // there. Vertex shaders keep them (positions must match exactly between passes). SPIRV-Cross's Metal backend
+@@ -551,6 +555,15 @@ class SpirvShaderTranslator : public ShaderTranslator {
+                Modification::DepthStencilMode::kEarlyHint &&
+            !edram_fragment_shader_interlock_ && current_shader().implicit_early_z_write_allowed();
+   }
++  // True when this pixel shader's kills all go through the kill flag and one OpKill ends main
++  // (Features::single_pixel_kill). Only for shaders that have the flag (they kill pixels themselves), take the
++  // fallback path (no demote, no interlock), run no early tests and write no gl_FragDepth, so that every other
++  // shader keeps the exact SPIR-V it always had.
++  bool IsSingleKillAtEnd() const {
++    return features_.single_pixel_kill && is_pixel_shader() && !features_.demote_to_helper_invocation &&
++           !edram_fragment_shader_interlock_ && current_shader().kills_pixels() &&
++           output_fragment_depth_ == spv::NoResult && !IsExecutionModeEarlyFragmentTests();
++  }
+   bool IsWritingFloat24Depth() const {
+     assert_true(is_pixel_shader());
+     if (edram_fragment_shader_interlock_) {
+diff --git a/src/graphics/pipeline/shader/spirv_translator_rb.cpp b/src/graphics/pipeline/shader/spirv_translator_rb.cpp
+index 765c141..effaed4 100644
+--- a/src/graphics/pipeline/shader/spirv_translator_rb.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_rb.cpp
+@@ -419,9 +419,9 @@ void SpirvShaderTranslator::CompleteFragmentShaderInMain() {
+             const_uint_0_, main_fsi_sample_mask_);
+       }
+     } else {
+-      if (!features_.demote_to_helper_invocation) {
++      if (!features_.demote_to_helper_invocation && !IsSingleKillAtEnd()) {
+         // Kill the pixel once the guest control flow and derivatives are not
+-        // needed anymore.
++        // needed anymore. (With IsSingleKillAtEnd, the only OpKill is at the end of main.)
+         assert_true(var_main_kill_pixel_ != spv::NoResult);
+         SpirvBuilder::IfBuilder kill_pixel_if(
+             builder_->createLoad(var_main_kill_pixel_, spv::NoPrecision),
+@@ -575,6 +575,9 @@ void SpirvShaderTranslator::CompleteFragmentShaderInMain() {
+           builder_->addExtension("SPV_EXT_demote_to_helper_invocation");
+           builder_->addCapability(spv::CapabilityDemoteToHelperInvocationEXT);
+           builder_->createNoResultOp(spv::OpDemoteToHelperInvocationEXT);
++        } else if (IsSingleKillAtEnd()) {
++          assert_true(var_main_kill_pixel_ != spv::NoResult);
++          builder_->createStore(builder_->makeBoolConstant(true), var_main_kill_pixel_);
+         } else {
+           // TODO(Triang3l): Use OpTerminateInvocation when SPIR-V 1.6 is
+           // targeted.
+@@ -759,11 +762,17 @@ void SpirvShaderTranslator::CompleteFragmentShaderInMain() {
+               builder_->createBinOp(spv::OpIEqual, type_bool_, alpha_to_coverage_mask,
+                                     const_uint_0_),
+               spv::SelectionControlDontFlattenMask, *builder_);
+-          // TODO(Triang3l): Use OpTerminateInvocation when SPIR-V 1.6 is
+-          // targeted.
+-          builder_->createNoResultOp(spv::OpKill);
+-          // OpKill terminates the block.
+-          alpha_to_coverage_kill_if.makeEndIf(false);
++          if (IsSingleKillAtEnd()) {
++            assert_true(var_main_kill_pixel_ != spv::NoResult);
++            builder_->createStore(builder_->makeBoolConstant(true), var_main_kill_pixel_);
++            alpha_to_coverage_kill_if.makeEndIf();
++          } else {
++            // TODO(Triang3l): Use OpTerminateInvocation when SPIR-V 1.6 is
++            // targeted.
++            builder_->createNoResultOp(spv::OpKill);
++            // OpKill terminates the block.
++            alpha_to_coverage_kill_if.makeEndIf(false);
++          }
+           id_vector_temp_.clear();
+           id_vector_temp_.push_back(const_int_0_);
+           builder_->createStore(
+@@ -1423,6 +1432,16 @@ void SpirvShaderTranslator::CompleteFragmentShaderInMain() {
+ 
+     builder_->createNoResultOp(spv::OpEndInvocationInterlockEXT);
+   }
++
++  if (IsSingleKillAtEnd()) {
++    // The one OpKill of the shader, after the guest code, the alpha test and the output writes.
++    assert_true(var_main_kill_pixel_ != spv::NoResult);
++    SpirvBuilder::IfBuilder kill_pixel_if(builder_->createLoad(var_main_kill_pixel_, spv::NoPrecision),
++                                          spv::SelectionControlMaskNone, *builder_);
++    builder_->createNoResultOp(spv::OpKill);
++    // OpKill terminates the block.
++    kill_pixel_if.makeEndIf(false);
++  }
+ }
+ 
+ spv::Id SpirvShaderTranslator::LoadMsaaSamplesFromFlags() {

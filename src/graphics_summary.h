@@ -80,6 +80,11 @@ struct GraphicsApplied {
   bool fullscreen = false;
   bool motion_blur = true;
   std::string pre1_occlusion = "auto";
+  // New renderer: separate shader modules (the `n1_split_shaders` setting) and what the renderer reported about it.
+  std::string n1_split_shaders = "auto";
+  bool n1_split_reported = false;  // n1 has started and said what it decided
+  bool n1_split_active = false;
+  bool n1_split_auto_on = false;   // what Automatic would be on this GPU
 };
 
 // "1.5", "0.667", "200", "0": at most three decimals, no trailing zeros.
@@ -196,6 +201,14 @@ inline std::string FramerateText(const GraphicsApplied& g) {
   return g.framerate_limit ? std::to_string(g.framerate_limit) : std::string("unlimited");
 }
 
+inline std::string SplitShadersText(const GraphicsApplied& g) {
+  if (!g.n1_active) return g.n1_split_shaders + " (only the new renderer uses it)";
+  if (!g.n1_split_reported) return g.n1_split_shaders;
+  std::string text = g.n1_split_shaders + " -> " + (g.n1_split_active ? "on" : "off");
+  if (g.n1_split_active != g.n1_split_auto_on) text += std::string(" (automatic is ") + (g.n1_split_auto_on ? "on" : "off") + " for this GPU)";
+  return text;
+}
+
 // Every field, in the order the line shows them, named after the bots.toml key (the launcher writes these keys).
 inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const GraphicsApplied& g) {
   const bool hdr = g.hdr_active;
@@ -224,6 +237,7 @@ inline std::vector<std::pair<std::string, std::string>> GraphicsFields(const Gra
       {"god_rays", g.n1_active ? OnOff(g.god_rays) : "original"},
       {"weapon_kick", WeaponKickText(g)},
       {"pre1_occlusion", g.pre1_occlusion + (g.n1_active ? " (only the pre-1.0 renderer uses it)" : "")},
+      {"n1_split_shaders", SplitShadersText(g)},
       {"vulkan_hdr", HdrText(g)},
       {"vulkan_hdr_paper_white", Num(g.hdr_paper_white) + " nits" + (hdr ? "" : " (not used: HDR is off)")},
       {"vulkan_hdr_peak", Num(g.hdr_peak) + " nits"},

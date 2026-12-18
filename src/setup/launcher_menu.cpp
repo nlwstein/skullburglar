@@ -889,11 +889,20 @@ LauncherMenu::RowState LauncherMenu::BeginRow(const char* id, float height, floa
         ImGui::SetScrollY(0.0f);
       } else if (prev_rows_ > 0 && r.index == prev_rows_ - 1) {
         ImGui::SetScrollY(ImGui::GetScrollMaxY());
+        pin_end_frames_ = 3;  // a page that was far above measures its end again as it comes into view (below)
       } else if (r.min.y - margin < wy) {
         ImGui::SetScrollY(std::max(0.0f, ImGui::GetScrollY() - (wy - (r.min.y - margin))));
       } else if (r.max.y + margin > wy + wh) {
         ImGui::SetScrollY(ImGui::GetScrollY() + (r.max.y + margin - (wy + wh)));
       }
+    }
+    // The page's end is only known once its rows are measured: the first jump to the last row can fall a few pixels short.
+    // For the frames just after it, go to the end again (never later, so the wheel still scrolls away).
+    if (pin_end_frames_ > 0 && prev_rows_ > 0 && r.index == prev_rows_ - 1) {
+      --pin_end_frames_;
+      if (r.max.y > wy + wh) ImGui::SetScrollY(ImGui::GetScrollMaxY());
+    } else {
+      pin_end_frames_ = 0;
     }
     report_.focus_visible = r.min.y >= wy - 1 && r.max.y <= wy + wh + 1;
   } else if (r.hovered) {
@@ -1144,7 +1153,7 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
     const bool n1_only = (s.cvar == "anti_aliasing" || s.cvar == "anisotropic_filtering" || s.cvar == "sharpening" || s.cvar == "vertex_specular" ||
                           s.cvar == "ambient_occlusion" || s.cvar == "ambient_occlusion_strength" ||
                           s.cvar == "high_character_shadows" || s.cvar == "bloom" || s.cvar == "depth_of_field" ||
-                          s.cvar == "pause_blur" || s.cvar == "distortion" || s.cvar == "god_rays") &&
+                          s.cvar == "pause_blur" || s.cvar == "distortion" || s.cvar == "god_rays" || s.cvar == "n1_split_shaders") &&
                          pre1;
     const bool pre1_only = s.cvar == "pre1_occlusion" && !pre1;
     const char* why = kbm_dependent ? "Turn on Keyboard and mouse to change this."

@@ -78,6 +78,19 @@ typedef struct N1Applied {
 } N1Applied;
 int32_t n1_applied(const N1Renderer* r, N1Applied* out); /* 0, or -1 for a NULL argument */
 
+/* The start-up choice about one shader module per entry point (the launcher's "New renderer: separate shader modules"):
+ * valid is 0 until the renderer has started. source: 0 automatic, 1 BOTS_N1_SPLIT_ENTRIES in the environment, 2 the
+ * launcher's setting (BOTS_N1_SPLIT_ENTRIES_FROM=setting). auto_on is what the automatic rule says for this GPU, whatever
+ * was forced; reason says why (static text). */
+typedef struct N1SplitEntries {
+  uint32_t valid;
+  uint32_t active;
+  uint32_t auto_on;
+  uint32_t source;
+  const char* reason;
+} N1SplitEntries;
+int32_t n1_split_entries(N1SplitEntries* out); /* 0, or -1 for a NULL argument */
+
 typedef struct N1Camera {
   float view[16]; /* FSceneView ViewMatrix */
   float proj[16]; /* FSceneView ProjectionMatrix (x/y scales used) */
