@@ -291,6 +291,8 @@ class LauncherMenu {
   int confirm_focus_ = 1;       // 0 reset, 1 cancel
   bool text_input_active_ = false;
   bool focus_text_input_ = false;
+  std::string text_edit_cvar_;  // the text setting being edited ("" = none)
+  char text_buf_[256] = {};     // its text while it is edited
   LastInput last_input_ = LastInput::kKeyboardMouse;
   bool forced_input_ = false;
   bool glyph_strip_ = false;

@@ -6,7 +6,7 @@
 //   launcher_preview [--out DIR] [--sizes LIST] [--script STEPS|@FILE] [--state NAME] [--check] [--fonts DIR]
 //
 // --state picks what the launcher knows: installed (default), first-run, installing, update, updating, locked
-// (a setting set by a launch option), kbm-off, split-auto-on, split-auto-off. --check exits 1 if any shot's layout check saw text cut off, prompts
+// (a setting set by a launch option), kbm-off, split-auto-on, split-auto-off, two-window (an old bots.toml with coop on), two-window-off (coop off, pads chosen: rows shown), peers (Join by address and a name set). --check exits 1 if any shot's layout check saw text cut off, prompts
 // left out or the focused row out of view, or an expect: step failed. The values are the settings' built-in defaults
 // (a copy of the cvar definitions; the game reads the real ones).
 #include <cstdio>
@@ -57,7 +57,7 @@ const std::map<std::string, std::string> kDefaults = {
     {"pad_prompts", "auto"}, {"aim_assist", "true"}, {"weapon_kick", "100.00"}, {"right_stick_deadzone", "20.00"},
     {"stick_acceleration", "true"}, {"stick_response", "original"}, {"stick_look_speed", "1.00"},
     {"vibration", "true"}, {"user_signin_live", "true"}, {"split_screen", "false"}, {"coop", "false"},
-    {"coop_pads", "1,2"}, {"kbm", "true"}, {"kbm_sensitivity", "1.00"}, {"kbm_aim_sensitivity", "1.00"},
+    {"coop_pads", "1,2"}, {"user_gamertag", "Alex"}, {"netplay_peers", ""}, {"kbm", "true"}, {"kbm_sensitivity", "1.00"}, {"kbm_aim_sensitivity", "1.00"},
     {"kbm_invert_y", "false"}, {"kbm_noise_gate", "0.00"}, {"kbm_noise_gate_strict", "false"}, {"kbm_rest_deadband", "0.00"}, {"kbm_prompts", "true"},
     {"kbm_move_forward", "W"}, {"kbm_move_back", "S"}, {"kbm_move_left", "A"}, {"kbm_move_right", "D"},
     {"kbm_right_trigger", "LMB"}, {"kbm_left_trigger", "RMB,Shift"}, {"kbm_accelerate", "W"}, {"kbm_brake", "S"},
@@ -192,6 +192,10 @@ int main(int argc, char** argv) {
       if (state == "kbm-off" && s.cvar == "kbm") s.value = "false";
       if (state == "pre1" && s.cvar == "renderer") s.value = "pre1";
       if (state == "split" && s.cvar == "split_screen") s.value = "true";
+      if (state == "two-window" && s.cvar == "coop") s.value = "true";  // an old bots.toml with coop = true: the rows stay
+      if (state == "two-window-off" && s.cvar == "coop_pads") s.value = "2,1";  // coop is off but its pads were chosen: the rows still show
+      if (state == "peers" && s.cvar == "netplay_peers") s.value = "26.1.2.3, buddy-pc";
+      if (state == "peers" && s.cvar == "user_gamertag") s.value = "Alex";
     }
     // The renderer's automatic choice for "New renderer: separate shader modules" (the game keeps it in bots.toml): -on, -off, or
     // none (the game has not run with the new renderer yet).

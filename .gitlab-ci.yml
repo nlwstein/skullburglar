@@ -112,6 +112,7 @@ checks:
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/split_shaders_choice_test.cpp src/setup/settings_catalog.cpp -o $d/t && $d/t
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/god_rays_choice_test.cpp -o $d/t && $d/t
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/split_renderer_test.cpp -o $d/t && $d/t
+    - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/gamertag_test.cpp -o $d/t && $d/t
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/launcher_logic_test.cpp src/setup/settings_catalog.cpp -o $d/t && $d/t
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/loading_logic_test.cpp -o $d/t && $d/t
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/achievements_store_test.cpp -o $d/t && $d/t
@@ -124,7 +125,8 @@ checks:
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/input113 --sizes 1920x1080,1280x800 --script @tests/launcher_input_113.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/gyro --sizes 1920x1080,1280x800 --script @tests/launcher_input_gyro.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/gyropreset --sizes 1920x1080,1280x800 --script @tests/launcher_input_gyro_preset.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/split --sizes 1920x1080,1280x800 --script @tests/launcher_input_split.script &&
+      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/split --state two-window-off --sizes 1920x1080,1280x800 --script @tests/launcher_input_split.script &&
+      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/coop --sizes 1920x1080,1280x800 --script @tests/launcher_input_coop.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/saves --state misplaced-repeat --sizes 1920x1080 --script @tests/launcher_input_saves.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/polish --state install-finish --sizes 1920x1080,1280x800 --script @tests/launcher_input_polish.script &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/ach --state achievements-repeat --sizes 1920x1080,1280x800 --script @tests/launcher_input_achievements.script &&
@@ -141,6 +143,7 @@ checks:
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/copyrows --state can-copy-repeat --sizes 1920x1080 --script @tests/launcher_input_copy_rows.script &&
       for s in offer offer-prior offer-nospace offer-error portable-offer portable-offer-error copying can-copy shared-note portable-installed saved save-failed; do PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "shot:main;page:graphics;shot:graphics;page:files;shot:files;page:about;shot:about" || exit 1; done &&
       for s in misplaced misnamed pre1; do PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "shot:main;page:graphics;shot:graphics;page:about;shot:about;move-confirm;shot:move-confirm" || exit 1; done &&
+      for s in two-window two-window-off peers; do PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "page:coop;shot:coop" || exit 1; done &&
       for s in split-auto-on split-auto-off; do PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "page:graphics;focus:n1_split_shaders;frames:5;shot:advanced" || exit 1; done &&
       PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/loading --loading --check
     - sh tests/apprun_test.sh
@@ -152,7 +155,8 @@ checks:
     - >-
       s=$(mktemp -d)/sdk && SUBMODULES=0 tools/ci/sdk.sh "$s" &&
       c++ -std=c++20 -Wall -Werror -I "$s/include" tests/audio_callback_gap_test.cpp -o "$s/t" && "$s/t" &&
-      c++ -std=c++20 -Wall -Werror -I "$s/include" tests/audio_endpoint_channels_test.cpp -o "$s/t2" && "$s/t2"
+      c++ -std=c++20 -Wall -Werror -I "$s/include" tests/audio_endpoint_channels_test.cpp -o "$s/t2" && "$s/t2" &&
+      c++ -std=c++20 -Wall -Werror -I "$s/include" tests/netplay_addr_test.cpp -o "$s/t3" && "$s/t3"
 
 .main:
   rules:

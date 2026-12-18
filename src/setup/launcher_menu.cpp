@@ -1011,6 +1011,58 @@ void LauncherMenu::SettingRow(Setting& s, const std::vector<Setting>& all, Inten
         }
       }
     }
+  } else if (s.text) {
+    // A text box: shows the value; Enter or a click on it edits (a typed value is kept on Enter or by clicking away; Esc
+    // gives the edit up). A controller's A opens the same box for a keyboard that is attached or the system's.
+    const bool editing = text_edit_cvar_ == s.cvar;
+    if (!editing && editable) {
+      const bool click_box = r.clicked && Contains(cmin, cmax, mouse);
+      if (click_box || (r.focused && in.accept)) {
+        in.accept = false;
+        text_edit_cvar_ = s.cvar;
+        std::snprintf(text_buf_, sizeof(text_buf_), "%s", s.value.c_str());
+        focus_text_input_ = true;
+      }
+    }
+    if (text_edit_cvar_ == s.cvar) {
+      ImGui::SetCursorScreenPos(cmin);
+      ImGui::PushFont(Font(FontRole::kBody), Size(FontRole::kBody));
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(8), S(5)));
+      ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, S(4));
+      ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, std::max(1.0f, S(1)));
+      ImGui::PushStyleColor(ImGuiCol_FrameBg, color::Rgb(20, 16, 13));
+      ImGui::PushStyleColor(ImGuiCol_Border, color::kGold);
+      ImGui::PushStyleColor(ImGuiCol_Text, color::kText);
+      ImGui::PushStyleColor(ImGuiCol_TextDisabled, color::kTextFaint);
+      ImGui::SetNextItemWidth(cmax.x - cmin.x);
+      if (focus_text_input_) ImGui::SetKeyboardFocusHere(), focus_text_input_ = false;
+      const int limit = s.text_max > 0 ? std::min<int>(s.text_max, int(sizeof(text_buf_)) - 1) : int(sizeof(text_buf_)) - 1;
+      const bool entered = ImGui::InputTextWithHint("##text", s.text_hint.c_str(), text_buf_, size_t(limit) + 1,
+                                                     ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+      const bool done = entered || ImGui::IsItemDeactivated();
+      if (ImGui::IsItemActive() || entered) focus_[int(page_)] = r.index;
+      ImGui::PopStyleColor(4);
+      ImGui::PopStyleVar(3);
+      ImGui::PopFont();
+      ImGui::SetCursorScreenPos(ImVec2(r.min.x, r.max.y));
+      ImGui::Dummy(ImVec2(width, 0));
+      if (done) {
+        const std::string nv = CleanTextSetting(s, text_buf_);
+        text_edit_cvar_.clear();
+        if (nv != s.value) s.value = nv, changed = true;
+      }
+    } else {
+      dl->AddRectFilled(cmin, cmax, Fade(color::Rgb(20, 16, 13), alpha), S(4));
+      dl->AddRect(cmin, cmax, Fade(r.focused ? color::kGold : color::kPanelBorder, alpha), S(4), 0, std::max(1.0f, S(1)));
+      const bool empty = s.value.empty();
+      const std::string shown = empty ? s.text_hint : s.value;
+      const float text_w = cmax.x - cmin.x - S(20);
+      FontRole role = FontRole::kBody;
+      if (Measure(role, shown).x > text_w) role = FontRole::kSmall;
+      const ImVec2 ts = Measure(role, shown);
+      Text(dl, role, ImVec2(cmin.x + S(10), (cmin.y + cmax.y - ts.y) * 0.5f),
+           Fade(empty ? color::kTextFaint : color::kText, alpha), shown, text_w);
+    }
   } else if (s.choices.empty()) {
     const bool on = s.value == "true";
     const ImVec2 tmin(cmax.x - S(50), (cmin.y + cmax.y) * 0.5f - S(13));
@@ -1084,7 +1136,7 @@ void LauncherMenu::SettingRow(Setting& s, const std::vector<Setting>& all, Inten
     // The old window's sliders took Ctrl-click to type a value (the F6 window still does); these step instead.
     for (const char* stale : {" Ctrl-click to type a value.", "Ctrl-click to type a value."})
       if (const size_t at = help_text_.find(stale); at != std::string::npos) help_text_.erase(at, std::strlen(stale));
-    if (!s.default_value.empty()) help_default_ = "Default: " + ValueLabel(s, s.default_value);
+    if (!s.default_value.empty()) help_default_ = "Default: " + (s.text ? s.default_value : ValueLabel(s, s.default_value));
     if (s.locked) {
       help_locked_ = true;
       help_note_ = "Set by a launch option (the command line or an environment variable), so it can't be changed "
@@ -1144,6 +1196,7 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
   for (size_t i = 0; i < settings.size(); ++i) {
     Setting& s = settings[i];
     if (s.page != page_) continue;
+    if (TwoWindowSettingHidden(s, settings)) continue;  // being retired: only shown to a player who uses it
     PageGroupHeading(s, group, width);
     if (!focus_cvar_.empty() && focus_cvar_ == s.cvar) focus_target_ = row_index_, focus_cvar_.clear();
     const bool kbm_dependent = s.cvar.starts_with("kbm_") && kbm_off;
@@ -1168,6 +1221,7 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
     // Split-screen forces the pre-1.0 renderer for the session; the saved Renderer choice stays as it is (split_renderer.h).
     if ((s.cvar == "split_screen" || s.cvar == "renderer") && SplitScreenOn(settings))
       Note(SplitScreenNotice(settings), color::kWarn, width);
+    if (s.cvar == "coop_pads") Note(kTwoWindowRetiringNote, color::kTextDim, width);
     if (s.cvar == "user_signin_live" && s.value == "true") {
       switch (st.firewall) {
         case kFwAllowed: Note("Windows Firewall: allowed.", color::kTextDim, width); break;

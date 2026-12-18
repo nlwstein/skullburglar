@@ -237,10 +237,23 @@ std::vector<Setting> SettingsCatalog() {
                "Play Game, then Join COOP, and chooses it from the list. Both computers need this on. On Windows, "
                "allow Skullburglar through the firewall when asked, or games won't be found.",
                {}});
+  add(LauncherPage::kCoop, "Over your network", {"user_gamertag", "", "Your name",
+               "The name other players see in the game list and in the game. Automatic is this computer's user name, so "
+               "two computers show up under different names. Up to 15 letters, numbers, spaces, hyphens and underscores.",
+               {}});
+  s.back().text = true, s.back().text_max = 15, s.back().text_hint = "Automatic";
+  add(LauncherPage::kCoop, "Over your network", {"netplay_peers", "", "Join by address",
+               "Only needed when the host doesn't show up in the list: on a virtual network such as Radmin, ZeroTier or "
+               "Tailscale, or over a VPN, where the search can't find games by itself. Type the host's address on that "
+               "network (for example 26.1.2.3) or its computer name. Several are fine, separated by commas. The host "
+               "should then appear in the usual Join COOP list. Leave empty on a home network. Takes effect the next time "
+               "the game starts.",
+               {}});
+  s.back().text = true, s.back().text_max = 200, s.back().text_hint = "Not needed on a home network";
   // Page Coop: On one computer
   add(LauncherPage::kCoop, "On one computer", {"split_screen", "", "Split-screen co-op (experimental)",
                "One window, split top and bottom. During a story, press START on a second controller to join as "
-               "player 2; player 2 leaves with Quit in their pause menu. The two-window option below overrides it.",
+               "player 2; player 2 leaves with Quit in their pause menu.",
                {}});
   add(LauncherPage::kCoop, "On one computer", {"coop", "", "Co-op on this PC, two windows (experimental)",
                "Opens a second window for player 2. Player 1 starts a story; player 2 picks Join COOP and the game "

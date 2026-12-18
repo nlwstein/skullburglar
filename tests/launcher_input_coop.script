@@ -1,0 +1,71 @@
+# The Co-op page's two text settings, Your name (user_gamertag) and Join by address (netplay_peers): keyboard, controller
+# and mouse each open the box, typing replaces the text, Enter keeps it, Esc gives the edit up, and Delete outside the
+# box restores the default. The two-window rows are hidden here (this run's state doesn't use them; the shots of the other
+# states show them). The name is made safe for the game (tests/launcher_logic_test.cpp has the rules).
+page:coop
+focus:user_gamertag
+shot:coop-default
+expect:user_gamertag=Alex
+expect:netplay_peers=
+# Keyboard
+key:Enter
+text:Kay
+shot:name-typing
+key:Enter
+expect:user_gamertag=Kay
+# Controller
+pad:A
+text:Pad Player
+key:Enter
+expect:user_gamertag=Pad Player
+# Esc gives the edit up
+key:Enter
+text:Nope
+key:Escape
+expect:user_gamertag=Pad Player
+# Too long: the box stops at 15; a name with an accent loses the accent; an empty name is the default again
+key:Enter
+text:ABCDEFGHIJKLMNOPQRSTUVWXYZ
+key:Enter
+expect:user_gamertag=ABCDEFGHIJKLMNO
+key:Enter
+text:José
+key:Enter
+expect:user_gamertag=Jos
+key:Enter
+key:Delete
+key:Enter
+expect:user_gamertag=Alex
+# Delete outside the box restores the default
+key:Enter
+text:Temp
+key:Enter
+expect:user_gamertag=Temp
+key:Delete
+expect:user_gamertag=Alex
+# Mouse: a click on the box opens it; a click elsewhere keeps what was typed
+click:0.5,0.41
+text:Mouse
+click:0.2,0.9
+expect:user_gamertag=Mouse
+shot:name-mouse
+# Join by address
+focus:netplay_peers
+key:Enter
+text:26.1.2.3, buddy-pc
+key:Enter
+expect:netplay_peers=26.1.2.3, buddy-pc
+shot:peers-set
+key:Delete
+expect:netplay_peers=
+pad:A
+text:100.64.0.7
+key:Enter
+expect:netplay_peers=100.64.0.7
+key:Enter
+text:   spaced   
+key:Enter
+expect:netplay_peers=spaced
+focus:user_gamertag
+key:Delete
+expect:user_gamertag=Alex

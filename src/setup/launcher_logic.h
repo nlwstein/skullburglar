@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../gamertag.h"
 #include "../prompt_state.h"
 #include "../split_renderer.h"
 #include "settings.h"
@@ -292,6 +293,51 @@ inline bool SplitScreenOn(const std::vector<Setting>& settings) {
 // The one-line notice under the settings, on the renderer card and next to Play; empty when split-screen is off.
 inline std::string SplitScreenNotice(const std::vector<Setting>& settings) {
   return SplitScreenOn(settings) ? bots::kSplitScreenRendererNotice : "";
+}
+
+// ---- Two-window co-op is being retired ----
+
+// "Co-op on this PC, two windows" and its controller choice are on their way out (split-screen replaces them). Their
+// rows are hidden in the launcher unless the setting is already in use: switched on in bots.toml (so the player can still
+// turn it off), a controller choice other than the default next to it, or set by a launch option (shown locked, so the
+// player sees why it is on). --coop and the bots.toml keys keep working as before. A new install never sees the rows.
+inline bool TwoWindowSettingHidden(const Setting& s, const std::vector<Setting>& all) {
+  if (s.cvar != "coop" && s.cvar != "coop_pads") return false;
+  if (s.locked) return false;
+  bool coop_on = false;
+  for (const auto& o : all) {
+    if (o.cvar == "coop" && (o.value == "true" || o.locked)) coop_on = true;
+    if (o.cvar == "coop_pads" && !o.default_value.empty() && o.value != o.default_value) coop_on = true;
+  }
+  return !coop_on;
+}
+
+// The note under the two-window rows while they show.
+inline constexpr const char* kTwoWindowRetiringNote =
+    "Two-window co-op is going away in a future version. Split-screen co-op, above, replaces it.";
+
+// ---- Text settings ----
+
+// What a text setting keeps from what was typed: surrounding spaces and control characters go, the length is cut to the
+// setting's limit (never in the middle of a UTF-8 character), and the player's name is made safe for the game
+// (gamertag.h). An empty name falls back to the setting's default (the automatic name).
+inline std::string CleanTextSetting(const Setting& s, const std::string& typed) {
+  std::string out;
+  for (unsigned char c : typed)
+    if (c >= 0x20 && c != 0x7F) out.push_back(char(c));
+  out.erase(0, out.find_first_not_of(' '));
+  out.erase(out.find_last_not_of(' ') + 1);
+  if (s.cvar == "user_gamertag") {
+    out = SanitizeGamertag(out);
+    return out.empty() ? s.default_value : out;
+  }
+  const size_t limit = s.text_max > 0 ? size_t(s.text_max) : 200;
+  if (out.size() > limit) {
+    size_t cut = limit;
+    while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) --cut;
+    out.resize(cut);
+  }
+  return out;
 }
 
 // ---- Key bindings ----
