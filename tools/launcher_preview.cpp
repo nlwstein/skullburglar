@@ -25,6 +25,7 @@
 #include "setup/analytics_text.h"
 #include "setup/launcher_menu.h"
 #include "setup/launcher_shot.h"
+#include "setup/local_addrs.h"
 #include "setup/loading_screen.h"
 #include "setup/settings.h"
 #include "setup/split_shaders_choice.h"
@@ -217,6 +218,7 @@ int main(int argc, char** argv) {
   st.iso_path_size = sizeof(iso);
   st.update_available_feature = true;
   st.firewall = 2;  // allowed
+  st.local_addrs = bots::setup::DescribeAddresses({0xC0A80117u, 0x1A0E0203u, 0x64400C08u});  // 192.168.1.23, 26.14.2.3, 100.64.12.8
   if (state == "first-run") st.installed = false;
   if (state == "misplaced" || state == "misplaced-repeat") {  // -repeat: "Move" and "Not now" leave the notice up, so a script can use it by keyboard, controller and mouse in turn
      // B-386: saves and settings in the portable data folder instead of user/

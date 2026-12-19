@@ -58,6 +58,7 @@
 #include "split_shaders_choice.h"
 #include "ui_scale.h"
 #include "firewall.h"
+#include "local_addrs.h"
 #include "update_check.h"
 #include "update_install.h"
 
@@ -417,6 +418,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     st.saved_flash = saved_at_ != std::chrono::steady_clock::time_point{} &&
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - saved_at_).count() < kSavedFlashSeconds;
     if (!save_error_.empty()) st.save_failed = SaveErrorShort(save_error_), st.save_failed_full = save_error_;
+    st.local_addrs = LocalAddresses();
     st.firewall = int(firewall_->state.load());
     st.firewall_fixing = firewall_->fixing.load() || firewall_->fix.load();
     st.firewall_fix_failed = firewall_->fix_failed.load();
@@ -1486,6 +1488,17 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   std::shared_ptr<ExtractResult> result_;
   std::shared_ptr<std::atomic<bool>> done_;
   std::shared_ptr<UpdateState> update_;
+  // This computer's addresses for the Co-op page, looked up at most every 3 s (local_addrs.h).
+  const std::vector<std::string>& LocalAddresses() {
+    const auto now = std::chrono::steady_clock::now();
+    if (local_addrs_at_ == std::chrono::steady_clock::time_point{} || now - local_addrs_at_ > std::chrono::seconds(3)) {
+      local_addrs_at_ = now;
+      local_addrs_ = DescribeAddresses(EnumerateLocalAddresses());
+    }
+    return local_addrs_;
+  }
+  std::vector<std::string> local_addrs_;
+  std::chrono::steady_clock::time_point local_addrs_at_{};
   std::shared_ptr<FirewallWatch> firewall_;
   bool firewall_asked_ = false;
 };

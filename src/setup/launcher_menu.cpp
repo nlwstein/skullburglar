@@ -1,5 +1,6 @@
 // See launcher_menu.h.
 #include "launcher_menu.h"
+#include "local_addrs.h"
 
 #include "analytics_text.h"
 #include "markdown_lite.h"
@@ -1221,6 +1222,10 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
     // Split-screen forces the pre-1.0 renderer for the session; the saved Renderer choice stays as it is (split_renderer.h).
     if ((s.cvar == "split_screen" || s.cvar == "renderer") && SplitScreenOn(settings))
       Note(SplitScreenNotice(settings), color::kWarn, width);
+    if (s.cvar == "netplay_peers") {
+      Note(YourAddressesHeading(st.local_addrs), color::kTextDim, width);  // nothing when the list is empty
+      for (const auto& line : st.local_addrs) Note(line, color::kText, width, FontRole::kLabel);
+    }
     if (s.cvar == "coop_pads") Note(kTwoWindowRetiringNote, color::kTextDim, width);
     if (s.cvar == "user_signin_live" && s.value == "true") {
       switch (st.firewall) {
