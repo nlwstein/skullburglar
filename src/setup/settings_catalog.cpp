@@ -243,13 +243,13 @@ std::vector<Setting> SettingsCatalog() {
                {}});
   s.back().text = true, s.back().text_max = 15, s.back().text_hint = "Automatic";
   add(LauncherPage::kCoop, "Over your network", {"netplay_peers", "", "Join by address",
-               "Only needed when the host doesn't show up in the list: on a virtual network such as Radmin, ZeroTier or "
-               "Tailscale, or over a VPN, where the search can't find games by itself. Type the host's address on that "
-               "network (for example 26.1.2.3) or its computer name. Several are fine, separated by commas. The host "
-               "should then appear in the usual Join COOP list. Leave empty on a home network. Takes effect the next time "
-               "the game starts.",
+               "Only needed on a VPN that doesn't pass the game's search, such as Tailscale or WireGuard. Radmin, "
+               "Hamachi, ZeroTier and home networks find games by themselves. Type the host's address on that network "
+               "(for example 100.64.0.2) or its computer name. Several are fine, separated by commas. The host should "
+               "then appear in the usual Join COOP list. Leave empty otherwise. Takes effect the next time the game "
+               "starts.",
                {}});
-  s.back().text = true, s.back().text_max = 200, s.back().text_hint = "Not needed on a home network";
+  s.back().text = true, s.back().text_max = 200, s.back().text_hint = "Only for Tailscale or WireGuard";
   // Page Coop: On one computer
   add(LauncherPage::kCoop, "On one computer", {"split_screen", "", "Split-screen co-op (experimental)",
                "One window, split top and bottom. During a story, press START on a second controller to join as "

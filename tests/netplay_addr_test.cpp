@@ -112,6 +112,65 @@ int main() {
   p3[13] ^= 1;
   CHECK(!RewriteXnAddr(p3.data(), p3.size(), 0x0A000001, 0));
 
+  // Which networks a search goes out on.
+  auto ifc = [](uint32_t ip, uint32_t mask, bool up = true, bool bc = true, bool lo = false) {
+    Iface f; f.ip = ip; f.mask = mask; f.up = up; f.broadcast = bc; f.loopback = lo; return f;
+  };
+  uint32_t b = 0;
+  CHECK(DirectedBroadcast(0xC0A80105, 0xFFFFFF00, &b) && b == 0xC0A801FF);
+  CHECK(DirectedBroadcast(0x1A010203, 0xFF000000, &b) && b == 0x1AFFFFFF);  // Radmin-style 26.0.0.0/8
+  CHECK(DirectedBroadcast(0x0A000105, 0xFFFFFE00, &b) && b == 0x0A0001FF);   // a /23: the mask, not the octet
+  CHECK(DirectedBroadcast(0x0A000101, 0xFFFFFFFC, &b) && b == 0x0A000103);   // /30 still has one
+  CHECK(!DirectedBroadcast(0x0A000101, 0xFFFFFFFE, &b));                     // /31
+  CHECK(!DirectedBroadcast(0x0A000101, 0xFFFFFFFF, &b));                     // /32
+  CHECK(!DirectedBroadcast(0x0A000101, 0, &b));
+  CHECK(!DirectedBroadcast(0, 0xFFFFFF00, &b));
+  CHECK(IsLinkLocal(0xA9FE0101) && !IsLinkLocal(0xA9FD0101) && !IsLinkLocal(0xC0A80101));
+  CHECK(IsSearchable(ifc(0xC0A80105, 0xFFFFFF00)));
+  CHECK(!IsSearchable(ifc(0xC0A80105, 0xFFFFFF00, false)));              // down
+  CHECK(!IsSearchable(ifc(0xC0A80105, 0xFFFFFF00, true, false)));        // point to point
+  CHECK(!IsSearchable(ifc(0x7F000001, 0xFF000000, true, true, true)));   // loopback
+  CHECK(!IsSearchable(ifc(0x7F000001, 0xFF000000)));
+  CHECK(!IsSearchable(ifc(0xA9FE0101, 0xFFFF0000)));                     // link-local
+  CHECK(!IsSearchable(ifc(0x64400009, 0xFFFFFFFF)));                     // /32 (WireGuard, Tailscale)
+  CHECK(!IsSearchable(ifc(0xE0000001, 0xFF000000)));                     // multicast
+
+  // Home LAN plus Radmin plus a bridge: the primary first, then the others in system order.
+  const std::vector<Iface> two = {ifc(0x7F000001, 0xFF000000, true, true, true), ifc(0xC0A80105, 0xFFFFFF00),
+                                  ifc(0x1A010203, 0xFF000000), ifc(0xAC110001, 0xFFFF0000, false)};
+  SearchSet set = BuildSearchSet(two, 0xC0A801FF, {0xC0A80105});
+  CHECK(set.broadcasts == (std::vector<uint32_t>{0xC0A801FF, 0x1AFFFFFF}));
+  CHECK(set.addresses == (std::vector<uint32_t>{0xC0A80105, 0x1A010203}));  // loopback and the down adapter left out
+  // A plain LAN gives exactly one broadcast address, as before.
+  set = BuildSearchSet({ifc(0xC0A80105, 0xFFFFFF00)}, 0xC0A801FF, {0xC0A80105});
+  CHECK(set.broadcasts == (std::vector<uint32_t>{0xC0A801FF}));
+  // The same network twice (two addresses on one adapter, or the peer adapter equal to the default): no repeats.
+  set = BuildSearchSet({ifc(0xC0A80105, 0xFFFFFF00), ifc(0xC0A80106, 0xFFFFFF00)}, 0xC0A801FF, {0xC0A80105, 0xC0A80105});
+  CHECK(set.broadcasts.size() == 1 && set.addresses.size() == 2);
+  // No adapters listed: the primary alone (limited broadcast when the game could not tell).
+  set = BuildSearchSet({}, 0xFFFFFFFF, {0xC0A80105});
+  CHECK(set.broadcasts == (std::vector<uint32_t>{0xFFFFFFFF}) && set.addresses == (std::vector<uint32_t>{0xC0A80105}));
+  // Link-local is skipped as an extra, but kept when the game chose it (two computers on one cable).
+  const std::vector<Iface> cable = {ifc(0xA9FE0A01, 0xFFFF0000), ifc(0xC0A80105, 0xFFFFFF00)};
+  set = BuildSearchSet(cable, 0xC0A801FF, {0xC0A80105});
+  CHECK(set.broadcasts == (std::vector<uint32_t>{0xC0A801FF}));
+  set = BuildSearchSet(cable, 0xA9FEFFFF, {0xA9FE0A01});
+  CHECK(set.broadcasts == (std::vector<uint32_t>{0xA9FEFFFF, 0xC0A801FF}));
+  // The cap: twelve virtual adapters give eight addresses, and the primary and the game's chosen ones survive.
+  std::vector<Iface> many;
+  for (uint32_t i = 0; i < 12; ++i) many.push_back(ifc(0x0A000005 + (i << 16), 0xFFFFFF00));
+  many.push_back(ifc(0xC0A80105, 0xFFFFFF00));  // the default route's, listed last
+  set = BuildSearchSet(many, 0xC0A801FF, {0xC0A80105});
+  CHECK(set.broadcasts.size() == 8 && set.broadcasts[0] == 0xC0A801FF);
+  CHECK(set.addresses.size() == 13 && set.addresses[0] == 0xC0A80105);
+  set = BuildSearchSet(many, 0xC0A801FF, {0xC0A80105}, 3);
+  CHECK(set.broadcasts.size() == 3);
+  // The own-address list is capped too, and two equal sets compare equal.
+  std::vector<Iface> lots;
+  for (uint32_t i = 0; i < 100; ++i) lots.push_back(ifc(0x0A000005 + (i << 16), 0xFFFFFF00));
+  CHECK(BuildSearchSet(lots, 0x0A0000FF, {}).addresses.size() == 32);
+  CHECK(BuildSearchSet(two, 0xC0A801FF, {0xC0A80105}) == BuildSearchSet(two, 0xC0A801FF, {0xC0A80105}));
+
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;
