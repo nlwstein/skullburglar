@@ -2122,6 +2122,7 @@ struct Join {
   // A dialog moved to the player who asked for it (DeathMenus) keeps its input and focus on the player it opened for:
   // while it's up, the asker's A and B are read from the opener's pad instead (pad numbers, 0xFF = none).
   std::atomic<uint32_t> forward_from{0xFF}, forward_to{0xFF};
+  std::atomic<bool> dialog_up{false};  // a C1UIScene_DialogWindow is open (any owner): the harness logs A and B edges then
   std::atomic<uint32_t> fake_pad{0xFF}, fake_buttons{0};  // "padpress <user> <hex buttons>" (tests): held a few polls
   std::atomic<int> fake_polls{0};
   std::chrono::steady_clock::time_point relayout{};  // when player 1's HUD is laid out again after player 2 left
@@ -2235,14 +2236,20 @@ void DeathMenus(uint8_t* base, uint32_t count) {
       if (const uint32_t player = Player(base, i); Readable(player) && LoadU32(base, player + 0x60) == join.last_press_pad)
         presser = player, presser_index = i;
   uint32_t dialog = 0, presser_bar = 0;
+  bool any_dialog = false;
   ForEachScene(base, [&](uint32_t scene) {
     if (const uint32_t at = Prop(base, scene, "SceneInputMode"); at != 0xFFFFFFFF && Raw(base, scene + at)[0] == 1)
       Raw(base, scene + at)[0] = 2;
     const std::string_view cls = ClassName(base, scene);
+    if (cls == "C1UIScene_DialogWindow") any_dialog = true;
     if (cls == "C1UIScene_DialogWindow" && scene != moved) dialog = scene;
     if (scene == moved) moved_up = true;
     if (cls.rfind("ButtonBarScene", 0) == 0 && ObjectProp(base, scene, "PlayerOwner") == presser) presser_bar = scene;
   });
+  if (any_dialog != join.dialog_up.load()) {
+    join.dialog_up = any_dialog;
+    if (!any_dialog) REXLOG_INFO("split-truth: dialog closed");
+  }
   if (!moved_up && join.forward_to != 0xFF) {
     REXLOG_INFO("split screen: moved dialog closed, pad {} reads its own A and B again", join.forward_from.load());
     join.forward_from = 0xFF, join.forward_to = 0xFF;
@@ -2257,8 +2264,6 @@ void DeathMenus(uint8_t* base, uint32_t count) {
         if (Player(base, i) == own) own_index = i + 1;
       REXLOG_INFO("split-truth: dialog opened owner=player{} presser={}", own_index,
                   presser ? fmt::format("player{}", presser_index + 1) : std::string("none"));
-    } else {
-      REXLOG_INFO("split-truth: dialog closed");
     }
     logged_dialog = dialog;
   }
@@ -2361,6 +2366,10 @@ void Poll(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state) {
     else
       join.swallow_start &= ~(1u << user);
   }
+  if (state && join.dialog_up.load())
+    if (const uint16_t edge = buttons & ~prev_buttons & 0x3000)
+      REXLOG_INFO("split-truth: dialog input user={} button={} forwarded_to={}", user, (edge & 0x1000) ? "A" : "B",
+                  join.forward_from.load() == user ? int(join.forward_to.load()) : -1);
   if (const uint32_t from = join.forward_from, to = join.forward_to; state && from < 4 && to < 4 && from != to) {
     if (user == from) Raw(base, state)[4] &= uint8_t(~0x30);  // A and B (0x1000, 0x2000): not for the asker's menus
     if (user == to) Raw(base, state)[4] |= uint8_t((join.buttons[from] >> 8) & 0x30);
