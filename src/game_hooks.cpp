@@ -2247,6 +2247,21 @@ void DeathMenus(uint8_t* base, uint32_t count) {
     REXLOG_INFO("split screen: moved dialog closed, pad {} reads its own A and B again", join.forward_from.load());
     join.forward_from = 0xFF, join.forward_to = 0xFF;
   }
+  // Ground truth for the harness: every dialog's owner and who pressed A or START just before it, on open and on close.
+  static uint32_t logged_dialog = 0;
+  if (dialog != logged_dialog) {
+    if (dialog) {
+      const uint32_t own = ObjectProp(base, dialog, "PlayerOwner");
+      uint32_t own_index = 0;
+      for (uint32_t i = 0; i < count && i < 4; ++i)
+        if (Player(base, i) == own) own_index = i + 1;
+      REXLOG_INFO("split-truth: dialog opened owner=player{} presser={}", own_index,
+                  presser ? fmt::format("player{}", presser_index + 1) : std::string("none"));
+    } else {
+      REXLOG_INFO("split-truth: dialog closed");
+    }
+    logged_dialog = dialog;
+  }
   if (!dialog || !presser) return;
   const uint32_t owner_at = Prop(base, dialog, "PlayerOwner");
   if (owner_at == 0xFFFFFFFF) return;
