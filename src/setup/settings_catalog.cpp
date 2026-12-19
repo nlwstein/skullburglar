@@ -238,8 +238,8 @@ std::vector<Setting> SettingsCatalog() {
                "allow Skullburglar through the firewall when asked, or games won't be found.",
                {}});
   add(LauncherPage::kCoop, "Over your network", {"user_gamertag", "", "Your name",
-               "The name other players see in the game list and in the game. Automatic is this computer's user name, so "
-               "two computers show up under different names. Up to 15 letters, numbers, spaces, hyphens and underscores.",
+               "The name other players see in the game list and in the game. Automatic is this computer's user name plus a short "
+               "code, so two computers with the same user name show up under different names. Up to 15 letters, numbers, spaces, hyphens and underscores.",
                {}});
   s.back().text = true, s.back().text_max = 15, s.back().text_hint = "Automatic";
   add(LauncherPage::kCoop, "Over your network", {"netplay_peers", "", "Join by address",

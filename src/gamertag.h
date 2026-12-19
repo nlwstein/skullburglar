@@ -38,20 +38,10 @@ inline std::string SanitizeGamertag(std::string_view name) {
 }
 
 // User names that many computers share, so they say nothing about who is playing.
-inline bool GenericUserName(std::string_view name) {
-  std::string lower;
-  for (const unsigned char c : name) lower.push_back(char(std::tolower(c)));
-  for (const char* g : {"user", "root", "deck", "admin", "administrator", "guest", "owner", "player", "default",
-                        "pi", "ubuntu", "steam", "gamer", "pc", "home", "me", "mobile", "nobody"}) {
-    if (lower == g) return true;
-  }
-  return false;
-}
-
-// "-XXXX" (hyphen and four hex digits from `seed`).
+// "-xxxx" (hyphen and four lowercase hex digits from `seed`, like a short git hash).
 inline std::string GamertagSuffix(uint32_t seed) {
   char buf[8];
-  std::snprintf(buf, sizeof(buf), "-%04X", unsigned(seed & 0xFFFF));
+  std::snprintf(buf, sizeof(buf), "-%04x", unsigned(seed & 0xFFFF));
   return buf;
 }
 
@@ -59,14 +49,12 @@ inline std::string GamertagSuffix(uint32_t seed) {
 // for this computer and user between runs (a hash of the computer name and the user name), so the suffix doesn't
 // change at every start.
 inline std::string DefaultGamertag(std::string_view os_user, uint32_t seed) {
-  const std::string name = SanitizeGamertag(os_user);
-  if (name.empty()) return "Player" + GamertagSuffix(seed);
-  if (GenericUserName(name)) {
-    std::string base = name.substr(0, kGamertagMax - 5);  // room for the 5-byte suffix
-    while (!base.empty() && base.back() == ' ') base.pop_back();
-    return base + GamertagSuffix(seed);
-  }
-  return name;
+  // Always user name plus suffix: one person often has several computers with the same user name.
+  std::string base = SanitizeGamertag(os_user);
+  if (base.empty()) base = "Player";
+  base = base.substr(0, kGamertagMax - 5);  // room for the 5-byte suffix
+  while (!base.empty() && base.back() == ' ') base.pop_back();
+  return base + GamertagSuffix(seed);
 }
 
 // A stable 32-bit hash (FNV-1a) of the text, for the seed.

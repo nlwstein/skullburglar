@@ -10,13 +10,14 @@ static int failures = 0;
 
 int main() {
   using namespace bots;
-  // A normal user name is the name, as it is.
-  CHECK(DefaultGamertag("sam", 0x1234) == "sam");
-  CHECK(DefaultGamertag("Sam Jones", 0x1234) == "Sam Jones");
-  CHECK(DefaultGamertag("sam_the-man", 1) == "sam_the-man");
+  // Always the user name plus "-" and four lowercase hex digits (two computers with the same user name differ).
+  CHECK(DefaultGamertag("sam", 0x1234) == "sam-1234");
+  CHECK(DefaultGamertag("Sam Jones", 0xBEEF) == "Sam Jones-beef");
+  CHECK(DefaultGamertag("sam", 0x1) != DefaultGamertag("sam", 0x2));
+  CHECK(DefaultGamertag("averylongname", 0xA0F3) == "averylongn-a0f3");
   // Limits: at most 15 bytes, no trailing space left by the cut.
-  CHECK(DefaultGamertag("abcdefghijklmnopqrstuvwxyz", 1) == "abcdefghijklmno");
-  CHECK(DefaultGamertag("abcdefghijklmn pqrs", 1) == "abcdefghijklmn");
+  CHECK(DefaultGamertag("abcdefghijklmnopqrstuvwxyz", 1) == "abcdefghij-0001");
+  CHECK(DefaultGamertag("abcdefghi klmn", 1) == "abcdefghi-0001");
   CHECK(SanitizeGamertag("abcdefghijklmnopqrstuvwxyz").size() == kGamertagMax);
   // Characters the game can't show are dropped, never cut in half.
   CHECK(SanitizeGamertag("Jos\xC3\xA9") == "Jos");
@@ -27,13 +28,13 @@ int main() {
   CHECK(SanitizeGamertag("") == "");
   CHECK(SanitizeGamertag("x\n\ty") == "x y");
   // Empty or all-unusable: Player-XXXX with the seed.
-  CHECK(DefaultGamertag("", 0xABCD) == "Player-ABCD");
+  CHECK(DefaultGamertag("", 0xABCD) == "Player-abcd");
   CHECK(DefaultGamertag("\xE5\xBC\xA0\xE4\xBC\x9F", 0x1) == "Player-0001");
-  CHECK(DefaultGamertag("   ", 0xFFFFF) == "Player-FFFF");
-  // Generic names get the suffix so two such computers differ.
-  CHECK(DefaultGamertag("root", 0x00AB) == "root-00AB");
-  CHECK(DefaultGamertag("Administrator", 0x00AB) == "Administra-00AB");
-  CHECK(DefaultGamertag("deck", 0x1F) == "deck-001F");
+  CHECK(DefaultGamertag("   ", 0xFFFFF) == "Player-ffff");
+  // Generic names too.
+  CHECK(DefaultGamertag("root", 0x00AB) == "root-00ab");
+  CHECK(DefaultGamertag("Administrator", 0x00AB) == "Administra-00ab");
+  CHECK(DefaultGamertag("deck", 0x1F) == "deck-001f");
   CHECK(DefaultGamertag("User", 0x2) == "User-0002");
   CHECK(DefaultGamertag("root", 1).size() <= kGamertagMax);
   CHECK(DefaultGamertag("Administrator", 1).size() <= kGamertagMax);
