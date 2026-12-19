@@ -1,7 +1,7 @@
-// The Join COOP list's search hint (co-op L2): the game's list stays blank while it searches (about 2 s) and when it finds
-// nobody. The overlay (lan_search_dialog.h) shows "Searching..." during the search and, if no other machine has sent
-// anything by the end, "No games found" with what to check, for a few seconds. Pure, so tests/lan_search_hint_test.cpp can
-// cover it.
+// The Join COOP list's empty-state hint (co-op L2). During its 2 s search the game's own list says "Refreshing", but when
+// the search finds nobody the list is just blank. The overlay (lan_search_dialog.h) then says "No games found" with what to
+// check, for a few seconds, if no other machine sent anything during the search. Pure, so tests/lan_search_hint_test.cpp
+// can cover it.
 #pragma once
 
 #include <cstdint>
@@ -33,7 +33,7 @@ inline Hint Current(const Search& s, double now, uint64_t datagrams) {
 
 inline const char* Text(Hint h) {
   switch (h) {
-    case Hint::kSearching: return "Searching for games on your network...";
+    case Hint::kSearching: return "";  // the game's own "Refreshing" covers it
     case Hint::kNoGames:
       return "No games found. Check that the host is waiting in the lobby and is on the same network.\n"
              "On a VPN or virtual network, set \"Join by address\" in the launcher's Co-op page.";

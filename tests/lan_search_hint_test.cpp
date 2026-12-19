@@ -21,7 +21,7 @@ int main() {
   CHECK(Current(s, 115.0, 7) == Hint::kNone);       // the note goes away by itself
   CHECK(Current(s, 99.0, 7) == Hint::kNone);        // a clock that went backwards
   CHECK(Current(Begin(120.0, 7), 120.5, 7) == Hint::kSearching);  // a new search (refresh) starts over
-  CHECK(std::strlen(Text(Hint::kSearching)) > 10 && std::strlen(Text(Hint::kNoGames)) > 40 && !*Text(Hint::kNone));
+  CHECK(!*Text(Hint::kSearching) && std::strlen(Text(Hint::kNoGames)) > 40 && !*Text(Hint::kNone));
   if (failures) return 1;
   std::puts("lan_search_hint_test: ok");
 }
