@@ -1521,13 +1521,20 @@ void Poll(bots::MouseKeyboardDriver& kbm) {
 }
 }  // namespace probe
 
+// Mouse support for the game list, the button bar and dialog buttons (defined after split_screen::Prop below).
+namespace extra {
+bool OkOnly(uint8_t* base, uint32_t dialog);  // a dialog with a single (OK) button
+bool Tick(uint8_t* base, const Names& n, bots::MouseKeyboardDriver& kbm, float x, float y, uint32_t moves, float dt,
+          std::vector<bool>& enter, std::vector<bool>& from_mouse);
+}  // namespace extra
+
 // Escape and the right button as "back" (BOTS_MENU_BACK=0 turns it off). On a menu or dialog Escape presses B instead of
 // Start, and the right button presses B; where Start already means something (the main menu, the pause menu's own top
 // level, where it resumes) Escape keeps being Start, and the main menu has nothing to go back to. In play neither changes.
 void UpdateBack(uint8_t* base, const Names& n, bots::MouseKeyboardDriver& kbm, uint32_t menu_scene) {
   static const bool on = EnvOn("BOTS_MENU_BACK");
   static bool last_esc = false, last_rmb = false;
-  bool esc = false, rmb = false;
+  bool esc = false, rmb = false, accept = false;
   if (on) {
     uint32_t top = 0;
     const std::vector<uint32_t> scenes = ActiveScenes(base);
@@ -1544,9 +1551,20 @@ void UpdateBack(uint8_t* base, const Names& n, bots::MouseKeyboardDriver& kbm, u
                         name == "DeathMenu_Client";
       esc = !root;
       rmb = !main_menu;
+      // A dialog with only an OK button: Escape and the right button press A (B does nothing there).
+      static const bool ok_back = EnvOn("BOTS_MENU_DIALOGS");
+      accept = ok_back && dialog && extra::OkOnly(base, top);
     }
   }
-  kbm.SetMenuBack(esc, rmb);
+  // Just after an OK-only dialog closed its Escape / right button is still down: swallow it until it is released (for at
+  // most a third of a second), so the same press doesn't also back out of the page below.
+  static bool was_accept = false;
+  static int swallow_frames = 0;
+  if (was_accept && !accept) swallow_frames = 20;
+  was_accept = accept;
+  const bool swallow = swallow_frames > 0 && !accept;
+  if (swallow_frames > 0) --swallow_frames;
+  kbm.SetMenuBack(esc, rmb, accept, swallow);
   if (esc != last_esc || rmb != last_rmb) {
     last_esc = esc, last_rmb = rmb;
     if (probe::on) probe::Emit(std::string("\"ev\":\"back\",\"esc\":") + (esc ? "true" : "false") + ",\"rmb\":" + (rmb ? "true" : "false"));
@@ -1601,6 +1619,10 @@ void Tick(PPCContext& ctx, uint8_t* base, bots::MouseKeyboardDriver& kbm, uint32
     if (IsA(base, focused, n->conveyer)) conveyer::Tick(base, kbm, focused, pointer_x, pointer_y, dt, enter);
     else loadout::Tick(base, kbm, focused, pointer_x, pointer_y, moves != seen_moves, enter);
     seen_moves = moves;
+    return;
+  }
+  if (extra::Tick(base, *n, kbm, pointer_x, pointer_y, moves, dt, enter, from_mouse)) {
+    dragging = 0;
     return;
   }
   std::vector<Widget> widgets;
@@ -2218,12 +2240,9 @@ void AddressRow(PPCContext& ctx, uint8_t* base, const std::vector<uint32_t>& sce
     if (!address_row) failed_scene = scene;
     return;
   }
-  static uint32_t last_focus = 0;
-  if (focus != last_focus && getenv("BOTS_TEST_FOCUS_TRACE")) REXLOG_INFO("play game: focus {:08X} -> {:08X}", last_focus, focus);
-  last_focus = focus;
   const bool has_focus = focus == address_row && !bots::address_box::g_is_open;
   if (has_focus != address_focused)
-    REXLOG_INFO("play game: \"Join by address...\" {} focus (focus now {:08X})", has_focus ? "has" : "lost", focus);
+    REXLOG_DEBUG("play game: \"Join by address...\" {} focus (focus now {:08X})", has_focus ? "has" : "lost", focus);
   address_focused = has_focus;
   if (address_open_request.exchange(false) && address_focused) bots::address_box::Open();
 }
@@ -2999,6 +3018,171 @@ void Poll(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state) {
 }
 
 }  // namespace split_screen
+
+// Mouse support beyond the option rows: dialog buttons, the button bar along the bottom (Y X A B, pressed as the pad
+// buttons) and the co-op Game List (hover selects a row, a click joins it). Each has its own switch, on unless set to 0:
+// BOTS_MENU_DIALOGS, BOTS_MENU_BUTTONS, BOTS_MENU_LIST.
+namespace {
+namespace menu_pointer::extra {
+constexpr uint16_t kUp = 0x0001, kDown = 0x0002, kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000;  // XINPUT_*
+
+int32_t IntProp(uint8_t* base, uint32_t object, const char* name, int32_t fallback) {
+  const uint32_t at = Readable(object) ? split_screen::Prop(base, object, name) : 0xFFFFFFFF;
+  return at != 0xFFFFFFFF ? int32_t(LoadU32(base, object + at)) : fallback;
+}
+
+float FloatProp(uint8_t* base, uint32_t object, const char* name, float fallback) {
+  const uint32_t at = Readable(object) ? split_screen::Prop(base, object, name) : 0xFFFFFFFF;
+  return at != 0xFFFFFFFF ? LoadF32(base, object + at) : fallback;
+}
+
+bool OkOnly(uint8_t* base, uint32_t dialog) { return IntProp(base, dialog, "NumOptions", 0) == 1; }
+
+// The topmost scene that is not a button bar, and the button bar scene (the topmost one).
+void TopScenes(uint8_t* base, const Names& n, uint32_t& top, uint32_t& bar) {
+  top = bar = 0;
+  const std::vector<uint32_t> scenes = ActiveScenes(base);
+  for (size_t i = scenes.size(); i-- > 0;) {
+    if (IsA(base, scenes[i], n.button_bar)) {
+      if (!bar) bar = scenes[i];
+    } else if (!top) {
+      top = scenes[i];
+    }
+  }
+}
+
+// Which pad button the button bar draws under the pointer, 0 if none. The bar's Buttons array lists them right to left
+// (32-byte entries: +4 label FString, +16 u / +20 v of the glyph in the button sheet: A 32,0  B 0,32  X 0,0  Y 32,32).
+// Drawn from BarEndX leftward: glyph and gap 35 px, the label (about 10.4 px a letter), then 120 px to the next one.
+uint16_t BarButtonAt(uint8_t* base, uint32_t bar_scene, float x, float y) {
+  const uint32_t bar = split_screen::ObjectProp(base, bar_scene, "MyButtonBar");
+  const uint32_t at = bar ? split_screen::Prop(base, bar, "Buttons") : 0xFFFFFFFF;
+  if (at == 0xFFFFFFFF) return 0;
+  const uint32_t data = LoadU32(base, bar + at);
+  const int32_t count = int32_t(LoadU32(base, bar + at + 4));
+  if (!Readable(data) || count <= 0 || count > 8) return 0;
+  const float height = float(bots::GuestHeight());
+  const float bar_y = FloatProp(base, bar, "BarY", 0.89f) * height, end_x = FloatProp(base, bar, "BarEndX", 0.9f) * 1280.0f;
+  if (std::abs(y - bar_y) > 26) return 0;
+  float right = end_x;
+  for (int32_t i = 0; i < count; ++i) {
+    const uint32_t e = data + 32 * uint32_t(i);
+    const int32_t chars = std::max(0, int32_t(LoadU32(base, e + 8)) - 1);
+    const float left = right - (35.0f + 10.4f * float(chars));
+    const float u = LoadF32(base, e + 16), v = LoadF32(base, e + 20);
+    if (x >= left - 14 && x <= right + 14) return u > 16 ? (v > 16 ? kY : kA) : (v > 16 ? kB : kX);
+    right = left - 120.0f;
+  }
+  return 0;
+}
+
+// The Game List (C1UI_CoopGameList): rows 28 px apart from y 222 (measured at 1280x720), the selection moves with the
+// D-pad Up / Down, A joins.
+struct ListInfo {
+  uint32_t widget = 0;
+  int32_t found = 0, visible = 0, current = 0, first = 0;
+  float pitch = 28;
+};
+
+bool ReadList(uint8_t* base, uint32_t scene, ListInfo& out) {
+  out.widget = split_screen::ObjectProp(base, scene, "GameListWidget");
+  if (!out.widget) return false;
+  out.found = IntProp(base, out.widget, "NumberOfGamesFound", 0);
+  out.visible = IntProp(base, out.widget, "MaxVisibleGames", 10);
+  out.current = IntProp(base, out.widget, "CurrentGameIndex", 0);
+  out.first = IntProp(base, out.widget, "GameInSlotOne", 0);
+  out.pitch = FloatProp(base, out.widget, "SpaceBetweenResults", 28.0f);
+  return out.found > 0 && out.found < 1000;
+}
+
+// The game index under (x, y), -1 if none.
+int32_t ListRowAt(const ListInfo& l, float x, float y, float y_shift) {
+  constexpr float kFirstRowY = 222.0f;
+  if (x < 100 || x > 1190) return -1;
+  const float rel = (y - y_shift - (kFirstRowY - l.pitch / 2)) / l.pitch;
+  if (rel < 0) return -1;
+  const int32_t slot = int32_t(rel);
+  if (slot >= l.visible || l.first + slot >= l.found) return -1;
+  return l.first + slot;
+}
+
+bool Tick(uint8_t* base, const Names& n, bots::MouseKeyboardDriver& kbm, float x, float y, uint32_t moves, float dt,
+          std::vector<bool>& enter, std::vector<bool>& from_mouse) {
+  static const bool dialogs_on = EnvOn("BOTS_MENU_DIALOGS"), buttons_on = EnvOn("BOTS_MENU_BUTTONS"), list_on = EnvOn("BOTS_MENU_LIST");
+  static bool click_taken = false;  // the current click became a pad tap: its release is ours too
+  static uint32_t seen_moves = 0, seen_scene = 0;
+  static int32_t want = -1;      // the list row a click is walking the selection to
+  static float want_age = 0;
+  static float step_wait = 0;
+  uint32_t top = 0, bar = 0;
+  TopScenes(base, n, top, bar);
+  const bool moved = moves != seen_moves;
+  seen_moves = moves;
+  if (!top) return false;
+  if (top != seen_scene) seen_scene = top, want = -1;
+  const bool dialog = IsA(base, top, n.dialog);
+  ListInfo list;
+  const bool is_list = !dialog && list_on && ReadList(base, top, list);
+  const float y_shift = (float(bots::GuestHeight()) - 720.0f) / 2.0f;
+  const int32_t row = is_list ? ListRowAt(list, x, y, y_shift) : -1;
+
+  // Walk the selection to `want`, one D-pad tap every 120 ms, then press A if a click asked for it.
+  static bool join = false;
+  if (is_list && want >= 0) {
+    want_age += dt;
+    step_wait -= dt;
+    if (list.current != want && step_wait <= 0) {
+      kbm.TapButtons(want > list.current ? kDown : kUp);
+      step_wait = 0.12f;
+    } else if (list.current == want && join) {
+      kbm.TapButtons(kA);
+      join = false;
+      want = -1;
+    }
+    if (want_age > 2.0f || (list.current == want && !join)) want = -1;
+  }
+  if (is_list && moved && row >= 0 && row != list.current && want < 0) want = row, join = false, want_age = 0;
+
+  std::vector<bool> rest_enter, rest_mouse;
+  for (size_t i = 0; i < enter.size(); ++i) {
+    const bool down = enter[i];
+    const bool mouse = i < from_mouse.size() && from_mouse[i];
+    auto keep = [&] {
+      rest_enter.push_back(down);
+      rest_mouse.push_back(mouse);
+    };
+    if (!mouse) {
+      keep();
+      continue;
+    }
+    if (!down) {
+      if (click_taken) click_taken = false;
+      else keep();
+      continue;
+    }
+    uint16_t press = 0;
+    if (dialog && dialogs_on && OkOnly(base, top)) press = kA;
+    else if (is_list && row >= 0) {
+      want = row, want_age = 0, join = true;
+      press = 0xFFFF;  // handled by the walk above
+    } else if (buttons_on && bar && !dialog) {
+      press = BarButtonAt(base, bar, x, y);
+    }
+    if (!press) {
+      keep();
+      continue;
+    }
+    if (press != 0xFFFF) kbm.TapButtons(press);
+    click_taken = true;
+    if (probe::on)
+      probe::Emit(fmt::format("\"ev\":\"extra_click\",\"button\":{},\"row\":{},\"ptr\":[{},{}]", press == 0xFFFF ? 0 : int(press), row, int(x), int(y)));
+  }
+  enter.swap(rest_enter);
+  from_mouse.swap(rest_mouse);
+  return false;
+}
+}  // namespace menu_pointer::extra
+}  // namespace
 namespace debug {
 void Scenes(uint8_t* base, bool full, bool tree, const char* find, bool stack);
 }
@@ -3957,7 +4141,6 @@ extern "C" void sub_827CF678(PPCContext& __restrict ctx, uint8_t* base) {
 extern "C" void __imp__sub_82BF2AD8(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_8332C1D0(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void sub_8332C1D0(PPCContext& __restrict ctx, uint8_t* base) {  // "Disc Read Error" (XamShowDirtyDiscErrorUI)
-  if (std::getenv("BOTS_TEST_DIRTY_STACK")) debug::LogGuestStack(ctx, base, "dirty disc");
   if (bots::coop_text::g_swallow_dirty_disc.exchange(0)) {
     REXLOG_INFO("coop text: the game's check of the reworded text file answered with a disc error; not shown");
     return;

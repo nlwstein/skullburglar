@@ -638,9 +638,8 @@ class BotsApp : public rex::ReXApp {
                            : nullptr;
         });
     if (rex::cvar::Query<bool>("fps_counter")) new FpsCounterDialog(drawer);  // B-279; lives for the whole run
-    const char* skip_dialogs = std::getenv("BOTS_TEST_NO_COOP_DIALOGS");  // test aid: which overlay keeps the presenter in UI painting
-    if (!skip_dialogs || *skip_dialogs != '1') new bots::address_box::AddressDialog(drawer);  // "Join by address..." on Play Game (address_box.h)
-    if (!skip_dialogs || *skip_dialogs != '1') new bots::notice::NoticeDialog(drawer);  // short notices over the game's menus (menu_notice.h)
+    new bots::address_box::AddressDialog(drawer);  // "Join by address..." on Play Game (address_box.h)
+    new bots::notice::NoticeDialog(drawer);        // short notices over the game's menus (menu_notice.h)
     new bots::lan_search::SearchHintDialog(drawer);  // the Join COOP list's "Searching..." / "No games found" (draws nothing otherwise)
   }
 

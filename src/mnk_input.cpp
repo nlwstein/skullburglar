@@ -533,11 +533,14 @@ X_RESULT MouseKeyboardDriver::GetDeviceState(rex::input::DeviceId id, rex::input
       if (now < tap_until_[bit]) buttons |= uint16_t(1u << bit);
     // Menu back keys (see SetMenuBack): Escape and the right button press B on the screens that asked for it.
     if (menu) {
+      const uint16_t back = menu_back_accept_.load(std::memory_order_relaxed) ? X_INPUT_GAMEPAD_A : X_INPUT_GAMEPAD_B;
+      const bool swallow = menu_back_swallow_.load(std::memory_order_relaxed);
       if (menu_back_esc_.load(std::memory_order_relaxed) && (buttons & X_INPUT_GAMEPAD_START)) {
-        buttons = uint16_t((buttons & ~X_INPUT_GAMEPAD_START) | X_INPUT_GAMEPAD_B);
+        buttons = uint16_t(buttons & ~X_INPUT_GAMEPAD_START);
+        if (!swallow) buttons |= back;
       }
-      if (menu_back_rmb_.load(std::memory_order_relaxed) && key_down_[uint16_t(VirtualKey::kRButton)]) {
-        buttons |= X_INPUT_GAMEPAD_B;
+      if (!swallow && menu_back_rmb_.load(std::memory_order_relaxed) && key_down_[uint16_t(VirtualKey::kRButton)]) {
+        buttons |= back;
       }
     }
     out->gamepad.buttons = buttons;

@@ -109,9 +109,13 @@ class MouseKeyboardDriver final : public rex::input::InputDriver,
   // Menu back keys (set each frame by game_hooks.cpp menu_pointer from the screen on top, read by the guest thread):
   // `esc` makes the Pause key (Escape) press B (back / cancel) instead of Start, `rmb` makes the right mouse button
   // press B. Both off in gameplay and on the screens where Start / the right button already mean something.
-  void SetMenuBack(bool esc, bool rmb) {
+  // `accept`: the back key presses A instead (a dialog with only an OK button, where B does nothing). `swallow`: the back
+  // keys press nothing (just after such a dialog closed, so the same keypress doesn't go on to back out of the page below).
+  void SetMenuBack(bool esc, bool rmb, bool accept = false, bool swallow = false) {
     menu_back_esc_.store(esc, std::memory_order_relaxed);
     menu_back_rmb_.store(rmb, std::memory_order_relaxed);
+    menu_back_accept_.store(accept, std::memory_order_relaxed);
+    menu_back_swallow_.store(swallow, std::memory_order_relaxed);
   }
 
   // Menu pointer (B-107): the free cursor in window-relative 0..1 coordinates, and a counter bumped by every mouse
@@ -218,7 +222,7 @@ class MouseKeyboardDriver final : public rex::input::InputDriver,
   std::atomic<uint32_t> pointer_moves_{0};
   std::vector<bool> enter_events_;         // engine Enter edges for the game thread
   std::vector<bool> enter_mouse_;          // parallel to enter_events_: the edge came from a left click
-  std::atomic<bool> menu_back_esc_{false}, menu_back_rmb_{false};  // SetMenuBack
+  std::atomic<bool> menu_back_esc_{false}, menu_back_rmb_{false}, menu_back_accept_{false}, menu_back_swallow_{false};  // SetMenuBack
   bool click_is_enter_ = false;            // the left button went down in menu mode: its release is Enter's too
   std::atomic<bool> paused_{false}, menu_scene_{false}, driving_{false};
   std::atomic<int64_t> hud_tick_{0};       // Now() of the last gameplay HUD tick
