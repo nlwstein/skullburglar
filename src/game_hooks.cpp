@@ -2293,6 +2293,11 @@ void SuppressBuddyPause(uint8_t* base, uint32_t count) {
 void Poll(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state) {
   static const bool on = bots::SplitScreen();
   if (!on || user >= 4) return;
+  if (state) {  // the harness reads which user's read carried which stick deflection (instr in_lx..in_ry)
+    const uint8_t* raw = Raw(base, state);
+    const auto s16 = [raw](int at) { return int(int16_t(uint16_t(raw[at] << 8 | raw[at + 1]))); };
+    bots::instr::NoteUserInput(user, s16(8), s16(10), s16(12), s16(14));
+  }
   if (const uint32_t bit = 1u << user, was = join.connected; !(join.seen & bit) || bool(was & bit) != bool(state)) {
     join.connected = state ? was | bit : was & ~bit;
     if (join.seen & bit) NotifyPads(state ? "connected" : "unplugged");

@@ -47,6 +47,8 @@ void GameTick(PPCContext& ctx, uint8_t* base);
 void HudTick();
 // Game thread: the pause menu opened / closed (C1HUD execNativePauseGame / execNativeUnpauseGame).
 void SetPaused(bool paused);
+// Split-screen harness: what the game's input read returned for a user (stick axes as int16), peak-held until the next status line.
+void NoteUserInput(uint32_t user, int lx, int ly, int rx, int ry);
 // Game thread: GameEngine::Browse (map loads) begins / ends; SetClientTravel requested `url`.
 void BrowseBegin(const std::string& url);
 void BrowseEnd();

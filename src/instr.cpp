@@ -682,6 +682,11 @@ void LogSplitTruth(const Snap& s) {
   if (scene != last_scene) REXLOG_INFO("split-truth: top scene={}", last_scene = scene);
 }
 
+// Peak stick deflection the game's own input read returned for each guest user since the last status line
+// (XamInputGetState, as the game sees it after the pad-to-user assignment): lx ly rx ry, 0..32768. Which pad reaches which
+// player, independent of what a vehicle or turret then does with it.
+std::atomic<int32_t> g_user_peak[4][4];
+
 // Per-player state for split screen: only filled while more than one local player plays.
 void ReadPlayers(Snap& s, uint32_t world_info) {
   const uint32_t engine = U32(kGEngine);
@@ -701,6 +706,11 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
     ps.user = u;
     ps.controller_id = int32_t(U32(lp + 0x60));
     for (int i = 0; i < 4; ++i) ps.view[i] = F32(lp + 0x68 + 4 * i);
+    ps.extra.emplace_back("world_pauser_addr", double(pauser));
+    if (u < 4) {
+      static const char* kAxes[] = {"in_lx", "in_ly", "in_rx", "in_ry"};
+      for (int a = 0; a < 4; ++a) ps.extra.emplace_back(kAxes[a], g_user_peak[u][a].exchange(0) / 32768.0);
+    }
     if (pc) {
       ps.dead = PropBool(pc, "DeathScreenActive");
       ps.cinematic = PropBool(pc, "bCinematicMode");
@@ -725,7 +735,8 @@ void ReadPlayers(Snap& s, uint32_t world_info) {
         if (const uint32_t c = PropObj(hud, "ScoreJackpotCounter"); c && PropFloat(c, "CurrentScore", v))
           ps.extra.emplace_back("hud_score", v);
       }
-      if (const uint32_t pri = PropObj(pc, "PlayerReplicationInfo")) {  // the game's own numbers (rules: cash is per player)
+      if (const uint32_t pri = PropObj(pc, "PlayerReplicationInfo")) {  // the game's own numbers
+        ps.extra.emplace_back("pri_addr", double(pri));  // equal for two players would mean they share one record (rules: cash is per player)
         int32_t cash = 0;
         float score = 0;
         if (PropInt(pri, "CashAmount", cash)) ps.extra.emplace_back("cash", cash);
@@ -3025,6 +3036,16 @@ void GameTick(PPCContext& ctx, uint8_t* base) {
 
 void HudTick() {
   if (g_enabled) g.last_hud_us.store(NowUs(), std::memory_order_relaxed);
+}
+
+void NoteUserInput(uint32_t user, int lx, int ly, int rx, int ry) {
+  if (user >= 4) return;
+  const int v[4] = {lx, ly, rx, ry};
+  for (int a = 0; a < 4; ++a) {
+    const int m = std::abs(v[a]);
+    int32_t cur = g_user_peak[user][a].load(std::memory_order_relaxed);
+    while (m > cur && !g_user_peak[user][a].compare_exchange_weak(cur, m, std::memory_order_relaxed)) {}
+  }
 }
 
 void SetPaused(bool paused) {
