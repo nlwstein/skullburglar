@@ -657,6 +657,31 @@ uint32_t LocalController(uint32_t user = 0) {
   return Readable(lp) ? PropObj(lp, "Actor") : 0;
 }
 
+// Ground truth for the split-screen harness, in the game log: one greppable line whenever one of these changes.
+// "split-truth: <what> key=value ...", no names or paths. The harness (ops/coopsplit) greps them next to its own
+// reading of the status keys, so a verdict never rests on the control channel alone.
+void LogSplitTruth(const Snap& s) {
+  if (s.players.size() < 2) return;
+  static std::string last_slots, last_pause, last_cash, last_scene;
+  std::string slots, cash, pause = "none";
+  for (const auto& pl : s.players) {
+    slots += fmt::format(" slot{}:controller={}:pawn={}:present={}:dead={}", pl.user, pl.controller_id, pl.pawn_class,
+                         int(pl.has_pawn), int(pl.dead));
+    double c = -1, h = -1;
+    for (const auto& [name, v] : pl.extra) {
+      if (name == "cash") c = v;
+      if (name == "hud_cash") h = v;
+    }
+    cash += fmt::format(" slot{}:held={:g}:hud={:g}", pl.user, c, h);
+    if (pl.pauser) pause = fmt::format("slot{}", pl.user);
+  }
+  const std::string scene = s.scenes.empty() ? "" : s.scenes.back();
+  if (slots != last_slots) REXLOG_INFO("split-truth: slots{}", last_slots = slots);
+  if (pause != last_pause) REXLOG_INFO("split-truth: pause owner={}", last_pause = pause);
+  if (cash != last_cash) REXLOG_INFO("split-truth: cash{}", last_cash = cash);
+  if (scene != last_scene) REXLOG_INFO("split-truth: top scene={}", last_scene = scene);
+}
+
 // Per-player state for split screen: only filled while more than one local player plays.
 void ReadPlayers(Snap& s, uint32_t world_info) {
   const uint32_t engine = U32(kGEngine);
@@ -830,6 +855,7 @@ void Sample(Snap& s, bool enemies) {
   if (enemies && world_info) ReadEnemies(s, world_info, pawn);
   if (enemies && pawn) ReadHotspot(s);
   ReadPlayers(s, world_info);
+  LogSplitTruth(s);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

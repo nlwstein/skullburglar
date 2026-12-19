@@ -203,6 +203,9 @@ class SplitTestAssignment final : public rex::input::DeviceAssignment {
         users_[device.ordinal].push_back(device.id);
       }
     }
+    // Ground truth for the split-screen harness: which devices drive which player slot.
+    REXLOG_INFO("split-truth: pad map slot0={} slot1={} slot2={} slot3={} devices", users_[0].size(), users_[1].size(),
+                users_[2].size(), users_[3].size());
   }
   void DevicesForUser(uint32_t user_index, std::vector<rex::input::DeviceId>& out) const override {
     out.clear();
