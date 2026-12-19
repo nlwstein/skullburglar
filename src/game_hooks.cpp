@@ -2263,6 +2263,31 @@ void DeathMenus(uint8_t* base, uint32_t count) {
               join.forward_from.load(), join.forward_to.load());
 }
 
+// Pause owner (rule 5.6: the player who pauses is WorldInfo.Pauser, by their PlayerReplicationInfo). With two local
+// players the game recorded whichever controller's pause request ran last, so player 2's pause often named player 1
+// (and sometimes the other way round), though the pause menu that opened was player 2's. While a pause menu is up and
+// the world is paused, Pauser is set to the PRI of the player that menu belongs to. Only the bookkeeping changes: the
+// pause itself (the world stops, the menu's own player resumes) works the same, and the "other player paused" message
+// stays off (SuppressBuddyPause). BOTS_SPLIT_PAUSE_OWNER=0 switches it off.
+void OwnPauser(uint8_t* base, uint32_t count) {
+  static const bool on = [] { const char* v = std::getenv("BOTS_SPLIT_PAUSE_OWNER"); return !(v && *v == '0'); }();
+  if (!on || count < 2) return;
+  uint32_t owner = 0;
+  ForEachScene(base, [&](uint32_t scene) {
+    if (std::string_view(ClassName(base, scene)) == "C1UIScene_MenuPause") owner = ObjectProp(base, scene, "PlayerOwner");
+  });
+  const uint32_t actor = Readable(owner) ? LoadU32(base, owner + 0x40) : 0;
+  if (!Readable(actor)) return;
+  const uint32_t pri = ObjectProp(base, actor, "PlayerReplicationInfo"), info = ObjectProp(base, actor, "WorldInfo");
+  if (!Readable(pri) || !Readable(info)) return;
+  const uint32_t at = Prop(base, info, "Pauser");
+  if (at == 0xFFFFFFFF) return;
+  const uint32_t now = LoadU32(base, info + at);
+  if (!now || now == pri) return;  // not paused, or already right
+  StoreU32(base, info + at, pri);
+  REXLOG_INFO("split screen: pause owner set to the player whose pause menu is open (was {:08X})", now);
+}
+
 // C1HUD.ReceivePauseMessage opens PauseMessageSceneTemplate (BuddyPaused: "the other player has paused the game, kick
 // them?") on every HUD whose player isn't WorldInfo.Pauser. Over the network that's the other machine's player; with
 // both players local it's player 2's HUD whenever anyone pauses (the pause is player 1's), and its kick action would
@@ -2335,6 +2360,7 @@ void Poll(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state) {
   if (!Readable(p0)) return;
   ExposeBuddyRequest(base, LoadU32(base, p0 + 0x40));
   SuppressBuddyPause(base, PlayerCount(base));
+  OwnPauser(base, PlayerCount(base));
   DeathMenus(base, PlayerCount(base));
   const bool playing = PawnOf(base, p0) != 0;
   const PPCRegister r3 = ctx.r3;  // keep the poll's return value
