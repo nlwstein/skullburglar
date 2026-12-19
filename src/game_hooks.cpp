@@ -6,6 +6,7 @@
 // sites pass a constant (C1Character/C1VehicleBase/C1GunTurret: IsCheatActive(2)), so the cheat id
 // is peeked from the bytecode before the original runs: EX_IntZero 0x25, EX_IntOne 0x26,
 // EX_IntConstByte 0x2C <byte>.
+#include "lan_gather.h"
 #include "lan_search_dialog.h"
 #include "path_utf8.h"
 #include <cstdint>
@@ -122,6 +123,8 @@ uint32_t LoadU32(uint8_t* base, uint32_t address) {
   __builtin_memcpy(&v, Raw(base, address), 4);
   return __builtin_bswap32(v);
 }
+
+uint32_t LoadU8(uint8_t* base, uint32_t address) { return *Raw(base, address); }
 
 void StoreU32(uint8_t* base, uint32_t address, uint32_t value) {
   value = __builtin_bswap32(value);
@@ -278,7 +281,42 @@ extern "C" void sub_82BF31D8(PPCContext& __restrict ctx, uint8_t* base) {
     REXLOG_INFO("B-057: FindOnlineGames -> LAN query");
     bots::lan_search::NoteSearch();  // the "Searching..." / "No games found" overlay (lan_search_dialog.h)
   }
+  const uint32_t subsystem = ctx.r3.u32, search = ctx.r5.u32;
   __imp__sub_82BF31D8(ctx, base);
+  // The search just started with the 2 s wait for a first answer (copied from +744 inside). From now on the timer restarts
+  // from +744 at every answer, so a short value there is the time the search keeps listening after the latest answer
+  // (lan_gather.h: the list is built when the search finishes, and used to be built at the first answer).
+  static const int grace = bots::lan_gather::GraceMs(std::getenv("BOTS_LAN_GRACE_MS"));
+  if (search && grace > 0) StoreU32(base, subsystem + 744, bots::lan_gather::GraceSecondsBits(grace));
+}
+
+// sub_82BF5248 = the LAN beacon's packet handler (vtbl[169]): a host answers queries, a searching client turns an answer
+// into a result and then calls sub_82BE8048 (fire the FindOnlineGames complete delegates, subsystem + 1840) for every
+// answer. The list scene clears that delegate in its first call and builds its rows from the results it has, so a second
+// host's answer a few ms later never reached the list (coopl1d). Held back here; the search timer (sub_82BEB1A0) finishes
+// the search once the grace period passes without an answer.
+namespace lan_gather_state {
+thread_local bool in_answer_handler = false;
+}
+extern "C" void __imp__sub_82BF5248(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82BF5248(PPCContext& __restrict ctx, uint8_t* base) {
+  const bool was = lan_gather_state::in_answer_handler;
+  lan_gather_state::in_answer_handler = true;
+  __imp__sub_82BF5248(ctx, base);
+  lan_gather_state::in_answer_handler = was;
+}
+extern "C" void __imp__sub_82BE8048(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82BE8048(PPCContext& __restrict ctx, uint8_t* base) {
+  if (lan_gather_state::in_answer_handler) {
+    static const int grace = bots::lan_gather::GraceMs(std::getenv("BOTS_LAN_GRACE_MS"));
+    const uint32_t subsystem = ctx.r3.u32;
+    if (bots::lan_gather::HoldCompletion(true, subsystem, ctx.r4.u32, LoadU8(base, subsystem + 201), grace)) {
+      static std::atomic<int> told{0};
+      if (told.fetch_add(1) < 3) REXLOG_INFO("lan: an answer arrived; the search keeps listening for {} ms more", grace);
+      return;
+    }
+  }
+  __imp__sub_82BE8048(ctx, base);
 }
 
 namespace split_screen {
