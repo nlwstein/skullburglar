@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <string>
 
 #include <imgui.h>
@@ -15,6 +17,8 @@
 #include <rex/logging.h>
 #include <rex/system/xsocket.h>
 #include <rex/ui/imgui_dialog.h>
+#include <rex/ui/imgui_drawer.h>
+#include <rex/ui/window.h>
 
 namespace bots::lan_search {
 
@@ -23,10 +27,14 @@ inline double SteadyNow() { return std::chrono::duration<double>(std::chrono::st
 inline std::atomic<double> g_started_at{-1.0};
 inline std::atomic<uint64_t> g_datagrams_then{0};
 
+// Registers the dialog with the ImGui drawer (UI thread) for the seconds a note can show; set by the dialog itself.
+inline std::function<void()> g_wake;
+
 // Game thread: the game began a LAN search.
 inline void NoteSearch() {
   g_datagrams_then.store(rex::system::netplay::PeerDatagrams(), std::memory_order_relaxed);
   g_started_at.store(SteadyNow(), std::memory_order_release);
+  if (g_wake) g_wake();
 }
 
 inline Hint CurrentHint() {
@@ -38,7 +46,21 @@ inline Hint CurrentHint() {
 
 class SearchHintDialog : public rex::ui::ImGuiDialog {
  public:
-  explicit SearchHintDialog(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
+  // Registered with the drawer only from a search until its note is gone (about 15 s): any registered dialog keeps the
+  // presenter in UI-thread painting instead of presenting the game's frames directly, about 5% fps on the T480 (lanperf).
+  explicit SearchHintDialog(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {
+    drawer->RemoveDialog(this);  // idle until the first search
+    g_wake = [this, alive = alive_]() {
+      if (rex::ui::Window* window = imgui_drawer()->window())
+        window->app_context().CallInUIThread([this, alive]() {
+          if (*alive) imgui_drawer()->AddDialog(this);  // UI thread only; a no-op if already registered
+        });
+    };
+  }
+  ~SearchHintDialog() override {
+    *alive_ = false;
+    g_wake = nullptr;
+  }
   bool captures_input() const override { return false; }
   // Repaints only while there is something to show (the note's timer runs out by itself).
   bool needs_continuous_repaint() const override { return CurrentHint() != Hint::kNone; }  // the note appears when the search ends
@@ -46,6 +68,14 @@ class SearchHintDialog : public rex::ui::ImGuiDialog {
  protected:
   void OnDraw(ImGuiIO& io) override {
     const Hint h = CurrentHint();
+    if (h == Hint::kNone) {
+      imgui_drawer()->RemoveDialog(this);  // the note is gone: let the presenter go back to the game's frames
+      if (shown_ != Hint::kNone) {
+        shown_ = Hint::kNone;
+        REXLOG_INFO("lan search hint: cleared");
+      }
+      return;
+    }
     if (h != shown_) {
       shown_ = h;
       REXLOG_INFO("lan search hint: {}", h == Hint::kNoGames ? "no games found (note shown)" : h == Hint::kSearching ? "searching" : "cleared");
@@ -71,6 +101,7 @@ class SearchHintDialog : public rex::ui::ImGuiDialog {
 
  private:
   Hint shown_ = Hint::kNone;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 }  // namespace bots::lan_search
