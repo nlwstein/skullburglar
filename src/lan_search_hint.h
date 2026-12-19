@@ -36,7 +36,8 @@ inline const char* Text(Hint h) {
     case Hint::kSearching: return "";  // the game's own "Refreshing" covers it
     case Hint::kNoGames:
       return "No games found. Check that the host is waiting in the lobby and is on the same network.\n"
-             "On a VPN or virtual network, set \"Join by address\" in the launcher's Co-op page.";
+             "On a VPN or virtual network, set \"Join by address\" in the launcher's Co-op page.\n"
+             "If you use a VPN, Windows may treat it as a Public network; see the firewall line on the Co-op page.";
     default: return "";
   }
 }

@@ -235,7 +235,8 @@ std::vector<Setting> SettingsCatalog() {
   add(LauncherPage::kCoop, "Over your network", {"user_signin_live", "", "LAN co-op",
                "Play the story with another computer on your network. One player starts a story; the other picks "
                "Play Game, then Join COOP, and chooses it from the list. Both computers need this on. On Windows, "
-               "allow Skullburglar through the firewall when asked, or games won't be found.",
+               "allow Skullburglar through the firewall when asked, or games won't be found. If you use a VPN, Windows may "
+               "treat it as a Public network, which the firewall setting doesn't cover.",
                {}});
   add(LauncherPage::kCoop, "Over your network", {"user_gamertag", "", "Your name",
                "The name other players see in the game list and in the game. Automatic is this computer's user name plus a short "

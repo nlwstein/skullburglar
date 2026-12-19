@@ -72,7 +72,7 @@ FirewallState CheckFirewall() {
       state = FirewallState::kNotApplicable;
     } else if (SUCCEEDED(policy->get_Rules(&rules)) && SUCCEEDED(rules->get__NewEnum(&unknown)) &&
                SUCCEEDED(unknown->QueryInterface(IID_PPV_ARGS(&it)))) {
-      bool allow = false, block = false, allow_elsewhere = false, any = false;
+      bool allow = false, block = false, allow_elsewhere = false, any = false, allow_covers_public = false;
       VARIANT item;
       VariantInit(&item);
       while (it->Next(1, &item, nullptr) == S_OK) {
@@ -92,6 +92,7 @@ FirewallState CheckFirewall() {
             const bool here = (profiles & current) != 0;
             if (action == NET_FW_ACTION_BLOCK && here) block = true;
             if (action == NET_FW_ACTION_ALLOW) (here ? allow : allow_elsewhere) = true;
+            if (action == NET_FW_ACTION_ALLOW && (profiles & NET_FW_PROFILE2_PUBLIC)) allow_covers_public = true;
           }
           SysFreeString(app);
           rule->Release();
@@ -100,7 +101,12 @@ FirewallState CheckFirewall() {
       }
       // A Block rule wins over an Allow rule in Windows Firewall.
       if (block) state = FirewallState::kBlocked;
-      else if (allow) state = FirewallState::kAllowed;
+      else if (allow) {
+        // Allowed on some active network. Another active network that is Public and not covered (a VPN adapter that
+        // Windows classed Public) still drops inbound traffic, so say so instead of "allowed".
+        state = ((current & NET_FW_PROFILE2_PUBLIC) && !allow_covers_public) ? FirewallState::kAllowedNotPublic
+                                                                             : FirewallState::kAllowed;
+      }
       else if (allow_elsewhere && (current & NET_FW_PROFILE2_PUBLIC)) state = FirewallState::kPublicNetwork;
       else if (!any) state = FirewallState::kNotAsked;
       else state = FirewallState::kBlocked;  // rules for this program, none of them allowing it here

@@ -23,7 +23,7 @@ namespace {
 enum Btn { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kStart, kBack, kDpadLR, kKey };
 
 // Firewall states (firewall.h FirewallState), kept as numbers so the menu doesn't need that header.
-enum Firewall { kFwNotApplicable, kFwChecking, kFwAllowed, kFwNotAsked, kFwBlocked, kFwPublic, kFwUnknown };
+enum Firewall { kFwNotApplicable, kFwChecking, kFwAllowed, kFwNotAsked, kFwBlocked, kFwPublic, kFwUnknown, kFwAllowedNotPublic };
 
 ImU32 Fade(ImU32 c, float alpha) {
   const int a = int(float((c >> 24) & 0xFF) * std::clamp(alpha, 0.0f, 1.0f));
@@ -1230,6 +1230,11 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
     if (s.cvar == "user_signin_live" && s.value == "true") {
       switch (st.firewall) {
         case kFwAllowed: Note("Windows Firewall: allowed.", color::kTextDim, width); break;
+        case kFwAllowedNotPublic:
+          Note("Windows Firewall: allowed, but not on a network set to Public. If you use a VPN, Windows may treat it as "
+               "Public: set it to Private (Settings > Network & internet).",
+               color::kWarn, width);
+          break;
         case kFwNotAsked:
           Note("Windows is asking whether Skullburglar may use your network: choose Allow.", color::kWarn, width);
           break;
