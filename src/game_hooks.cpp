@@ -896,6 +896,7 @@ const char* NameOf(uint8_t* base, uint32_t index) {
 struct Names {
   uint32_t option = 0, toggle = 0, slider = 0, image = 0, left = 0, right = 0, main_menu = 0, quit = 0, title = 0, label = 0, online_message = 0;
   uint32_t easel = 0, music_player = 0, conveyer = 0, loadout = 0, driving_vehicle = 0, ai_driving_vehicle = 0;
+  uint32_t dialog = 0, button_bar = 0;  // C1UIScene_DialogWindow, ButtonBarScene
 };
 
 const Names* GetNames(uint8_t* base) {
@@ -917,7 +918,9 @@ const Names* GetNames(uint8_t* base) {
                                                       {"C1UI_DataConveyer", &n.conveyer},
                                                       {"C1UI_WeaponLoadout", &n.loadout},
                                                       {"C1DrivingVehicleBase", &n.driving_vehicle},
-                                                      {"C1AIDrivingVehicle", &n.ai_driving_vehicle}};
+                                                      {"C1AIDrivingVehicle", &n.ai_driving_vehicle},
+                                                      {"C1UIScene_DialogWindow", &n.dialog},
+                                                      {"ButtonBarScene", &n.button_bar}};
   for (uint32_t i = 0; i < count; ++i) {
     const uint32_t entry = LoadU32(base, names + 4 * i);
     if (!Readable(entry)) continue;
@@ -1080,6 +1083,34 @@ uint32_t PadWidget(uint8_t* base, const Names& n, uint32_t widget, int depth) {
     if (const uint32_t found = PadWidget(base, n, LoadU32(base, children + 4 * i), depth + 1)) return found;
   return 0;
 }
+
+// A test / revert switch: on unless the environment variable is set to 0 ("BOTS_MENU_BACK=0").
+bool EnvOn(const char* name) {
+  const char* v = std::getenv(name);
+  return !(v && v[0] == '0');
+}
+
+// The active UI scenes, bottom to top (empty while the UI isn't up).
+std::vector<uint32_t> ActiveScenes(uint8_t* base) {
+  std::vector<uint32_t> out;
+  const uint32_t engine = LoadU32(base, kGEngine);
+  if (!Readable(engine)) return out;
+  const uint32_t viewport = LoadU32(base, engine + 0x2E4);
+  if (!Readable(viewport)) return out;
+  const uint32_t ui = LoadU32(base, viewport + 0x5C);
+  if (!Readable(ui)) return out;
+  const uint32_t client = LoadU32(base, ui + 0x78);
+  if (!Readable(client)) return out;
+  const uint32_t scenes = LoadU32(base, client + 0x100);
+  const int32_t count = int32_t(LoadU32(base, client + 0x104));
+  if (!Readable(scenes) || count <= 0 || count > 64) return out;
+  for (int32_t i = 0; i < count; ++i)
+    if (const uint32_t scene = LoadU32(base, scenes + 4 * i); Readable(scene)) out.push_back(scene);
+  return out;
+}
+
+// A scene's own name ("FE_Menu_MainAttract"), not its class.
+std::string SceneName(uint8_t* base, uint32_t scene) { return NameOf(base, LoadU32(base, scene + 0x2C)); }
 
 // The topmost active UI scene whose focused control is one of ours (its widgets are the ones to hover), or 0.
 uint32_t MenuScene(uint8_t* base, const Names& n, uint32_t& focused) {
@@ -1403,24 +1434,149 @@ void Tick(uint8_t* base, bots::MouseKeyboardDriver& kbm, uint32_t w, float x, fl
 }
 }  // namespace loadout
 
+
+// Menu "feel" probe (test instrument, off unless set). BOTS_MENU_PROBE=<dir>: the game polls <dir>/cmd.txt every frame for lines
+// "<seq> <verb> [args]" (seq must rise) and appends JSON lines to <dir>/probe.jsonl. Verbs: move X Y (UI pixels),
+// key NAME d|u (through the driver's real SetKey path: LMB, RMB, Return, Escape, Up, Space, ...), wheel +1|-1,
+// snap (log the widget list now), mark TEXT. It overrides the real pointer while the pointer has been moved by it.
+// Events: ack, scene (class chain + widgets with rects/tags), state (pointer, hovered, focused) on change, focus
+// (with frames since the last move/key), enter (Enter edges delivered to the engine, and the focus they land on).
+namespace probe {
+FILE* out = nullptr;
+bool on = false;
+uint64_t frame = 0, last_move_frame = 0, last_key_frame = 0;
+uint32_t last_seq = 0, moves = 0;
+bool has_pointer = false;
+float px = 0, py = 0;  // UI pixels
+std::string dir;
+uint32_t last_focus = 0, last_hover = 0, last_scene = 0;
+std::atomic<bool> kbd_request{false};
+float last_px = -1, last_py = -1;
+
+void Init() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  const char* v = std::getenv("BOTS_MENU_PROBE");
+  if (!v || !*v) return;
+  dir = v;
+  out = std::fopen((dir + "/probe.jsonl").c_str(), "a");
+  on = out != nullptr;
+  if (on) REXLOG_INFO("BOTS_MENU_PROBE: {}", dir);
+}
+void Emit(const std::string& line) {
+  if (!out) return;
+  std::fprintf(out, "{\"f\":%llu,%s}\n", (unsigned long long)frame, line.c_str());
+  std::fflush(out);
+}
+}  // namespace probe
+
 bool extra_menu = false;            // another screen wants the free pointer (quit_option's press-start Quit)
 bool pointer_valid = false;         // this frame's pointer, UI pixels (for quit_option)
 float pointer_x = 0, pointer_y = 0;
 
-void Tick(PPCContext& ctx, uint8_t* base, bots::MouseKeyboardDriver& kbm, uint32_t vp, float dt, std::vector<bool>& enter) {
+
+namespace probe {
+void Poll(bots::MouseKeyboardDriver& kbm) {
+  Init();
+  if (!on) return;
+  ++frame;
+  std::ifstream in(dir + "/cmd.txt");
+  std::string line;
+  while (std::getline(in, line)) {
+    uint32_t seq = 0;
+    char verb[16] = {}, a1[64] = {}, a2[16] = {};
+    const int got = std::sscanf(line.c_str(), "%u %15s %63s %15s", &seq, verb, a1, a2);
+    if (got < 2 || seq <= last_seq) continue;
+    last_seq = seq;
+    const std::string v = verb;
+    if (v == "move" && got >= 4) {
+      px = std::strtof(a1, nullptr), py = std::strtof(a2, nullptr);
+      has_pointer = true;
+      ++moves;
+      last_move_frame = frame;
+    } else if (v == "key" && got >= 4) {
+      kbm.TestKey(uint16_t(rex::ui::ParseVirtualKey(a1)), a2[0] == 'd');
+      last_key_frame = frame;
+    } else if (v == "wheel" && got >= 3) {
+      kbm.TestWheel(std::atoi(a1));
+      last_key_frame = frame;
+    } else if (v == "kbd") {
+      kbd_request = true;
+    } else if (v == "free") {
+      has_pointer = false;
+    } else if (v == "snap") {
+      last_scene = 0;
+      Emit(std::string("\"ev\":\"driver\",\"is_active\":") + (kbm.IsAppActive() ? "true" : "false") + ",\"menu_mode\":" + (kbm.MenuMode() ? "true" : "false"));
+    }
+    Emit("\"ev\":\"ack\",\"seq\":" + std::to_string(seq) + ",\"verb\":\"" + v + "\"" +
+         (v == "mark" ? ",\"text\":\"" + std::string(a1) + "\"" : ""));
+  }
+}
+}  // namespace probe
+
+// Escape and the right button as "back" (BOTS_MENU_BACK=0 turns it off). On a menu or dialog Escape presses B instead of
+// Start, and the right button presses B; where Start already means something (the main menu, the pause menu's own top
+// level, where it resumes) Escape keeps being Start, and the main menu has nothing to go back to. In play neither changes.
+void UpdateBack(uint8_t* base, const Names& n, bots::MouseKeyboardDriver& kbm, uint32_t menu_scene) {
+  static const bool on = EnvOn("BOTS_MENU_BACK");
+  static bool last_esc = false, last_rmb = false;
+  bool esc = false, rmb = false;
+  if (on) {
+    uint32_t top = 0;
+    const std::vector<uint32_t> scenes = ActiveScenes(base);
+    for (size_t i = scenes.size(); i-- > 0;) {
+      if (IsA(base, scenes[i], n.button_bar)) continue;  // the button bar is never what the player is looking at
+      top = scenes[i];
+      break;
+    }
+    const bool dialog = top && IsA(base, top, n.dialog);
+    if (top && (dialog || (menu_scene && menu_scene == top))) {
+      const std::string name = SceneName(base, top);
+      const bool main_menu = name == "FE_Menu_MainAttract";
+      const bool root = main_menu || name == "PauseMenuHost" || name == "PauseMenuClient" || name == "DeathMenu_Server" ||
+                        name == "DeathMenu_Client";
+      esc = !root;
+      rmb = !main_menu;
+    }
+  }
+  kbm.SetMenuBack(esc, rmb);
+  if (esc != last_esc || rmb != last_rmb) {
+    last_esc = esc, last_rmb = rmb;
+    if (probe::on) probe::Emit(std::string("\"ev\":\"back\",\"esc\":") + (esc ? "true" : "false") + ",\"rmb\":" + (rmb ? "true" : "false"));
+  }
+}
+
+void Tick(PPCContext& ctx, uint8_t* base, bots::MouseKeyboardDriver& kbm, uint32_t vp, float dt, std::vector<bool>& enter,
+          std::vector<bool>& from_mouse) {
   static uint32_t seen_moves = 0, dragging = 0;
   static bool click_taken = false;  // the current click went to a toggle/slider: its release is ours too
+  static bool drop_release = false;  // a click on empty space was ignored: so is its release
   static uint32_t tick = 0, hover_tick = 0;  // frames, and the last one that hit-tested a menu's widgets
   ++tick;
   const Names* n = GetNames(base);
   uint32_t focused = 0;
   const uint32_t scene = n ? MenuScene(base, *n, focused) : 0;
   kbm.SetMenuScene(scene != 0 || extra_menu);
+  if (n) UpdateBack(base, *n, kbm, scene);
   float px, py;
   uint32_t moves;
   pointer_valid = false;
-  if (!TestPointer(dt, px, py, moves, enter) && !kbm.Pointer(px, py, moves)) {
+  probe::Poll(kbm);
+  from_mouse.resize(enter.size(), false);
+  bool have_pointer = false;
+  if (probe::on && probe::has_pointer) {
+    px = probe::px / 1280.0f, py = probe::py / float(bots::GuestHeight());
+    moves = probe::moves;
+    have_pointer = true;
+  } else {
+    have_pointer = TestPointer(dt, px, py, moves, enter);  // its clicks are mouse clicks too
+    from_mouse.resize(enter.size(), true);
+    have_pointer = have_pointer || kbm.Pointer(px, py, moves);
+  }
+  if (!have_pointer) {
     dragging = 0;
+    if (probe::on && scene != probe::last_scene) { probe::last_scene = scene; probe::Emit("\"ev\":\"nopointer\",\"scene\":" + std::to_string(scene)); }
     return;
   }
   pointer_valid = true;
@@ -1455,6 +1611,35 @@ void Tick(PPCContext& ctx, uint8_t* base, bots::MouseKeyboardDriver& kbm, uint32
     // Rows: the label's box is narrow, so accept the whole row height left of the right edge plus a margin.
     if (y >= w.top - 4 && y <= w.bottom + 4 && x >= w.left - 200 && x <= w.right + 200) hovered = &w;
   }
+  if (probe::on) {
+    if (scene != probe::last_scene) {
+      probe::last_scene = scene;
+      std::string w = "[";
+      for (const auto& wd : widgets) {
+        char b[256];
+        std::snprintf(b, sizeof(b), "%s{\"o\":\"%08X\",\"kind\":%d,\"tag\":\"%s\",\"r\":[%.0f,%.0f,%.0f,%.0f]}", w.size() > 1 ? "," : "",
+                      wd.object, int(wd.kind), NameOf(base, LoadU32(base, wd.object + 0x174)), wd.left, wd.top, wd.right, wd.bottom);
+        w += b;
+      }
+      w += "]";
+      probe::Emit("\"ev\":\"scene\",\"scene\":\"" + ClassChain(base, scene).substr(0, 60) + "\",\"o\":\"" + std::to_string(scene) + "\",\"widgets\":" + w);
+    }
+    const uint32_t hov = hovered ? hovered->object : 0;
+    if (focused != probe::last_focus) {
+      char b[200];
+      std::snprintf(b, sizeof(b), "\"ev\":\"focus\",\"from\":\"%08X\",\"to\":\"%08X\",\"since_move\":%lld,\"since_key\":%lld,\"hover\":\"%08X\"",
+                    probe::last_focus, focused, (long long)(probe::frame - probe::last_move_frame),
+                    (long long)(probe::frame - probe::last_key_frame), hov);
+      probe::Emit(b);
+      probe::last_focus = focused;
+    }
+    if (hov != probe::last_hover || x != probe::last_px || y != probe::last_py) {
+      char b[200];
+      std::snprintf(b, sizeof(b), "\"ev\":\"state\",\"ptr\":[%.0f,%.0f],\"hover\":\"%08X\",\"focus\":\"%08X\",\"moves\":%u", x, y, hov, focused, moves);
+      probe::Emit(b);
+      probe::last_hover = hov, probe::last_px = x, probe::last_py = y;
+    }
+  }
   // SetFocus can refuse (seen once while the main menu was opening), so keep asking for up to a second after a move
   // while the pointer stays on that widget. Not longer: pad/keyboard navigation must be able to move focus away.
   static uint32_t want = 0;
@@ -1480,19 +1665,56 @@ void Tick(PPCContext& ctx, uint8_t* base, bots::MouseKeyboardDriver& kbm, uint32
     else armed = true;
   }
   hover_tick = tick;
+  // A pad, keyboard or wheel move of the focus (not one of our own SetFocus calls) holds the focus against the pointer
+  // until the pointer travels kDeliberate from where it was then: a mouse nudged by a hand on the desk or a finger on the
+  // trackpad no longer takes the choice back (BOTS_MENU_FOCUSKEEP=0 turns this off).
+  static const bool keep_focus = EnvOn("BOTS_MENU_FOCUSKEEP");
+  static uint32_t seen_scene = 0, seen_focus = 0, our_focus = 0;
+  static bool held = false;
+  static float held_x = 0, held_y = 0;
+  if (scene != seen_scene) {
+    seen_scene = scene, seen_focus = focused, our_focus = 0, held = false;
+  } else if (focused != seen_focus) {
+    seen_focus = focused;
+    if (focused != our_focus) held = true, held_x = x, held_y = y;
+  }
+  if (held && std::abs(x - held_x) + std::abs(y - held_y) >= kDeliberate) held = false;
   if (moves != seen_moves) {
     seen_moves = moves;
-    want = hovered ? hovered->object : 0;
+    if (keep_focus && held) {
+      want = 0;
+      if (probe::on) probe::Emit("\"ev\":\"focus_kept\"");
+    } else {
+      want = hovered ? hovered->object : 0;
+    }
     want_age = 0;
   } else if (want) {
     want_age += dt;
   }
   if (want && (focused == want || want_age > 1.0f || !hovered || hovered->object != want)) want = 0;
-  if (want && !dragging) Focus(ctx, base, want);
+  if (want && !dragging) {
+    our_focus = want;
+    Focus(ctx, base, want);
+  }
 
-  // Clicks on toggles and sliders.
+  // Clicks on toggles and sliders. A click on empty space does nothing (BOTS_MENU_BLANKCLICK=0 brings back the old
+  // behavior, where it was an Enter on whatever had focus): the press and its release are both dropped.
+  static const bool ignore_blank = EnvOn("BOTS_MENU_BLANKCLICK");
   std::vector<bool> rest;
-  for (const bool down : enter) {
+  for (size_t i = 0; i < enter.size(); ++i) {
+    const bool down = enter[i];
+    const bool mouse = i < from_mouse.size() && from_mouse[i];
+    if (ignore_blank && mouse) {
+      if (!down && drop_release) {
+        drop_release = false;
+        continue;
+      }
+      if (down && !hovered) {
+        drop_release = true;
+        if (probe::on) probe::Emit("\"ev\":\"blank_click\",\"ptr\":[" + std::to_string(int(x)) + "," + std::to_string(int(y)) + "]");
+        continue;
+      }
+    }
     if (!down) {
       if (click_taken) {
         click_taken = false;
@@ -1810,6 +2032,7 @@ void FilterPad(uint8_t* base, uint32_t state) {
   const uint16_t rest = buttons & ~mask;
   s[4] = uint8_t(rest >> 8), s[5] = uint8_t(rest);
 }
+
 }  // namespace quit_option
 
 }  // namespace
@@ -3386,10 +3609,18 @@ extern "C" void sub_82BC86F0(PPCContext& __restrict ctx, uint8_t* base) {
     KeyTest(*kbm, dt);
     mouse_inject::Tick(*kbm);
     kbm->TakeMouseDelta(dx, dy);
-    static std::vector<bool> enter;
-    kbm->TakeEnterEvents(enter);
-    menu_pointer::Tick(ctx, base, *kbm, vp, dt, enter);
+    static std::vector<bool> enter, enter_mouse;
+    kbm->TakeEnterEvents(enter, &enter_mouse);
+    menu_pointer::Tick(ctx, base, *kbm, vp, dt, enter, enter_mouse);
     quit_option::TakeEnter(base, enter);
+    if (menu_pointer::probe::on && !enter.empty()) {
+      for (const bool down : enter) {
+        char b[160];
+        std::snprintf(b, sizeof(b), "\"ev\":\"enter\",\"down\":%d,\"focus\":\"%08X\",\"hover\":\"%08X\"", int(down),
+                      menu_pointer::probe::last_focus, menu_pointer::probe::last_hover);
+        menu_pointer::probe::Emit(b);
+      }
+    }
     for (const bool down : enter) InputKey(ctx, base, vp, cid, kKeyEnter, down ? 0 : 1, 1.0f, false);
   }
   if (dx) InputAxis(ctx, base, vp, cid, kKeyMouseX, dx, dt, false);

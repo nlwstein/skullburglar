@@ -94,6 +94,7 @@ class MouseKeyboardDriver final : public rex::input::InputDriver,
   void SetMenuScene(bool menu) { menu_scene_.store(menu, std::memory_order_relaxed); }
   void NoteHudTick() { hud_tick_.store(Now(), std::memory_order_relaxed); }
   bool MenuMode() const;
+  bool IsAppActive() const { return is_active(); }
   // The player is driving (their pawn is a C1DrivingVehicleBase; set from the HUD tick): the triggers come from
   // kbm_accelerate / kbm_brake instead of the mouse buttons, and those keys stop moving the left stick.
   void SetDriving(bool driving) { driving_.store(driving, std::memory_order_relaxed); }
@@ -102,7 +103,16 @@ class MouseKeyboardDriver final : public rex::input::InputDriver,
   // Aiming is latched on by Toggle aim; mouse look then uses the aiming sensitivity as if Aim were held.
   void SetAimLatched(bool latched) { aim_latched_.store(latched, std::memory_order_relaxed); }
   // Engine Enter key edges (true = pressed) since the last call, oldest first. Game thread.
-  void TakeEnterEvents(std::vector<bool>& out);
+  // `from_mouse`, if given, gets one flag per edge: true when a left click made it (a keyboard Return gives false).
+  void TakeEnterEvents(std::vector<bool>& out, std::vector<bool>* from_mouse = nullptr);
+
+  // Menu back keys (set each frame by game_hooks.cpp menu_pointer from the screen on top, read by the guest thread):
+  // `esc` makes the Pause key (Escape) press B (back / cancel) instead of Start, `rmb` makes the right mouse button
+  // press B. Both off in gameplay and on the screens where Start / the right button already mean something.
+  void SetMenuBack(bool esc, bool rmb) {
+    menu_back_esc_.store(esc, std::memory_order_relaxed);
+    menu_back_rmb_.store(rmb, std::memory_order_relaxed);
+  }
 
   // Menu pointer (B-107): the free cursor in window-relative 0..1 coordinates, and a counter bumped by every mouse
   // move (focus follows the pointer only after it moves). False while there's no position or not in menu mode.
@@ -124,6 +134,13 @@ class MouseKeyboardDriver final : public rex::input::InputDriver,
   void TestKey(uint16_t vk, bool down) {
     has_focus_ = true;
     SetKey(vk, down);
+  }
+
+  // Test only (BOTS_MENU_PROBE): one wheel notch as OnMouseWheel makes it (+1 up, -1 down).
+  void TestWheel(int dir) {
+    has_focus_ = true;
+    std::lock_guard lock(mutex_);
+    wheel_until_[dir > 0 ? 0 : 1] = std::chrono::steady_clock::now() + std::chrono::milliseconds(70);
   }
 
   X_STATUS Setup() override { return X_STATUS_SUCCESS; }
@@ -165,7 +182,7 @@ class MouseKeyboardDriver final : public rex::input::InputDriver,
   static uint16_t ButtonKey(rex::ui::MouseEvent& e);
   bool Pressed(const std::string& keys) const;
   static bool Lists(const std::string& keys, uint16_t vk);
-  void PushEnter(uint16_t vk, bool down);
+  void PushEnter(uint16_t vk, bool down, bool mouse = false);
   void SetKey(uint16_t vk, bool down);
   bool Enabled() const;
   void QueueCapture(bool want);
@@ -200,6 +217,8 @@ class MouseKeyboardDriver final : public rex::input::InputDriver,
   std::atomic<float> pointer_x_{-1}, pointer_y_{-1};         // window-relative 0..1, -1 = unknown
   std::atomic<uint32_t> pointer_moves_{0};
   std::vector<bool> enter_events_;         // engine Enter edges for the game thread
+  std::vector<bool> enter_mouse_;          // parallel to enter_events_: the edge came from a left click
+  std::atomic<bool> menu_back_esc_{false}, menu_back_rmb_{false};  // SetMenuBack
   bool click_is_enter_ = false;            // the left button went down in menu mode: its release is Enter's too
   std::atomic<bool> paused_{false}, menu_scene_{false}, driving_{false};
   std::atomic<int64_t> hud_tick_{0};       // Now() of the last gameplay HUD tick
