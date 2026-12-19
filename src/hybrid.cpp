@@ -643,14 +643,40 @@ extern "C" void sub_82BB3230(PPCContext& __restrict ctx, uint8_t* base) {
             bots::scenefeed::UpdateGodRays(base, cam, F32(base, family + kFamilyDeltaTime));
           else
             cam.god_exposure = 0;
+          // Split-screen: one family, one FSceneView per local player. The first is `cam`; give the others their own
+          // camera so the renderer can draw each into its half (before this, only the first view was ever drawn and the
+          // second half stayed empty once n1 took over from the game's own renderer). BOTS_N1_VIEWS=0: first view only.
+          cam.views = 1;
+          static const bool all_views = EnvInt("BOTS_N1_VIEWS", 1) != 0;
+          if (all_views && g_state.fill.load(std::memory_order_relaxed) == 4)
+            for (uint32_t i = 1; i < count && i <= uint32_t(HybridState::kExtraViews); ++i) {
+              const uint32_t v = U32(base, views + 4 * i);
+              HybridCamera& extra = g_state.cameras_extra[seq % HybridState::kCameras][i - 1];
+              if (!Readable(v) || !ReadCamera(base, family, v, extra)) break;
+              extra.seq = seq;
+              extra.time = cam.time;
+              extra.god_exposure = 0;  // the god-ray state follows player 1's effect only
+              extra.views = 1;
+              cam.views = i + 1;
+            }
           g_state.published.store(seq, std::memory_order_release);
           if (bots::N1ViewLogOn()) {  // BOTS_N1_VIEWLOG: one line per view family (a second in the same frame shows as a second rect)
             const uint64_t rect_key = (uint64_t(uint32_t(cam.rect[0])) << 48) ^ (uint64_t(uint32_t(cam.rect[1])) << 32) ^
                                       (uint64_t(uint32_t(cam.rect[2])) << 16) ^ uint64_t(uint32_t(cam.rect[3]));
             if (bots::N1ViewLogGate(0x1000 ^ rect_key, count * 31 + site))
-              REXLOG_INFO("viewlog: family seq {} site {} views {} rect {:.0f},{:.0f} {:.0f}x{:.0f} loc ({:.0f}, {:.0f}, {:.0f}) time {:.2f}",
+            {
+              std::string rects;  // every view of the family (the camera published above is the first one's)
+              for (uint32_t i = 0; i < count && i < 4; ++i) {
+                const uint32_t v = U32(base, views + 4 * i);
+                if (!Readable(v)) continue;
+                rects += fmt::format(" [{:.0f},{:.0f} {:.0f}x{:.0f} at {:.0f},{:.0f},{:.0f}]", F32(base, v + kViewRect),
+                                     F32(base, v + kViewRect + 4), F32(base, v + kViewRect + 8), F32(base, v + kViewRect + 12),
+                                     F32(base, v + kViewOrigin), F32(base, v + kViewOrigin + 4), F32(base, v + kViewOrigin + 8));
+              }
+              REXLOG_INFO("viewlog: family seq {} site {} views {} rect {:.0f},{:.0f} {:.0f}x{:.0f} loc ({:.0f}, {:.0f}, {:.0f}) time {:.2f} views:{}",
                           seq, site, count, cam.rect[0], cam.rect[1], cam.rect[2], cam.rect[3], cam.location[0],
-                          cam.location[1], cam.location[2], cam.time);
+                          cam.location[1], cam.location[2], cam.time, rects);
+            }
           }
           if (g_log_camera.exchange(false) || (g_camera_every > 0 && seq % uint32_t(g_camera_every) == 0))
             REXLOG_INFO("hybrid: camera {}", CameraJson(cam));

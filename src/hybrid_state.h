@@ -44,7 +44,15 @@ inline bool N1ViewLogOn() {
   }();
   return on;
 }
+inline bool N1ViewLogAll() {  // BOTS_N1_VIEWLOG=2: no rate limit (a few seconds of every call)
+  static const bool on = [] {
+    const char* v = std::getenv("BOTS_N1_VIEWLOG");
+    return v && v[0] == '2';
+  }();
+  return on;
+}
 inline bool N1ViewLogGate(uint64_t key, uint64_t sig) {
+  if (N1ViewLogAll()) return true;
   struct Slot {
     uint64_t key = ~0ull, sig = 0;
     int64_t at = 0;
@@ -87,6 +95,10 @@ struct HybridCamera {
   float fade_amount = 0;
   float god_exposure = 0;
   float god_screen[2] = {};  // light point in texture space for this view
+  // Split-screen: the view family holds one FSceneView per local player, and this camera is the first one's. `views` is
+  // how many the family has (1 for a single view); the others' cameras are in HybridState::cameras_extra[seq % kCameras]
+  // (same seq), so the renderer can draw every view of the marker's family (BOTS_N1_VIEWS=0: the first view only).
+  uint32_t views = 1;
 };
 
 // Fill 4 (n1, hybrid_fill.cpp): the static meshes UE3 has attached to its scene, read from the live engine objects
@@ -289,6 +301,9 @@ struct HybridState {
   std::atomic<uint32_t> n1_ready{0};
   std::atomic<uint64_t> markers_seen{0}, fills_drawn{0};  // renderer side, for the log
   HybridCamera cameras[kCameras] = {};
+  // The second and later views of the family published as `cameras[seq % kCameras]` (HybridCamera::views).
+  static constexpr int kExtraViews = 3;
+  HybridCamera cameras_extra[kCameras][kExtraViews] = {};
   // Fill 4: the newest scene. The game swaps its finished frame in, the renderer swaps it out (both under the lock).
   std::mutex scene_mutex;
   std::condition_variable scene_cv;  // notified when the game swaps a new scene in

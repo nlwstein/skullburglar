@@ -606,7 +606,7 @@ bool Renderer::GodRaysEnabled() {
   return on;
 }
 
-bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2D& area) {
+bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2D& area, uint32_t view_index) {
   HybridState* state = FindHybridState();
   auto* host = static_cast<N1Host*>(n1_host_);
   // Test knob: BOTS_N1_TEST_REMAKES=N remakes the renderer on the first N scenes as a format change would, so the
@@ -915,7 +915,10 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   static const bool scene_camera = std::atoi(EnvOr("BOTS_N1_SCENE_CAMERA", "1")) != 0;
   const HybridCamera* view_cam = &cam;
   if (scene_camera && host->scene.cam_seq) {
-    const HybridCamera& sc = state->cameras[host->scene.cam_seq % HybridState::kCameras];
+    // A later view of a split-screen family keeps its own camera slot (cameras_extra) under the same seq.
+    const HybridCamera& sc = view_index == 0
+                                 ? state->cameras[host->scene.cam_seq % HybridState::kCameras]
+                                 : state->cameras_extra[host->scene.cam_seq % HybridState::kCameras][view_index - 1];
     if (sc.seq == host->scene.cam_seq) view_cam = &sc;
   }
   host->cam_seq = view_cam->seq;
@@ -1037,10 +1040,10 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
                          (uint64_t(target.format) << 8) | (uint64_t(t.width) << 24) | (uint64_t(t.height) << 40) |
                          (host->scene.cam_seq >= cam.seq ? 8u : 0u);
     if (N1ViewLogGate(0x4000 ^ area_key, sig))
-      REXLOG_INFO("viewlog: n1 draw marker {} cam {} scene frame {} scene cam {} view cam {} (rect {:.0f},{:.0f} {:.0f}x{:.0f}) "
+      REXLOG_INFO("viewlog: n1 draw view {} marker {} cam {} scene frame {} scene cam {} view cam {} (rect {:.0f},{:.0f} {:.0f}x{:.0f}) "
                   "area {},{} {}x{} target {}x{} fmt {} image {:p} view {:p} instances {} skel {} -> draws {} tris {} "
                   "(frames {}, fresh scenes {})",
-                  cam.seq, cam.seq, host->scene.frame, host->scene.cam_seq, view_cam->seq, view_cam->rect[0],
+                  view_index, cam.seq, cam.seq, host->scene.frame, host->scene.cam_seq, view_cam->seq, view_cam->rect[0],
                   view_cam->rect[1], view_cam->rect[2], view_cam->rect[3], t.x, t.y, t.w, t.h, t.width, t.height,
                   int(target.format), static_cast<const void*>(&target), reinterpret_cast<const void*>(t.view),
                   host->instances.size(), host->skeletal.size(), st.draws, st.triangles, host->frames, host->scenes);
@@ -1781,6 +1784,19 @@ bool Renderer::DrawSceneFill(Image& target) {
       return true;
     }
     if (!DrawSceneN1(target, cam, area)) return dropped("n1 declined");
+    // Split-screen: the family's other views, each into its own half of the same target (hybrid.cpp publishes them).
+    for (uint32_t v = 1; v < cam.views && v <= uint32_t(HybridState::kExtraViews); ++v) {
+      const HybridCamera& cv = state->cameras_extra[seq % HybridState::kCameras][v - 1];
+      if (cv.seq != seq) break;
+      const uint32_t vx0 = Host(uint32_t(cv.rect[0])), vy0 = Host(uint32_t(cv.rect[1]));
+      const uint32_t vx1 = Host(uint32_t(cv.rect[0] + cv.rect[2])), vy1 = Host(uint32_t(cv.rect[1] + cv.rect[3]));
+      if (vx1 <= vx0 || vy1 <= vy0 || target.width < vx1 || target.height < vy1) {
+        dropped("extra view outside the target");
+        continue;
+      }
+      const VkRect2D varea{{int32_t(vx0), int32_t(vy0)}, {vx1 - vx0, vy1 - vy0}};
+      if (!DrawSceneN1(target, cv, varea, v)) dropped("n1 declined the extra view");
+    }
     state->fills_drawn.fetch_add(1, std::memory_order_relaxed);
     return true;
 #else
