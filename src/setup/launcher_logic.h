@@ -290,8 +290,12 @@ inline bool SplitScreenOn(const std::vector<Setting>& settings) {
 }
 
 // The one-line notice under the settings, on the renderer card and next to Play; empty when split-screen is off.
+// Only while the BOTS_SPLIT_PRE1=1 safeguard is on: split-screen otherwise follows the Renderer setting.
+inline std::string SplitScreenNotice(const std::vector<Setting>& settings, bool safeguard_on) {
+  return safeguard_on && SplitScreenOn(settings) ? bots::kSplitScreenRendererNotice : "";
+}
 inline std::string SplitScreenNotice(const std::vector<Setting>& settings) {
-  return SplitScreenOn(settings) ? bots::kSplitScreenRendererNotice : "";
+  return SplitScreenNotice(settings, bots::SplitPre1SafeguardOn(std::getenv("BOTS_SPLIT_PRE1")));
 }
 
 // ---- Key bindings ----

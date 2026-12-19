@@ -336,8 +336,9 @@ int main() {
       return v;
     };
     const std::string notice = "Split-screen uses the Pre-1.0 renderer for now \xE2\x80\x94 the new renderer doesn't draw player 2 yet.";
-    assert(SplitScreenNotice(with("true", "false", "new")) == notice);
-    assert(SplitScreenNotice(with("true", "false", "pre1")) == notice);
+    assert(SplitScreenNotice(with("true", "false", "new"), true) == notice);
+    assert(SplitScreenNotice(with("true", "false", "new"), false).empty());  // the safeguard off: the new renderer draws both halves
+    assert(SplitScreenNotice(with("true", "false", "pre1"), true) == notice);
     assert(SplitScreenOn(with("true", "false", "new")));
     assert(!SplitScreenOn(with("false", "false", "new")) && SplitScreenNotice(with("false", "false", "new")).empty());
     assert(!SplitScreenOn(with("true", "true", "new")));   // two windows override split-screen

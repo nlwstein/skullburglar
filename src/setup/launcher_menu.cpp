@@ -610,7 +610,7 @@ void LauncherMenu::DrawMain(std::vector<Setting>& settings, const LauncherStatus
   // Status cards and the selected entry's description.
   const MainEntry& sel = entries[std::clamp(main_focus_, 0, n - 1)];
   std::string about = sel.about;
-  if (main_focus_ == kMainPlay && can_play && SplitScreenOn(settings)) about += " " + SplitScreenNotice(settings);
+  if (main_focus_ == kMainPlay && can_play && !SplitScreenNotice(settings).empty()) about += " " + SplitScreenNotice(settings);
   if (main_focus_ == kMainPlay && !can_play) {
     about = st.extracting ? (st.copying ? "The game files are being copied." : "The game files are being installed.") : st.update_busy ? "An update is installing."
                                                                                      : "Install the game files first: open Game files.";

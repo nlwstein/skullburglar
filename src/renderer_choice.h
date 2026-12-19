@@ -38,7 +38,7 @@ inline constexpr const char* kDefaultRenderer = "new";
 #endif
 
 // True when this session's split-screen forces the pre-1.0 renderer (split_renderer.h): split-screen co-op is on
-// (--split_screen, the launcher's Split-screen setting) and BOTS_SPLIT_PRE1=0 has not lifted the safeguard. The saved
+// (--split_screen, the launcher's Split-screen setting) and BOTS_SPLIT_PRE1=1 has turned the safeguard on. The saved
 // `renderer` setting is left alone.
 inline bool SplitForcesPre1Now() {
   return SplitForcesPre1(SplitScreen(), SplitPre1SafeguardOn(std::getenv("BOTS_SPLIT_PRE1")));
