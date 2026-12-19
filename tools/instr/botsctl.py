@@ -10,6 +10,11 @@ The game must run with BOTS_INSTR=1 (control channel on 127.0.0.1:47100). For an
   botsctl.py run SCENARIO --out DIR         run a scenario, record the stream, write DIR/summary.json
   botsctl.py summary DIR                    print a run's summary again
 
+Player 2 (split screen): start the game with BOTS_INSTR_P2=1 BOTS_SPLIT_TEST=1; then `press A user=1`, `hold RT user=1`,
+`stick L 1 0 user=1`, `inspect pawn user=1` and `botsctl.py cmd --user 1 press A` act for player 2, and in a scenario a
+`p2 ` prefix does the same (`p2 press A`, `try p2 hold RT`). The status carries p0..p3 {health, weapon, clip, reserve, x y z,
+dead, pauser, viewport vx vy vw vh, and whichever money / score / downed properties exist}: `wait p1.health<=0`.
+
 Scenario files: one step per line, # comments. Steps the driver handles itself:
   sample SECS [shot_every=S] [name=NAME]    measure SECS seconds of play (see "Validity"); shots every S seconds
   dismiss [BTN] [timeout=S]                 while a dialog is up, press BTN (default B: cancel); state-driven
@@ -49,6 +54,17 @@ import threading
 import time
 
 BUCKET_MS = 0.5
+
+
+def expand_player(line, user=None):
+    """`p2 press A` -> `press A user=1` (also after `try `); `user` adds user=N to a plain command line."""
+    m = re.match(r"^(try\s+)?p([1-4])\s+(.*)$", line)
+    if m:
+        line = (m.group(1) or "") + m.group(3)
+        user = int(m.group(2)) - 1
+    if user is not None and user > 0 and not re.search(r"\buser=\d", line):
+        line += f" user={user}"
+    return line
 
 
 class Conn:
@@ -539,6 +555,7 @@ def main():
     p.add_argument("--connect-timeout", type=float, default=120)
     sub = p.add_subparsers(dest="mode", required=True)
     c = sub.add_parser("cmd")
+    c.add_argument("--user", type=int, default=None, help="local player (0 = player 1, 1 = split-screen player 2)")
     c.add_argument("text", nargs=argparse.REMAINDER)
     w = sub.add_parser("watch")
     w.add_argument("--hz", type=float, default=2)
@@ -557,7 +574,7 @@ def main():
 
     if a.mode == "cmd":
         conn = Conn(a.host, a.port, timeout=a.connect_timeout)
-        print(json.dumps(conn.cmd(" ".join(a.text)), indent=1))
+        print(json.dumps(conn.cmd(expand_player(" ".join(a.text), a.user)), indent=1))
         return 0
     if a.mode == "watch":
         conn = Conn(a.host, a.port, timeout=a.connect_timeout)
@@ -579,6 +596,7 @@ def main():
                 continue
             for k, v in variables.items():
                 line = line.replace("${" + k + "}", v)
+            line = expand_player(line)
             if line:
                 lines.append(line)
     return Run(a).run(lines)

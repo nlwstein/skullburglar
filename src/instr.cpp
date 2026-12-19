@@ -48,6 +48,7 @@
 // changes, loads, LoadChapter, presenter failures, hitches, builds in play, errors, macro ends, path progress,
 // human_input (keyboard / mouse events the channel didn't send), captures. docs: the project's instrumentation notes.
 #include "instr.h"
+#include "instr_user.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -415,8 +416,26 @@ struct Hotspot {
   std::vector<Near> nearest;  // the 4 nearest, nearest first (when one does nothing, try the next)
 };
 
+// One local player (a LocalPlayer in Engine.GamePlayers), for split screen: what each of them has and sees.
+struct PlayerSnap {
+  uint32_t user = 0;
+  int32_t controller_id = -1;
+  bool has_pawn = false, dead = false, pauser = false, cinematic = false;
+  float pos[3] = {};
+  int32_t yaw_raw = 0;
+  int32_t health = 0, health_max = 0, clip = -1, clip_max = -1, reserve = -1;
+  std::string pawn_class, weapon;
+  bool cam_ok = false, prompt_counterkill = false;
+  float cam[3] = {}, fov = 0;
+  int32_t cam_rot[3] = {};  // what this player sees: the camera's pose (a turret or vehicle moves it, not the pawn)
+  float view[4] = {};  // the viewport: origin x y and size x y, as fractions of the screen (LocalPlayer +0x68..+0x74)
+  // cash, score (the HUD's counters) and the pawn's downed/revive counters (pawn.DownCount ...).
+  std::vector<std::pair<std::string, double>> extra;
+};
+
 struct Snap {
   uint64_t at_us = 0;
+  std::vector<PlayerSnap> players;  // every local player, when more than one plays (split screen)
   std::string map, game_class;
   float world_time = 0;
   bool world_paused = false, cinematic = false, title = false, title_movie = false;
@@ -622,14 +641,104 @@ void ReadHotspot(Snap& s) {
   if (h.nearest.size() > 4) h.nearest.resize(4);
 }
 
-uint32_t LocalController() {
+uint32_t LocalPlayer(uint32_t user) {
   const uint32_t engine = U32(kGEngine);
   if (!Readable(engine)) return 0;
   const uint32_t players = PropObj(engine, "GamePlayers");
   const Field count = Prop(engine, "GamePlayers");
-  if (!players || !count.ok() || !U32(engine + count.offset + 4)) return 0;
-  const uint32_t lp = U32(players);
+  if (!players || !count.ok() || user >= U32(engine + count.offset + 4)) return 0;
+  const uint32_t lp = U32(players + 4 * user);
+  return Readable(lp) ? lp : 0;
+}
+
+// The local player's controller; user = index in Engine.GamePlayers (0 = player 1, 1 = the split-screen player 2).
+uint32_t LocalController(uint32_t user = 0) {
+  const uint32_t lp = LocalPlayer(user);
   return Readable(lp) ? PropObj(lp, "Actor") : 0;
+}
+
+// Per-player state for split screen: only filled while more than one local player plays.
+void ReadPlayers(Snap& s, uint32_t world_info) {
+  const uint32_t engine = U32(kGEngine);
+  const Field count = Readable(engine) ? Prop(engine, "GamePlayers") : Field{};
+  const uint32_t n = count.ok() ? std::min<uint32_t>(U32(engine + count.offset + 4), 4) : 0;
+  if (n < 2) return;
+  const uint32_t pauser = world_info ? PropObj(world_info, "Pauser") : 0;
+  // Confirmed on a real two-player run: cash and score are PRI.CashAmount (int) and PRI.Score (float); the HUD shows them
+  // through its jackpot counters (CurrentScore: hud_cash, hud_score, which lets a test compare what is drawn with what is
+  // held); the downed state is the pawn's DownCount / NeedsRevivedReminderCount / RespawnTimer.
+  static const char* kPawnExtra[] = {"DownCount", "MaxDownCount", "NeedsRevivedReminderCount", "RespawnTimer",
+                                     "MinimumHealthTime"};
+  for (uint32_t u = 0; u < n; ++u) {
+    const uint32_t lp = LocalPlayer(u), pc = LocalController(u);
+    if (!lp) continue;
+    PlayerSnap ps;
+    ps.user = u;
+    ps.controller_id = int32_t(U32(lp + 0x60));
+    for (int i = 0; i < 4; ++i) ps.view[i] = F32(lp + 0x68 + 4 * i);
+    if (pc) {
+      ps.dead = PropBool(pc, "DeathScreenActive");
+      ps.cinematic = PropBool(pc, "bCinematicMode");
+      // WorldInfo.Pauser is the pausing player's PlayerReplicationInfo (the rules doc: AddPauser), not the controller.
+      const uint32_t pri = PropObj(pc, "PlayerReplicationInfo");
+      ps.pauser = pauser && (pauser == pc || (pri && pauser == pri));
+      if (const uint32_t camera = PropObj(pc, "PlayerCamera")) {
+        if (const Field cache = Prop(camera, "CameraCache"); cache.ok()) {
+          const uint32_t pov = camera + cache.offset + 4;  // TCameraCache {float TimeStamp; TPOV POV}
+          for (int i = 0; i < 3; ++i) ps.cam[i] = F32(pov + 4 * i), ps.cam_rot[i] = int32_t(U32(pov + 12 + 4 * i));
+          ps.fov = F32(pov + 24);
+          ps.cam_ok = true;
+        }
+      }
+      if (const uint32_t hud = PropObj(pc, "myHUD")) {
+        float opacity = 0;
+        const uint32_t button = PropObj(hud, "CounterKillButton");
+        ps.prompt_counterkill = button && !PropBool(button, "bHidden") && PropFloat(button, "Opacity", opacity) && opacity > 0.05f;
+        float v = 0;  // CurrentScore is a float
+        if (const uint32_t c = PropObj(hud, "CashJackpotCounter"); c && PropFloat(c, "CurrentScore", v))
+          ps.extra.emplace_back("hud_cash", v);
+        if (const uint32_t c = PropObj(hud, "ScoreJackpotCounter"); c && PropFloat(c, "CurrentScore", v))
+          ps.extra.emplace_back("hud_score", v);
+      }
+      if (const uint32_t pri = PropObj(pc, "PlayerReplicationInfo")) {  // the game's own numbers (rules: cash is per player)
+        int32_t cash = 0;
+        float score = 0;
+        if (PropInt(pri, "CashAmount", cash)) ps.extra.emplace_back("cash", cash);
+        if (PropFloat(pri, "Score", score)) ps.extra.emplace_back("score", score);
+      }
+    }
+    if (const uint32_t pawn = pc ? PropObj(pc, "Pawn") : 0) {
+      ps.has_pawn = true;
+      ps.pawn_class = ClassName(pawn);
+      PropVec(pawn, "Location", ps.pos);
+      if (const Field r = Prop(pawn, "Rotation"); r.ok()) ps.yaw_raw = int32_t(U32(pawn + r.offset + 4));
+      PropInt(pawn, "Health", ps.health);
+      if (!PropInt(pawn, "HealthMax", ps.health_max)) PropInt(pawn, "MaxHealth", ps.health_max);
+      for (const char* name : kPawnExtra) {
+        float f = 0;
+        int32_t i = 0;
+        if (PropInt(pawn, name, i)) ps.extra.emplace_back(std::string("pawn.") + name, i);
+        else if (PropFloat(pawn, name, f)) ps.extra.emplace_back(std::string("pawn.") + name, f);
+      }
+      if (const uint32_t weapon = PropObj(pawn, "Weapon")) {
+        ps.weapon = ClassName(weapon);
+        const Field modes = Prop(weapon, "FireModeList");
+        const uint32_t mode = modes.ok() && U32(weapon + modes.offset + 4) ? U32(U32(weapon + modes.offset)) : 0;
+        if (Readable(mode) && PropInt(mode, "AmmoInClip", ps.clip)) {
+          PropInt(mode, "MaxAmmoInClip", ps.clip_max);
+          if (const uint32_t ammo_class = PropObj(mode, "AmmoType")) {
+            ps.reserve = 0;
+            uint32_t item = PropObj(PropObj(pawn, "InvManager"), "InventoryChain");
+            for (int k = 0; item && k < 64; ++k, item = PropObj(item, "Inventory")) {
+              int32_t amount = 0;
+              if (U32(item + 0x34) == ammo_class && PropInt(item, "CurrentAmount", amount)) ps.reserve += amount;
+            }
+          }
+        }
+      }
+    }
+    s.players.push_back(std::move(ps));
+  }
 }
 
 void Sample(Snap& s, bool enemies) {
@@ -720,6 +829,7 @@ void Sample(Snap& s, bool enemies) {
   }
   if (enemies && world_info) ReadEnemies(s, world_info, pawn);
   if (enemies && pawn) ReadHotspot(s);
+  ReadPlayers(s, world_info);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1381,7 +1491,14 @@ struct PadState {
   uint8_t out_trig[2] = {};
   uint64_t polls = 0;
 };
-PadState g_pad;
+// Two pads: [0] drives guest user 0 (and is merged with real pads), [1] only user 1, the split-screen player 2. The second
+// one exists only with BOTS_INSTR_P2=1 (and BOTS_SPLIT_TEST, which maps it to user 1). Commands pick it with `user=1`.
+PadState g_pads[2];
+PadState& g_pad = g_pads[0];
+bool P2Enabled() {
+  static const bool on = [] { const char* v = std::getenv("BOTS_INSTR_P2"); return v && *v && *v != '0'; }();
+  return on;
+}
 
 // Tunables for the steering (UE3 yaw and pitch: 65536 = 360 degrees).
 // The game's response is steep: about 3 deg/s at 0.3 deflection, 30 at 0.6, over 200 at full (and nothing under the
@@ -1484,20 +1601,22 @@ void Steer(PadState& p, uint64_t now, float out_stick[4]) {
 
 class InstrInputDriver final : public rex::input::InputDriver {
  public:
-  InstrInputDriver() : InputDriver(nullptr, 0) {}
+  explicit InstrInputDriver(uint32_t user = 0)
+      : InputDriver(nullptr, 0), user_(user), pad_(g_pads[user]),
+        device_(static_cast<rex::input::DeviceId>(user ? 0x494E5332u : 0x494E5354u)) {}  // 'INS2' / 'INST'
   X_STATUS Setup() override { return X_STATUS_SUCCESS; }
   void EnumerateDevices(std::vector<rex::input::DeviceInfo>& out) override {
     rex::input::DeviceInfo info;
-    info.id = kDevice;
-    info.name = "Instrumentation";
+    info.id = device_;
+    info.name = user_ ? kPad2Name : "Instrumentation";
     info.synthetic = true;
     out.push_back(info);
   }
   X_RESULT GetDeviceState(rex::input::DeviceId id, rex::input::X_INPUT_STATE* out) override {
-    if (id != kDevice) return X_ERROR_DEVICE_NOT_CONNECTED;
+    if (id != device_) return X_ERROR_DEVICE_NOT_CONNECTED;
     if (!out) return X_ERROR_SUCCESS;
     std::memset(out, 0, sizeof(*out));
-    auto& p = g_pad;
+    auto& p = pad_;
     std::lock_guard lock(p.m);
     const uint64_t now = NowUs();
     ++p.polls;
@@ -1564,7 +1683,7 @@ class InstrInputDriver final : public rex::input::InputDriver {
     return X_ERROR_SUCCESS;
   }
   X_RESULT GetDeviceCapabilities(rex::input::DeviceId id, uint32_t, rex::input::X_INPUT_CAPABILITIES* caps) override {
-    if (id != kDevice) return X_ERROR_DEVICE_NOT_CONNECTED;
+    if (id != device_) return X_ERROR_DEVICE_NOT_CONNECTED;
     if (caps) {
       std::memset(caps, 0, sizeof(*caps));
       caps->type = 0x01;
@@ -1578,14 +1697,17 @@ class InstrInputDriver final : public rex::input::InputDriver {
     return X_ERROR_SUCCESS;
   }
   X_RESULT SetDeviceVibration(rex::input::DeviceId id, rex::input::X_INPUT_VIBRATION*) override {
-    return id == kDevice ? X_ERROR_SUCCESS : X_ERROR_DEVICE_NOT_CONNECTED;
+    return id == device_ ? X_ERROR_SUCCESS : X_ERROR_DEVICE_NOT_CONNECTED;
   }
   X_RESULT GetDeviceKeystroke(rex::input::DeviceId id, uint32_t, rex::input::X_INPUT_KEYSTROKE*) override {
-    return id == kDevice ? X_ERROR_EMPTY : X_ERROR_DEVICE_NOT_CONNECTED;
+    return id == device_ ? X_ERROR_EMPTY : X_ERROR_DEVICE_NOT_CONNECTED;
   }
 
  private:
-  static constexpr auto kDevice = static_cast<rex::input::DeviceId>(0x494E5354);  // 'INST'
+  static constexpr const char* kPad2Name = "Script pad 2";  // as ScriptInputDriver::kPad2Name: SplitTestAssignment maps it to user 1
+  uint32_t user_;
+  PadState& pad_;
+  rex::input::DeviceId device_;
   uint64_t last_sig_ = 0;
   uint32_t packet_ = 0;
 };
@@ -1862,6 +1984,31 @@ std::string BuildStatus(bool window, std::map<std::string, std::string>* flat) {
   }
   j.Bool("dead", s.dead);
   j.End();
+  // Split screen: every local player (user 0 is "player" above), with what each of them has and sees.
+  if (!s.players.empty()) {
+    j.Obj("players").Int("count", int64_t(s.players.size()));
+    j.End();
+    for (const auto& pl : s.players) {
+      char key[8];
+      std::snprintf(key, sizeof(key), "p%u", pl.user);  // p0 = player 1 (the same as "player"), p1 = player 2, ...
+      j.Obj(key).Int("user", pl.user).Int("controller_id", pl.controller_id).Bool("present", pl.has_pawn).Bool("dead", pl.dead)
+          .Bool("pauser", pl.pauser).Bool("cinematic", pl.cinematic);
+      if (pl.has_pawn) {
+        j.Num("x", pl.pos[0], "%.1f").Num("y", pl.pos[1], "%.1f").Num("z", pl.pos[2], "%.1f");
+        j.Num("yaw", UnrealDeg(pl.yaw_raw), "%.1f").Int("health", pl.health).Int("health_max", pl.health_max);
+        j.Str("pawn", pl.pawn_class).Str("weapon", pl.weapon);
+        j.Int("clip", pl.clip).Int("clip_max", pl.clip_max).Int("reserve", pl.reserve);
+      }
+      j.Bool("counterkill_prompt", pl.prompt_counterkill);
+      if (pl.cam_ok) {
+        j.Num("cam_x", pl.cam[0], "%.1f").Num("cam_y", pl.cam[1], "%.1f").Num("cam_z", pl.cam[2], "%.1f");
+        j.Num("cam_yaw", UnrealDeg(pl.cam_rot[1]), "%.1f").Num("cam_pitch", UnrealDeg(pl.cam_rot[0]), "%.1f").Num("fov", pl.fov, "%.1f");
+      }
+      j.Num("vx", pl.view[0], "%.3f").Num("vy", pl.view[1], "%.3f").Num("vw", pl.view[2], "%.3f").Num("vh", pl.view[3], "%.3f");
+      for (const auto& [name, v] : pl.extra) j.Num(name.c_str(), v, "%g");
+      j.End();
+    }
+  }
   // The current objective (the HUD marker's target). dist / dz from the player, bearing from the camera's view.
   {
     const Objective& ob = s.objective;
@@ -2341,12 +2488,20 @@ std::string Macro(const std::vector<std::string>& a) {
   return Ok(Str("macro", kind));
 }
 
-std::string Handle(Client& c, const std::string& line) {
+std::string Handle(Client& c, const std::string& input) {
+  std::string line = input;
+  const int user_arg = TakeUser(line);
+  const uint32_t user = user_arg < 0 ? 0 : uint32_t(user_arg);
   const auto a = Split(line);
   if (a.empty()) return {};
   const std::string& cmd = a[0];
   const std::string rest = line.size() > cmd.size() ? Trim(line.substr(line.find(cmd) + cmd.size())) : "";
-  auto& p = g_pad;
+  const bool pad_cmd = cmd == "press" || cmd == "pad" || cmd == "hold" || cmd == "release" || cmd == "stick" ||
+                       cmd == "trigger";
+  if (user > 0 && pad_cmd && (user != 1 || !P2Enabled()))
+    return Fail("user=" + std::to_string(user) + " needs the game started with BOTS_INSTR_P2=1 and BOTS_SPLIT_TEST=1 (only user 1)");
+  if (user > 0 && cmd == "macro") return Fail("macros drive player 1 only");
+  auto& p = g_pads[pad_cmd && user == 1 ? 1 : 0];
   if (cmd == "status") return BuildStatus(false, nullptr);
   if (cmd == "keys") {
     std::map<std::string, std::string> flat;
@@ -2408,9 +2563,11 @@ std::string Handle(Client& c, const std::string& line) {
       p.trig[0] = p.trig[1] = 0;
       p.presses.clear();
       p.cv.notify_all();
-      EndMacro(p, "stopped");
-      p.fire_until = 0;
-      g.macro_active = false;
+      if (&p == &g_pad) {  // macros and firing belong to player 1's pad
+        EndMacro(p, "stopped");
+        p.fire_until = 0;
+        g.macro_active = false;
+      }
       return Ok();
     }
     // LT / RT are triggers (fully pulled while held), the rest buttons; "hold LT+A" mixes both.
@@ -2561,8 +2718,8 @@ std::string Handle(Client& c, const std::string& line) {
   }
   if (cmd == "inspect") {
     const std::string what = a.size() > 1 ? a[1] : "pawn", filter = a.size() > 2 ? a[2] : "";
-    std::string r = OnGameThread([what, filter] {
-      const uint32_t pc = LocalController();
+    std::string r = OnGameThread([what, filter, user] {
+      const uint32_t pc = LocalController(user);
       uint32_t o = 0;
       if (what == "pc") o = pc;
       else if (what == "pawn") o = PropObj(pc, "Pawn");
@@ -2811,7 +2968,11 @@ void Start(std::function<rex::system::IGraphicsSystem*()> graphics) {
               Cfg().world ? "on" : "off");
 }
 
-std::unique_ptr<rex::input::InputDriver> MakeInputDriver() { return std::make_unique<InstrInputDriver>(); }
+std::unique_ptr<rex::input::InputDriver> MakeInputDriver() { return std::make_unique<InstrInputDriver>(0); }
+std::unique_ptr<rex::input::InputDriver> MakePlayer2Driver() {
+  return P2Enabled() ? std::make_unique<InstrInputDriver>(1) : nullptr;
+}
+bool Player2Pad() { return P2Enabled(); }
 
 void GameTick(PPCContext& ctx, uint8_t* base) {
   if (!g_enabled) return;
