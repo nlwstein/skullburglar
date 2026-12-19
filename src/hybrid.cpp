@@ -625,6 +625,8 @@ extern "C" void sub_82BB3230(PPCContext& __restrict ctx, uint8_t* base) {
   if (TraceBudget() > 0)
     REXLOG_INFO("hybrid trace: family site {} views {} scene {:08X} published {}", site, count, scene,
                 g_state.published.load(std::memory_order_relaxed));
+  if (bots::N1ViewLogOn() && (!scene || !count) && bots::N1ViewLogGate(0x2000 + site, (scene ? 1 : 0) + count * 2))
+    REXLOG_INFO("viewlog: family site {} has no scene or views (scene {:08X}, views {})", site, scene, count);
   if (count && Readable(views)) {
     const uint32_t view = U32(base, views);
     if (Readable(view)) {
@@ -642,6 +644,14 @@ extern "C" void sub_82BB3230(PPCContext& __restrict ctx, uint8_t* base) {
           else
             cam.god_exposure = 0;
           g_state.published.store(seq, std::memory_order_release);
+          if (bots::N1ViewLogOn()) {  // BOTS_N1_VIEWLOG: one line per view family (a second in the same frame shows as a second rect)
+            const uint64_t rect_key = (uint64_t(uint32_t(cam.rect[0])) << 48) ^ (uint64_t(uint32_t(cam.rect[1])) << 32) ^
+                                      (uint64_t(uint32_t(cam.rect[2])) << 16) ^ uint64_t(uint32_t(cam.rect[3]));
+            if (bots::N1ViewLogGate(0x1000 ^ rect_key, count * 31 + site))
+              REXLOG_INFO("viewlog: family seq {} site {} views {} rect {:.0f},{:.0f} {:.0f}x{:.0f} loc ({:.0f}, {:.0f}, {:.0f}) time {:.2f}",
+                          seq, site, count, cam.rect[0], cam.rect[1], cam.rect[2], cam.rect[3], cam.location[0],
+                          cam.location[1], cam.location[2], cam.time);
+          }
           if (g_log_camera.exchange(false) || (g_camera_every > 0 && seq % uint32_t(g_camera_every) == 0))
             REXLOG_INFO("hybrid: camera {}", CameraJson(cam));
           {
