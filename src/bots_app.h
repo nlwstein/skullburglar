@@ -13,8 +13,10 @@
 #include <string_view>
 #include <cstring>
 #include <ctime>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <functional>
 #include <optional>
 #include <thread>
@@ -55,10 +57,12 @@
 #include <rex/ui/overlay/achievement_notification.h>
 #include <rex/ui/vulkan/presenter.h>
 #include <rex/runtime.h>
+#include <rex/filesystem/read_filter.h>
 
 #include "app_quit.h"
 #include "mnk_input.h"
 #include "coop.h"
+#include "coop_text.h"
 #include "widescreen.h"
 #include "hybrid_state.h"
 #include "renderer_choice.h"
@@ -79,6 +83,8 @@
 #include "setup/setup_dialog.h"
 #include "fps_counter.h"
 #include "lan_search_dialog.h"
+#include "menu_notice.h"
+#include "address_box.h"
 #include "shader_progress.h"
 
 #if defined(_WIN32)
@@ -281,6 +287,7 @@ class BotsApp : public rex::ReXApp {
     paths.config_path = bots::LongPath(paths.config_path);
     if (!fs::exists(paths.config_path, ec)) paths.config_path = paths.user_data_root / "bots.toml";
     config_path_ = paths.config_path;
+    bots::address_box::SetConfigPath(config_path_);
     bots::setup::MigrateOldDefaults(config_path_);  // before the SDK reads the file (B-360)
     UseBundleLogDir();
     game_root_given_ = !paths.game_data_root.empty();
@@ -631,6 +638,9 @@ class BotsApp : public rex::ReXApp {
                            : nullptr;
         });
     if (rex::cvar::Query<bool>("fps_counter")) new FpsCounterDialog(drawer);  // B-279; lives for the whole run
+    const char* skip_dialogs = std::getenv("BOTS_TEST_NO_COOP_DIALOGS");  // test aid: which overlay keeps the presenter in UI painting
+    if (!skip_dialogs || *skip_dialogs != '1') new bots::address_box::AddressDialog(drawer);  // "Join by address..." on Play Game (address_box.h)
+    if (!skip_dialogs || *skip_dialogs != '1') new bots::notice::NoticeDialog(drawer);  // short notices over the game's menus (menu_notice.h)
     new bots::lan_search::SearchHintDialog(drawer);  // the Join COOP list's "Searching..." / "No games found" (draws nothing otherwise)
   }
 
@@ -825,11 +835,38 @@ class BotsApp : public rex::ReXApp {
     return !bots::setup::UpdateSwapInProgress();
   }
 
+  // Plain words for the game's co-op and Xbox wording (coop_text.h): the game's text files are served reworded, from
+  // memory, while the files on disk stay as they are. BOTS_COOP_TEXT=0 serves them untouched.
+  static void InstallCoopText() {
+    if (const char* v = std::getenv("BOTS_COOP_TEXT"); v && v[0] == '0') {
+      REXLOG_INFO("coop text: off (BOTS_COOP_TEXT=0)");
+      return;
+    }
+    rex::filesystem::SetReadFilter([](const std::filesystem::path& path) -> rex::filesystem::FileContents {
+      std::string name = bots::PathUtf8(path.filename());
+      for (char& c : name) c = char(std::toupper(uint8_t(c)));
+      if (name.rfind("COALESCED.", 0) != 0) return nullptr;
+      const std::string lang = name.substr(10);
+      if (lang != "INT" && lang != "DEU" && lang != "FRA") return nullptr;
+      std::ifstream in(path, std::ios::binary);
+      const std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      const auto result = bots::coop_text::Apply(lang, data);
+      if (!result) {
+        REXLOG_WARN("coop text: {} is not the layout we know, served as it is", name);
+        return nullptr;
+      }
+      bots::coop_text::g_swallow_dirty_disc = 1;
+      REXLOG_INFO("coop text: {}: {} wordings changed, {} not found", name, result->applied, result->missing);
+      return std::make_shared<const std::vector<uint8_t>>(result->data);
+    });
+  }
+
   void OnPreSetup(rex::RuntimeConfig& config) override {
     // The Gyro preset switch is On when the launcher saved the previous sensitivities (for "summary: input:").
     bots::diag::SetGyroPresetSaved(!bots::setup::ConfigString(config_path_, bots::setup::gyro::kSavedMouseKey).empty() &&
                                    !bots::setup::ConfigString(config_path_, bots::setup::gyro::kSavedAimKey).empty());
     bots::ApplyCoopDefaults();  // --coop: before the window, input and profile read their cvars
+    InstallCoopText();
     // The menus' Quit option (game_hooks.cpp) runs on a guest thread. Quit the way closing the window does
     // (ReXApp::OnClosing terminates the title and exits); QuitFromUIThread alone leaves the guest threads running.
     bots::SetQuitHandler([this] {

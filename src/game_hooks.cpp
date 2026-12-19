@@ -8,6 +8,9 @@
 // EX_IntConstByte 0x2C <byte>.
 #include "lan_gather.h"
 #include "lan_search_dialog.h"
+#include "menu_notice.h"
+#include "address_box.h"
+#include "coop_text.h"
 #include "path_utf8.h"
 #include <cstdint>
 #include <cstdio>
@@ -321,6 +324,7 @@ extern "C" void sub_82BE8048(PPCContext& __restrict ctx, uint8_t* base) {
 
 namespace split_screen {
 extern bool running_ours;
+uint32_t Player(uint8_t* base, uint32_t index);
 // The thread that runs the HUD tick (Tick below): the game thread. XInputGetState is also polled from other threads
 // (the loading screen's), where nothing may run script or console commands: a join made during a load ran
 // DebugCreatePlayer and ServerRequestBuddyCharacter from the loading thread, which then blocked while the game thread
@@ -897,6 +901,7 @@ struct Names {
   uint32_t option = 0, toggle = 0, slider = 0, image = 0, left = 0, right = 0, main_menu = 0, quit = 0, title = 0, label = 0, online_message = 0;
   uint32_t easel = 0, music_player = 0, conveyer = 0, loadout = 0, driving_vehicle = 0, ai_driving_vehicle = 0;
   uint32_t dialog = 0, button_bar = 0;  // C1UIScene_DialogWindow, ButtonBarScene
+  uint32_t back_key = 0;                // the key name XboxTypeS_B (optional: the pad B the UI takes as Back)
 };
 
 const Names* GetNames(uint8_t* base) {
@@ -920,7 +925,8 @@ const Names* GetNames(uint8_t* base) {
                                                       {"C1DrivingVehicleBase", &n.driving_vehicle},
                                                       {"C1AIDrivingVehicle", &n.ai_driving_vehicle},
                                                       {"C1UIScene_DialogWindow", &n.dialog},
-                                                      {"ButtonBarScene", &n.button_bar}};
+                                                      {"ButtonBarScene", &n.button_bar},
+                                                      {"XboxTypeS_B", &n.back_key}};
   for (uint32_t i = 0; i < count; ++i) {
     const uint32_t entry = LoadU32(base, names + 4 * i);
     if (!Readable(entry)) continue;
@@ -929,7 +935,7 @@ const Names* GetNames(uint8_t* base) {
       if (!*index && !std::strcmp(name, text)) *index = i;
   }
   for (const auto& [text, index] : wanted)
-    if (!*index) return nullptr;
+    if (!*index && index != &n.back_key) return nullptr;
   ready = true;
   REXLOG_INFO("menu pointer: names option {:#x} toggle {:#x} slider {:#x} Left {:#x} Right {:#x}", n.option, n.toggle,
               n.slider, n.left, n.right);
@@ -1779,6 +1785,8 @@ constexpr uint16_t kStart = 0x0010, kA = 0x1000, kB = 0x2000;  // XINPUT_GAMEPAD
 
 std::atomic<uint32_t> option{0};    // the Quit widget on the live main menu, or 0
 std::atomic<bool> focused{false};  // it has focus (updated per frame)
+std::atomic<bool> address_focused{false};       // the "Join by address..." row has focus (coop_menu, per frame)
+std::atomic<bool> address_open_request{false};  // a controller A press on it (FilterPad), for coop_menu to act on
 
 void StoreU32(uint8_t* base, uint32_t address, uint32_t v) {
   v = __builtin_bswap32(v);
@@ -2020,12 +2028,31 @@ void FilterPad(uint8_t* base, uint32_t state) {
   // screen. (Tracking just the mask let the START that opened the main menu from the press-start screen, where only B
   // was watched, count as a fresh press if the menu opened with Quit in focus.)
   static std::atomic<uint16_t> held{0xFFFF};
+  static uint16_t suppress = 0;  // buttons held while the address box was open: hidden until let go
   uint8_t* s = Raw(base, state);
   const uint16_t buttons = uint16_t(s[4] << 8 | s[5]);
   const uint16_t was = held.exchange(buttons);
-  const uint16_t mask = focused ? (kA | kStart) : title::active ? kB : 0;
+  // The "Join by address..." box (address_box.h) takes the whole pad while it is open: every button and stick is
+  // hidden from the game, and the button presses go to the box's keypad.
+  if (bots::address_box::g_is_open) {
+    bots::address_box::PadEdge(buttons & ~was);
+    suppress = buttons;
+  }
+  if (bots::address_box::g_is_open || suppress) {
+    suppress &= buttons;
+    uint16_t hide = bots::address_box::g_is_open ? uint16_t(0xFFFF) : suppress;
+    const uint16_t rest = buttons & ~hide;
+    s[4] = uint8_t(rest >> 8), s[5] = uint8_t(rest);
+    if (bots::address_box::g_is_open) {
+      s[6] = s[7] = 0;                               // triggers
+      for (int i = 8; i < 16; ++i) s[i] = 0;         // sticks
+    }
+    return;
+  }
+  if (address_focused && (buttons & kA & ~was)) address_open_request = true;
+  const uint16_t mask = address_focused ? kA : focused ? (kA | kStart) : title::active ? kB : 0;
   if (!mask) return;
-  if (buttons & mask & ~was) {
+  if (!address_focused && (buttons & mask & ~was)) {
     REXLOG_INFO("{}: Quit chosen (controller)", focused ? "main menu" : "press start");
     bots::RequestQuit();
   }
@@ -2033,6 +2060,257 @@ void FilterPad(uint8_t* base, uint32_t state) {
   s[4] = uint8_t(rest >> 8), s[5] = uint8_t(rest);
 }
 
+
+// Co-op menus (docs: the co-op menu plan). Levers on the live front-end scenes, each behind its own switch (set it to 0
+// to turn that lever off): BOTS_COOP_HIDE_LB (the main menu's Leaderboard row), BOTS_COOP_SKIP (the Online Game and
+// Find Game pages), BOTS_COOP_ADDRESS (the "Join by address..." row on Play Game). The reworded text is coop_text.h.
+namespace coop_menu {
+using menu_pointer::EnvOn;
+using menu_pointer::LoadF32;
+
+std::string NameStr(uint8_t* base, uint32_t object) { return menu_pointer::SceneName(base, object); }
+
+// Links `from` so that Down goes to `to_down` and `to_down`'s Up comes back, both target sets (targets, forced targets).
+void Relink(uint8_t* base, uint32_t from, uint32_t to_up, uint32_t to_down) {
+  for (const uint32_t set : {kNavigation, kNavigation + 0x10}) {
+    StoreU32(base, from + set + 4 * kDown, to_down);
+    StoreU32(base, to_down + set + 4 * kUp, to_up);
+  }
+}
+
+// Moves a widget up: its Position by `pitch` for the next layout, and its laid-out bounds (and its children's) by `shown`
+// pixels, since those are cached and the row would otherwise draw where it was until the menu is laid out again.
+void MoveUp(uint8_t* base, uint32_t widget, float pitch, float shown) {
+  StoreF32(base, widget + kPosition + 4, LoadF32(base, widget + kPosition + 4) - pitch);
+  StoreF32(base, widget + 0x208, LoadF32(base, widget + 0x208) - shown);
+  StoreF32(base, widget + 0x210, LoadF32(base, widget + 0x210) - shown);
+  const uint32_t kids = LoadU32(base, widget + 0x60);
+  const int32_t count = int32_t(LoadU32(base, widget + 0x64));
+  for (int32_t q = 0; menu_pointer::Readable(kids) && q < count && q < 32; ++q)
+    if (const uint32_t c = LoadU32(base, kids + 4 * q); menu_pointer::Readable(c)) {
+      StoreF32(base, c + 0x208, LoadF32(base, c + 0x208) - shown);
+      StoreF32(base, c + 0x210, LoadF32(base, c + 0x210) - shown);
+    }
+}
+
+// The main menu's Leaderboard row is Xbox LIVE only and always empty here: hide it, close the gap (the rows below move up
+// one pitch, our Quit row too), and take it out of the Up / Down wrap-around.
+void HideLeaderboard(uint8_t* base, uint32_t scene) {
+  const uint32_t options = LoadU32(base, scene + kMenuOptions);
+  const int32_t count = int32_t(LoadU32(base, scene + kMenuOptions + 4));
+  if (!menu_pointer::Readable(options) || count < 3 || count > 16) return;
+  for (int32_t i = 1; i + 1 < count; ++i) {
+    const uint32_t o = LoadU32(base, options + 4 * i);
+    if (!menu_pointer::Readable(o) || std::string(menu_pointer::NameOf(base, LoadU32(base, o + 0x174))) != "Leaderboard") continue;
+    if (LoadU32(base, o + 0x5C) & 0x80000000u) return;  // already hidden
+    const uint32_t prev = LoadU32(base, options + 4 * (i - 1)), next = LoadU32(base, options + 4 * (i + 1));
+    if (!menu_pointer::Readable(prev) || !menu_pointer::Readable(next)) return;
+    const float pitch = LoadF32(base, o + kPosition + 4) - LoadF32(base, prev + kPosition + 4);
+    const float shown = LoadF32(base, o + 0x208) - LoadF32(base, prev + 0x208);  // the same step in laid-out pixels
+    StoreU32(base, o + 0x5C, LoadU32(base, o + 0x5C) | 0x80000000u);  // bHidden
+    Relink(base, prev, prev, next);
+    for (int32_t j = i + 1; j < count; ++j)
+      if (const uint32_t r = LoadU32(base, options + 4 * j); menu_pointer::Readable(r)) MoveUp(base, r, pitch, shown);
+    if (option && IsChild(base, scene, option)) MoveUp(base, option, pitch, shown);  // our Quit row is not in MenuOptions
+    REXLOG_INFO("coop menus: Leaderboard hidden on the main menu (pitch {:.1f})", pitch);
+    return;
+  }
+}
+
+// The "Join by address..." row on Play Game: a copy of the menu's last row, added below it like the main menu's Quit. A
+// press (pad A in FilterPad, Enter or a click through TakeEnter) opens the box (address_box.h).
+uint32_t address_row = 0;
+constexpr double kSteadySeconds = 1.0;
+
+uint32_t AddAddressRow(PPCContext& ctx, uint8_t* base, const menu_pointer::Names& n, uint32_t scene, uint32_t existing) {
+  const uint32_t options = LoadU32(base, scene + kMenuOptions);
+  int32_t count = int32_t(LoadU32(base, scene + kMenuOptions + 4));
+  // Our own row may already be the list's last entry (put back after the page was rebuilt): the game's last row is before it.
+  while (count > 2 && existing && Readable(options) && LoadU32(base, options + 4 * (count - 1)) == existing) --count;
+  if (!Readable(options) || count < 2 || count > 16) return 0;
+  const uint32_t first = LoadU32(base, options), prev = LoadU32(base, options + 4 * (count - 2)),
+                 last = LoadU32(base, options + 4 * (count - 1));
+  if (!Readable(first) || !Readable(prev) || !Readable(last)) return 0;
+  // The game takes the row out of the page's children when the page comes back from the next one, but the object lives
+  // on: creating another with the same name replaced it half built and crashed. Put the same one back.
+  const bool again = existing && Readable(existing) && LoadU32(base, existing + 0x2C) == n.quit &&
+                     LoadU32(base, existing + 0x34) == LoadU32(base, last + 0x34);
+  uint32_t widget = existing;
+  if (!again) {
+    ctx.r3.u64 = scene;
+    ctx.r4.u64 = scene;
+    ctx.r5.u64 = LoadU32(base, last + 0x34);
+    ctx.r6.u64 = last;
+    ctx.r7.u64 = uint64_t(n.quit) << 32;
+    sub_82853F50(ctx, base);
+    widget = ctx.r3.u32;
+    if (!Readable(widget)) return 0;
+    StoreU32(base, widget + 0x174, n.quit);  // WidgetTag
+    StoreU32(base, widget + 0x178, 0);
+    StoreU32(base, widget + kFlags, LoadU32(base, widget + kFlags) & ~kAutoLocalise);
+    const float top = LoadF32(base, last + kPosition + 4);
+    StoreF32(base, widget + kPosition + 4, top + (top - LoadF32(base, prev + kPosition + 4)));
+  }
+  for (const uint32_t set : {kNavigation, kNavigation + 0x10}) {
+    StoreU32(base, widget + set + 4 * kUp, last);
+    StoreU32(base, widget + set + 4 * kDown, first);
+    StoreU32(base, last + set + 4 * kDown, widget);
+    StoreU32(base, first + set + 4 * kUp, widget);
+  }
+  ctx.r3.u64 = scene;
+  ctx.r4.u64 = widget;
+  ctx.r5.s64 = -1;
+  ctx.r6.u64 = 0;
+  rex::runtime::ResolveIndirectFunction(LoadU32(base, LoadU32(base, scene) + 0x130))(ctx, base);
+  // The page keeps its focus only on a row in its MenuOptions list (a focus outside it was put back on another row a second
+  // later), so the row goes into that list too, in the array's spare room.
+  {
+    const int32_t n_now = int32_t(LoadU32(base, scene + kMenuOptions + 4)), room = int32_t(LoadU32(base, scene + kMenuOptions + 8));
+    const uint32_t data = LoadU32(base, scene + kMenuOptions);
+    bool listed = false;
+    for (int32_t i = 0; i < n_now && Readable(data); ++i) listed |= LoadU32(base, data + 4 * i) == widget;
+    if (!listed && n_now < room && Readable(data)) {
+      StoreU32(base, data + 4 * n_now, widget);
+      StoreU32(base, scene + kMenuOptions + 4, uint32_t(n_now + 1));
+    }
+  }
+  const uint32_t language = rex::cvar::Query<uint32_t>("user_language");
+  const char* text = bots::coop_text::AddressRowLabel(language == 3 ? "DEU" : language == 4 ? "FRA" : "INT");
+  if (!again) SetLabel(ctx, base, LoadU32(base, widget + kMyJitter), text);
+  REXLOG_INFO("play game: {} \"Join by address...\" ({:08X}, below {:08X}; options {} of {})", again ? "put back" : "added",
+              widget, last, count, int32_t(LoadU32(base, scene + kMenuOptions + 8)));
+  return widget;
+}
+
+void AddressRow(PPCContext& ctx, uint8_t* base, const std::vector<uint32_t>& scenes) {
+  static uint32_t failed_scene = 0, old_row = 0, old_scene = 0, row_scene = 0;
+  // Back from the next page rebuilds this one, and a row added while it did crashed the game (a read at guest 0x38):
+  // wait until the page has stood unchanged for half a second.
+  static uint32_t steady_scene = 0;
+  static std::chrono::steady_clock::time_point steady_since;
+  const menu_pointer::Names* n = menu_pointer::GetNames(base);
+  uint32_t focus = 0, scene = 0;
+  if (n && !scenes.empty()) scene = menu_pointer::MenuScene(base, *n, focus);
+  // The page must be the top one: a page opened over it (Difficulty) leaves it in the list, and MenuScene can still name it.
+  uint32_t top = 0;
+  for (size_t i = scenes.size(); n && i-- > 0 && !top;)
+    if (!menu_pointer::IsA(base, scenes[i], n->button_bar)) top = scenes[i];
+  const bool story = scene && scene == top && NameStr(base, scene) == "StoryMode_Menu" && !split_screen::Player(base, 1);
+  if (!story || scene != steady_scene) steady_scene = story ? scene : 0, steady_since = std::chrono::steady_clock::now();
+  if (!story) {
+    address_focused = false;
+    if (address_row) old_row = address_row, old_scene = row_scene;
+    address_row = 0;
+    // The page itself is gone (not just covered by the next one): forget the row.
+    if (old_scene && std::find(scenes.begin(), scenes.end(), old_scene) == scenes.end()) old_row = old_scene = 0;
+    failed_scene = 0;
+    return;
+  }
+  const double steady = std::chrono::duration<double>(std::chrono::steady_clock::now() - steady_since).count();
+  if (!address_row || !IsChild(base, scene, address_row)) {
+    if (address_row) steady_since = std::chrono::steady_clock::now();  // the game just rebuilt the page: let it finish
+    if (address_row) old_row = address_row, old_scene = row_scene;
+    address_row = 0;
+    address_focused = false;
+    if (steady < kSteadySeconds || failed_scene == scene) return;
+    address_row = AddAddressRow(ctx, base, *n, scene, old_scene == scene ? old_row : 0);
+    row_scene = scene;
+    if (!address_row) failed_scene = scene;
+    return;
+  }
+  static uint32_t last_focus = 0;
+  if (focus != last_focus && getenv("BOTS_TEST_FOCUS_TRACE")) REXLOG_INFO("play game: focus {:08X} -> {:08X}", last_focus, focus);
+  last_focus = focus;
+  const bool has_focus = focus == address_row && !bots::address_box::g_is_open;
+  if (has_focus != address_focused)
+    REXLOG_INFO("play game: \"Join by address...\" {} focus (focus now {:08X})", has_focus ? "has" : "lost", focus);
+  address_focused = has_focus;
+  if (address_open_request.exchange(false) && address_focused) bots::address_box::Open();
+}
+
+// Enter / click on the row, taken before the game sees it.
+void TakeAddressEnter(uint8_t* base, std::vector<bool>& enter) {
+  if (enter.empty()) return;
+  if (bots::address_box::g_is_open || bots::address_box::g_want_open) {
+    enter.clear();  // the box has the keyboard
+    return;
+  }
+  const menu_pointer::Names* n = menu_pointer::GetNames(base);
+  uint32_t focus = 0;
+  if (!n || !address_row || !menu_pointer::MenuScene(base, *n, focus) || focus != address_row) return;
+  if (std::find(enter.begin(), enter.end(), true) != enter.end()) {
+    REXLOG_INFO("play game: Join by address chosen");
+    bots::address_box::Open();
+  }
+  enter.clear();
+}
+
+// Pages the co-op flow does not need on a PC: "Xbox LIVE GAME" (Invite Only / Friends Only / Open Game: the port makes every
+// game a LAN game, so all three do the same) while hosting, and "Find Game" (two "Any" filters) while joining. Each is
+// passed by pressing A for the player once the page is ready, and passed back over the same way: arriving at it again
+// from the page after it (the player pressed Back) presses B, so Back works in one press as everywhere else.
+struct SkipPage {
+  const char* scene;
+  bool advanced = false;  // A was pressed here
+  bool covered = false;   // a later page has been on top since
+  uint32_t frames = 0;    // frames it has been the top page, in its current state
+};
+
+void SkipPages(PPCContext& ctx, uint8_t* base, uint32_t vp, const std::vector<uint32_t>& scenes) {
+  static std::map<uint32_t, SkipPage> pages;  // by scene object
+  static uint32_t last_top = 0;
+  constexpr uint32_t kReadyFrames = 6;  // the page takes focus on its first frames; pressing earlier does nothing
+  uint32_t top = 0;
+  for (size_t i = scenes.size(); i-- > 0;) {
+    if (!menu_pointer::IsA(base, scenes[i], menu_pointer::GetNames(base)->button_bar)) {
+      top = scenes[i];
+      break;
+    }
+  }
+  for (auto it = pages.begin(); it != pages.end();) {  // a page that is gone is forgotten
+    if (std::find(scenes.begin(), scenes.end(), it->first) == scenes.end()) it = pages.erase(it);
+    else ++it;
+  }
+  for (const uint32_t sc : scenes) {
+    const std::string name = NameStr(base, sc);
+    if (name != "FE_JoinCOOP" && name != "FE_Menu_OnlineSettings") continue;
+    if (!pages.count(sc)) pages[sc] = SkipPage{name == "FE_JoinCOOP" ? "FE_JoinCOOP" : "FE_Menu_OnlineSettings"};
+    if (sc != top && pages[sc].advanced) pages[sc].covered = true;
+  }
+  if (top != last_top) {
+    last_top = top;
+    if (auto it = pages.find(top); it != pages.end()) it->second.frames = 0;
+  }
+  const auto it = pages.find(top);
+  if (it == pages.end()) return;
+  SkipPage& page = it->second;
+  ++page.frames;
+  // Only the first player's front end: with a second local player (split-screen) the press would go to the wrong one.
+  if (split_screen::Player(base, 1)) return;
+  if (!page.advanced && page.frames == kReadyFrames) {
+    page.advanced = true;
+    REXLOG_INFO("coop menus: skipping {}", page.scene);
+    InputKey(ctx, base, vp, 0, kKeyEnter, 0, 1.0f, false);
+    InputKey(ctx, base, vp, 0, kKeyEnter, 1, 1.0f, false);
+  } else if (page.advanced && page.covered && page.frames == kReadyFrames / 2) {
+    page.covered = false;
+    REXLOG_INFO("coop menus: going back over {}", page.scene);
+    if (const uint32_t key = menu_pointer::GetNames(base)->back_key) menu_pointer::Tap(ctx, base, vp, key);
+  }
+}
+
+void Tick(PPCContext& ctx, uint8_t* base, uint32_t vp, std::vector<bool>& enter) {
+  static const bool hide_lb = EnvOn("BOTS_COOP_HIDE_LB"), skip = EnvOn("BOTS_COOP_SKIP");
+  const menu_pointer::Names* n = menu_pointer::GetNames(base);
+  if (!n) return;
+  const std::vector<uint32_t> scenes = menu_pointer::ActiveScenes(base);
+  for (const uint32_t sc : scenes)
+    if (hide_lb && NameStr(base, sc) == "FE_Menu_MainAttract") HideLeaderboard(base, sc);
+  if (skip) SkipPages(ctx, base, vp, scenes);
+  if (EnvOn("BOTS_COOP_ADDRESS")) AddressRow(ctx, base, scenes);
+  (void)enter;
+}
+}  // namespace coop_menu
 }  // namespace quit_option
 
 }  // namespace
@@ -3612,6 +3890,8 @@ extern "C" void sub_82BC86F0(PPCContext& __restrict ctx, uint8_t* base) {
     static std::vector<bool> enter, enter_mouse;
     kbm->TakeEnterEvents(enter, &enter_mouse);
     menu_pointer::Tick(ctx, base, *kbm, vp, dt, enter, enter_mouse);
+    quit_option::coop_menu::Tick(ctx, base, vp, enter);
+    quit_option::coop_menu::TakeAddressEnter(base, enter);
     quit_option::TakeEnter(base, enter);
     if (menu_pointer::probe::on && !enter.empty()) {
       for (const bool down : enter) {
@@ -3675,6 +3955,15 @@ extern "C" void sub_827CF678(PPCContext& __restrict ctx, uint8_t* base) {
 // UOnlineSubsystemLive's create completion, sub_82BF2AD8(this, ?, result, ?): a nonzero incoming result, the LAN
 // beacon start (sub_82BE76B0, only when GameSettings bShouldAdvertise) failing, or bIsListPlay (E_NOTIMPL).
 extern "C" void __imp__sub_82BF2AD8(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_8332C1D0(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_8332C1D0(PPCContext& __restrict ctx, uint8_t* base) {  // "Disc Read Error" (XamShowDirtyDiscErrorUI)
+  if (std::getenv("BOTS_TEST_DIRTY_STACK")) debug::LogGuestStack(ctx, base, "dirty disc");
+  if (bots::coop_text::g_swallow_dirty_disc.exchange(0)) {
+    REXLOG_INFO("coop text: the game's check of the reworded text file answered with a disc error; not shown");
+    return;
+  }
+  __imp__sub_8332C1D0(ctx, base);
+}
 extern "C" void __imp__sub_82BE76B0(PPCContext& __restrict ctx, uint8_t* base);
 
 extern "C" void sub_82BF2AD8(PPCContext& __restrict ctx, uint8_t* base) {
@@ -3692,7 +3981,19 @@ extern "C" void sub_82BF2AD8(PPCContext& __restrict ctx, uint8_t* base) {
 
 extern "C" void sub_82BE76B0(PPCContext& __restrict ctx, uint8_t* base) {
   __imp__sub_82BE76B0(ctx, base);
-  if (ctx.r3.u32) REXLOG_ERROR("online: LAN beacon start failed, result {:08X} (session create fails)", ctx.r3.u32);
+  // BOTS_COOP_FAILHOST=1 (test only): act as if the beacon could not start.
+  static const bool fake_failure = std::getenv("BOTS_COOP_FAILHOST") != nullptr;
+  if (fake_failure && !ctx.r3.u32) ctx.r3.u32 = 3;
+  if (!ctx.r3.u32) return;
+  REXLOG_ERROR("online: LAN beacon start failed, result {:08X} (session create fails)", ctx.r3.u32);
+  // The game takes that as "the session could not be created" and does nothing about it: New Story, or a co-op host's
+  // launch, froze on an empty screen with no way out. Carry on without the beacon instead (nobody can find this game, which
+  // is all the beacon is for) and say so. BOTS_COOP_HOSTFAIL=0 restores the old behavior.
+  static const bool carry_on = menu_pointer::EnvOn("BOTS_COOP_HOSTFAIL");
+  if (!carry_on) return;
+  ctx.r3.u32 = 0;
+  bots::notice::Show("Co-op hosting is not available: the game could not open its network port. Starting without it, "
+                     "so other players cannot join this game.");
 }
 
 extern "C" void sub_827DA828(PPCContext& __restrict ctx, uint8_t* base) {
