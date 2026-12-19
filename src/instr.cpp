@@ -2042,7 +2042,8 @@ std::string BuildStatus(bool window, std::map<std::string, std::string>* flat) {
         j.Num("cam_yaw", UnrealDeg(pl.cam_rot[1]), "%.1f").Num("cam_pitch", UnrealDeg(pl.cam_rot[0]), "%.1f").Num("fov", pl.fov, "%.1f");
       }
       j.Num("vx", pl.view[0], "%.3f").Num("vy", pl.view[1], "%.3f").Num("vw", pl.view[2], "%.3f").Num("vh", pl.view[3], "%.3f");
-      for (const auto& [name, v] : pl.extra) j.Num(name.c_str(), v, "%g");
+      for (const auto& [name, v] : pl.extra)
+        j.Num(name.c_str(), v, name.size() > 5 && name.compare(name.size() - 5, 5, "_addr") == 0 ? "%.0f" : "%g");
       j.End();
     }
   }
