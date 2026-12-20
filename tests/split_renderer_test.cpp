@@ -10,11 +10,11 @@ static int failures = 0;
 
 int main() {
   using namespace bots;
-  // The safeguard is on unless BOTS_SPLIT_PRE1 is exactly "0".
-  CHECK(SplitPre1SafeguardOn(nullptr));
-  CHECK(SplitPre1SafeguardOn(""));
+  // The safeguard is off unless BOTS_SPLIT_PRE1 is exactly "1".
+  CHECK(!SplitPre1SafeguardOn(nullptr));
+  CHECK(!SplitPre1SafeguardOn(""));
   CHECK(SplitPre1SafeguardOn("1"));
-  CHECK(SplitPre1SafeguardOn("off"));
+  CHECK(!SplitPre1SafeguardOn("on"));
   CHECK(!SplitPre1SafeguardOn("0"));
 
   // Split-screen forces pre-1.0 only when it is on and the safeguard is on.
@@ -35,8 +35,11 @@ int main() {
   CHECK(!ChooseN1(true, true, "new", true));
   CHECK(!ChooseN1(true, true, "", true));
   CHECK(!ChooseN1(true, true, "pre1", true));
-  // The safeguard lifted: the setting decides again.
-  CHECK(ChooseN1(true, true, "new", SplitForcesPre1(true, SplitPre1SafeguardOn("0"))));
+  // The safeguard off (the default): the setting decides, split-screen or not.
+  CHECK(ChooseN1(true, true, "new", SplitForcesPre1(true, SplitPre1SafeguardOn(nullptr))));
+  CHECK(!ChooseN1(true, true, "pre1", SplitForcesPre1(true, SplitPre1SafeguardOn(nullptr))));
+  // BOTS_SPLIT_PRE1=1: pre-1.0 again.
+  CHECK(!ChooseN1(true, true, "new", SplitForcesPre1(true, SplitPre1SafeguardOn("1"))));
 
   // The notice: one line, the agreed wording.
   CHECK(std::strchr(kSplitScreenRendererNotice, '\n') == nullptr);
