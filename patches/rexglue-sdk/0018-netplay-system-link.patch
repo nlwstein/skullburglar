@@ -31,10 +31,18 @@ index ec37017..9a08583 100644
  
    void set_kernel_state(KernelState* ks) { kernel_state_ = ks; }
 diff --git a/include/rex/system/xsocket.h b/include/rex/system/xsocket.h
-index a1b4443..9ce307d 100644
+index a1b4443..69d83c8 100644
 --- a/include/rex/system/xsocket.h
 +++ b/include/rex/system/xsocket.h
-@@ -127,6 +127,13 @@ class XSocket : public XObject {
+@@ -14,6 +14,7 @@
+ #include <queue>
+ 
+ #include <rex/math.h>
++#include <rex/system/netplay_addr.h>
+ #include <rex/system/xobject.h>
+ #include <rex/types.h>
+ 
+@@ -127,6 +128,13 @@ class XSocket : public XObject {
    // Queue a packet into our internal buffer.
    bool QueuePacket(uint32_t src_ip, uint16_t src_port, const uint8_t* buf, size_t len);
  
@@ -48,7 +56,7 @@ index a1b4443..9ce307d 100644
   private:
    XSocket(KernelState* kernel_state, uint64_t native_handle);
    uint64_t native_handle_ = -1;
-@@ -140,10 +147,42 @@ class XSocket : public XObject {
+@@ -140,10 +148,44 @@ class XSocket : public XObject {
    uint16_t bound_port_ = 0;
  
    bool broadcast_socket_ = false;
@@ -57,6 +65,8 @@ index a1b4443..9ce307d 100644
 +  bool connected_ = false;
 +  N_XSOCKADDR_IN peer_ = {};
 +  uint64_t trace_count_ = 0;
++  // Answers delivered since this socket last sent a broadcast search (netplay_addr::AnswerDedupe).
++  netplay_addr::AnswerDedupe answers_;
  
    std::unique_ptr<rex::thread::Event> event_;
    std::mutex incoming_packet_mutex_;
@@ -1082,16 +1092,17 @@ index a77f5e6..1d99636 100644
      auto setting_id = fmt::format("{:08X}", setting->setting_id);
      auto file_path = content_dir / setting_id;
 diff --git a/src/system/xsocket.cpp b/src/system/xsocket.cpp
-index 2d13ac8..5fba70a 100644
+index 2d13ac8..7ec95ba 100644
 --- a/src/system/xsocket.cpp
 +++ b/src/system/xsocket.cpp
-@@ -9,11 +9,24 @@
+@@ -9,11 +9,25 @@
   * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
   */
  
 +#include <algorithm>
 +#include <atomic>
 +#include <chrono>
++#include <cstdlib>
  #include <cstring>
 +#include <future>
 +#include <memory>
@@ -1110,7 +1121,7 @@ index 2d13ac8..5fba70a 100644
  #include <rex/system/xsocket.h>
  // #include <rex/system/xnet.h>
  
-@@ -26,13 +39,633 @@
+@@ -26,13 +40,643 @@
  #include <WS2tcpip.h>
  #else
  #include <arpa/inet.h>
@@ -1235,6 +1246,16 @@ index 2d13ac8..5fba70a 100644
 +  SearchState& s = Search();
 +  std::lock_guard<std::mutex> lock(s.m);
 +  return s.set.broadcasts;
++}
++
++// BOTS_NET_DEDUPE=0 turns the one-answer-per-host filter off (every copy of an answer reaches the game, as in 1.27.0 before
++// this change). Read once.
++bool DedupeEnabled() {
++  static const bool on = [] {
++    const char* v = std::getenv("BOTS_NET_DEDUPE");
++    return !(v && v[0] == '0');
++  }();
++  return on;
 +}
 +
 +std::mutex peers_mutex;
@@ -1744,7 +1765,7 @@ index 2d13ac8..5fba70a 100644
  XSocket::XSocket(KernelState* kernel_state) : XObject(kernel_state, kObjectType) {}
  
  XSocket::XSocket(KernelState* kernel_state, uint64_t native_handle)
-@@ -46,6 +679,7 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
+@@ -46,6 +690,7 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
    af_ = af;
    type_ = type;
    proto_ = proto;
@@ -1752,7 +1773,7 @@ index 2d13ac8..5fba70a 100644
  
    if (proto == Protocol::X_IPPROTO_VDP) {
      // VDP is a layer on top of UDP.
-@@ -53,15 +687,24 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
+@@ -53,15 +698,24 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
    }
  
    native_handle_ = socket(af, type, proto);
@@ -1778,7 +1799,7 @@ index 2d13ac8..5fba70a 100644
    if (ret != 0) {
      return X_STATUS_UNSUCCESSFUL;
    }
-@@ -69,6 +712,8 @@ X_STATUS XSocket::Close() {
+@@ -69,6 +723,8 @@ X_STATUS XSocket::Close() {
    return X_STATUS_SUCCESS;
  }
  
@@ -1787,7 +1808,7 @@ index 2d13ac8..5fba70a 100644
  X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t optlen) {
    if (level == 0xFFFF && (optname == 0x5801 || optname == 0x5802)) {
      // Disable socket encryption
-@@ -76,32 +721,159 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
+@@ -76,32 +732,159 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
      return X_STATUS_SUCCESS;
    }
  
@@ -1960,7 +1981,7 @@ index 2d13ac8..5fba70a 100644
    if (ret < 0) {
      return X_STATUS_UNSUCCESSFUL;
    }
-@@ -110,14 +882,42 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+@@ -110,14 +893,42 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
  }
  
  X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
@@ -2005,7 +2026,7 @@ index 2d13ac8..5fba70a 100644
    return X_STATUS_SUCCESS;
  }
  
-@@ -131,21 +931,25 @@ X_STATUS XSocket::Listen(int backlog) {
+@@ -131,21 +942,25 @@ X_STATUS XSocket::Listen(int backlog) {
  }
  
  object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
@@ -2038,7 +2059,7 @@ index 2d13ac8..5fba70a 100644
    socket->af_ = af_;
    socket->type_ = type_;
    socket->proto_ = proto_;
-@@ -158,78 +962,163 @@ int XSocket::Shutdown(int how) {
+@@ -158,78 +973,181 @@ int XSocket::Shutdown(int how) {
  }
  
  int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
@@ -2118,6 +2139,23 @@ index 2d13ac8..5fba70a 100644
 +        static std::atomic<int> told{0};
 +        if (told.fetch_add(1) < 2) REXLOG_INFO("netplay: {} searches this game by address; answering it directly too", netplay::IpString(src_ip));
 +        netplay::LearnRequester(src_ip);
++      }
++      // One answer per host: a search goes out by several paths and the host answers each copy on each of its adapters; the
++      // copies are the same bytes (before the address correction below), so only the first reaches the game and the list
++      // shows the host once. Broadcast-flagged datagrams only (searches and their answers), never the game's own traffic.
++      // BOTS_NET_DEDUPE=0 delivers every copy again.
++      if ((tmp[2] & netplay::kViaBroadcast) && netplay::DedupeEnabled()) {
++        const uint64_t key = netplay_addr::AnswerKey(tmp.data() + netplay::kHeader, size_t(ret) - netplay::kHeader, slot);
++        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                                   std::chrono::steady_clock::now().time_since_epoch()).count();
++        if (answers_.IsRepeat(key, now_ms)) {
++          static std::atomic<int> dropped{0};
++          if (dropped.fetch_add(1) < 4 || TracePacket(trace_count_)) {
++            REXLOG_INFO("netplay: socket {:X} dropped a repeat of an answer already delivered ({} bytes from {}, slot {})",
++                        handle(), ret - int(netplay::kHeader), netplay::IpString(src_ip), slot);
++          }
++          continue;
++        }
 +      }
 +      netplay::g_peer_datagrams.fetch_add(1, std::memory_order_relaxed);
 +      if (slot != 0 || !netplay::PlainPeer(netplay::Canonical(src_ip), &guest_ip)) {
@@ -2212,6 +2250,7 @@ index 2d13ac8..5fba70a 100644
 +    // Every slot on every machine on the segment, plus netplay_peers (flagged copies), and this
 +    // machine's other slots over loopback (works without a network, too).
 +    ret = -1;
++    answers_.Reset();  // a new search: its answers are new answers (see AnswerDedupe)
 +    const std::vector<uint32_t> peers = netplay::ExtraPeers();
 +    const std::vector<uint32_t> learned = netplay::LearnedRequesters();
 +    const std::vector<uint32_t> targets = netplay::BroadcastTargets();
@@ -2291,10 +2330,10 @@ index 2b222da..5e48621 100644
      case 0x000B0011: {
 diff --git a/include/rex/system/netplay_addr.h b/include/rex/system/netplay_addr.h
 new file mode 100644
-index 0000000..34b5c36
+index 0000000..1712680
 --- /dev/null
 +++ b/include/rex/system/netplay_addr.h
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,261 @@
 +// Address helpers for system link over a network that doesn't carry broadcasts (Radmin, ZeroTier, Tailscale, a VPN):
 +// the list of hosts to search directly (netplay_peers), and the correction of an advertised address by the address a
 +// datagram really came from. Header-only and free of sockets, so tests/netplay_addr_test.cpp builds it alone.
@@ -2303,6 +2342,7 @@ index 0000000..34b5c36
 +#include <cstddef>
 +#include <cstdint>
 +#include <cstring>
++#include <mutex>
 +#include <string>
 +#include <string_view>
 +#include <vector>
@@ -2498,5 +2538,60 @@ index 0000000..34b5c36
 +  }
 +  return set;
 +}
++
++// ---- One host, one answer ---------------------------------------------------------------------------------------------
++// A search goes out by several paths at once (the subnet broadcast of every adapter, a direct copy to each Join by address
++// host, a direct copy to every machine that searched us), the host answers each copy it gets, and it sends each answer by
++// broadcast on every adapter it has (plus straight to a machine that searched it by address). So a computer on several
++// networks arrives as copies times adapters answers, and the game lists each as a game of its own. The copies of one
++// answer are byte for byte the same (the payload, before the sender's address is corrected, is the same on every path), so
++// the receiver delivers the first and drops the rest. A new search starts over (Reset), and an answer repeated after the
++// window counts again.
++
++// A 64-bit key for a datagram payload (FNV-1a over the sender slot, the length and the bytes).
++inline uint64_t AnswerKey(const uint8_t* payload, size_t len, uint32_t slot) {
++  uint64_t h = 1469598103934665603ull;
++  auto mix = [&h](uint8_t b) { h = (h ^ b) * 1099511628211ull; };
++  mix(uint8_t(slot));
++  for (size_t i = 0; i < 4; ++i) mix(uint8_t(uint64_t(len) >> (8 * i)));
++  for (size_t i = 0; i < len; ++i) mix(payload[i]);
++  return h;
++}
++
++// The answers one socket has delivered since its last search. Thread safe (the search is sent from one thread, the answers
++// arrive on another).
++class AnswerDedupe {
++ public:
++  static constexpr int64_t kWindowMs = 1000;
++  static constexpr size_t kMaxKeys = 64;
++
++  // True when `key` was delivered less than `window_ms` ago since the last Reset: drop this datagram. Otherwise records
++  // it (now) and returns false: deliver it.
++  bool IsRepeat(uint64_t key, int64_t now_ms, int64_t window_ms = kWindowMs) {
++    std::lock_guard<std::mutex> lock(m_);
++    for (auto& e : seen_) {
++      if (e.key != key) continue;
++      if (now_ms - e.at_ms < window_ms) return true;
++      e.at_ms = now_ms;
++      return false;
++    }
++    if (seen_.size() >= kMaxKeys) seen_.erase(seen_.begin());
++    seen_.push_back({key, now_ms});
++    return false;
++  }
++  // A new search goes out: the answers to it are new answers.
++  void Reset() {
++    std::lock_guard<std::mutex> lock(m_);
++    seen_.clear();
++  }
++
++ private:
++  struct Entry {
++    uint64_t key;
++    int64_t at_ms;
++  };
++  std::mutex m_;
++  std::vector<Entry> seen_;
++};
 +
 +}  // namespace rex::system::netplay_addr

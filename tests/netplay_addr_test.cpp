@@ -171,6 +171,41 @@ int main() {
   CHECK(BuildSearchSet(lots, 0x0A0000FF, {}).addresses.size() == 32);
   CHECK(BuildSearchSet(two, 0xC0A801FF, {0xC0A80105}) == BuildSearchSet(two, 0xC0A801FF, {0xC0A80105}));
 
+  // One answer per host (AnswerDedupe): the copies of an answer are dropped, a new search and a late repeat deliver again.
+  {
+    const uint8_t a[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint8_t b[sizeof(a)];
+    std::memcpy(b, a, sizeof(a));
+    b[7] = 9;
+    // The same bytes and sender slot, the same key; any difference in the bytes, the length or the slot changes it.
+    CHECK(AnswerKey(a, sizeof(a), 0) == AnswerKey(a, sizeof(a), 0));
+    CHECK(AnswerKey(a, sizeof(a), 0) != AnswerKey(b, sizeof(a), 0));
+    CHECK(AnswerKey(a, sizeof(a), 0) != AnswerKey(a, sizeof(a) - 1, 0));
+    CHECK(AnswerKey(a, sizeof(a), 0) != AnswerKey(a, sizeof(a), 1));
+    AnswerDedupe d;
+    const uint64_t ka = AnswerKey(a, sizeof(a), 0), kb = AnswerKey(b, sizeof(b), 0);
+    // Nine copies of one answer (three searches times three adapters) are one delivery.
+    CHECK(!d.IsRepeat(ka, 1000));
+    for (int i = 0; i < 8; ++i) CHECK(d.IsRepeat(ka, 1000 + i));
+    // A different host (other bytes) is its own row.
+    CHECK(!d.IsRepeat(kb, 1010));
+    CHECK(d.IsRepeat(kb, 1011));
+    CHECK(d.IsRepeat(ka, 1012));
+    // The window counts from the delivery, not from the last copy: a repeat a second later is delivered, and starts a new window.
+    CHECK(d.IsRepeat(ka, 1999));
+    CHECK(!d.IsRepeat(ka, 2000));
+    CHECK(d.IsRepeat(ka, 2001));
+    // A new search starts over at once, inside the window.
+    d.Reset();
+    CHECK(!d.IsRepeat(ka, 2002));
+    CHECK(!d.IsRepeat(kb, 2002));
+    // The table is bounded: more than kMaxKeys hosts evict the oldest, which then delivers again.
+    d.Reset();
+    for (uint64_t k = 1; k <= AnswerDedupe::kMaxKeys + 1; ++k) CHECK(!d.IsRepeat(k, 5000));
+    CHECK(!d.IsRepeat(1, 5001));
+    CHECK(d.IsRepeat(AnswerDedupe::kMaxKeys + 1, 5001));
+  }
+
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;
