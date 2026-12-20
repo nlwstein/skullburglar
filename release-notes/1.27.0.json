@@ -4,6 +4,6 @@
  "The Join COOP list now lists every game that answers, says when it is searching, and says \"No games found\" with what to check when nothing answers.",
  "Co-op menus use plain wording (LAN and Online instead of Xbox LIVE and System Link), skip the Xbox LIVE pages that did nothing on PC, and hide the unused Leaderboard entry.",
  "Mouse and keyboard in menus: clicking empty space no longer opens a screen, Esc and the right mouse button go back, a small mouse nudge no longer steals the highlight, and the bottom button bar and OK dialogs can be clicked.",
- "Split-screen co-op: when player 2 pauses, the game now treats player 2 as the one who paused.",
+ "Split-screen co-op now uses the New renderer (it follows the launcher's Renderer setting): player 2's half of the screen is drawn correctly instead of going black. When player 2 pauses, the game now treats player 2 as the one who paused.",
  "The launcher's old two-window co-op option is hidden unless you already use it; split-screen and LAN are the supported ways to play co-op."
 ]
