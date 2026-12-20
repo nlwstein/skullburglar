@@ -854,7 +854,7 @@ class BotsApp : public rex::ReXApp {
         REXLOG_WARN("coop text: {} is not the layout we know, served as it is", name);
         return nullptr;
       }
-      bots::coop_text::g_swallow_dirty_disc = 1;
+      bots::coop_text::RegisterServed(result->data);
       REXLOG_INFO("coop text: {}: {} wordings changed, {} not found", name, result->applied, result->missing);
       return std::make_shared<const std::vector<uint8_t>>(result->data);
     });

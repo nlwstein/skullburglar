@@ -40,7 +40,43 @@ static bool Contains(const std::vector<uint8_t>& d, const std::string& s) {
   return std::search(d.begin(), d.end(), n.begin(), n.end()) != d.end();
 }
 
+
+static std::string Hex(const Sha1Digest& d) {
+  std::string out;
+  char b[3];
+  for (uint8_t x : d) std::snprintf(b, sizeof b, "%02x", x), out += b;
+  return out;
+}
+
+static std::string Sha1Of(const std::string& s) { return Hex(Sha1(reinterpret_cast<const uint8_t*>(s.data()), s.size())); }
+
+static void TestSha1() {
+  CHECK(Sha1Of("") == "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+  CHECK(Sha1Of("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d");
+  CHECK(Sha1Of("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+  CHECK(Sha1Of(std::string(1000000, 'a')) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+  // The padding boundaries (55 and 56 bytes need one and two final blocks).
+  CHECK(Sha1Of(std::string(55, 'a')) == "c1c8bbdc22796e28c0e15163d20899b65621d65a");
+  CHECK(Sha1Of(std::string(56, 'a')) == "c2db330f6083854c99d4b5bfb6e8f29f201be699");
+  CHECK(Sha1Of(std::string(64, 'a')) == "0098ba824b5c16427bd7a1122a5a442a25ec644d");
+}
+
+static void TestServed() {
+  const std::vector<uint8_t> blob = {1, 2, 3, 4, 5, 6, 7, 8};
+  CHECK(!ServedHash(blob.data(), blob.size()));
+  RegisterServed(blob);
+  RegisterServed(blob);
+  const auto h = ServedHash(blob.data(), blob.size());
+  CHECK(h && *h == Sha1(blob.data(), blob.size()));
+  std::vector<uint8_t> other = blob;
+  other[3] ^= 1;  // same length, different bytes: not ours
+  CHECK(!ServedHash(other.data(), other.size()));
+  CHECK(!ServedHash(blob.data(), blob.size() - 1));
+}
+
 int main() {
+  TestSha1();
+  TestServed();
   // One 8-bit C1Game file, one UTF-16 Engine file, one file no rule names; CRLF and LF lines.
   std::vector<uint8_t> in;
   Be(in, 6);

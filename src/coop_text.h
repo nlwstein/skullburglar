@@ -13,11 +13,12 @@
 // Pure logic (tests/coop_text_test.cpp); the wiring to the file system is in bots_app.h.
 #pragma once
 
-#include <atomic>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,10 +26,89 @@
 
 namespace bots::coop_text {
 
-// Set when reworded text is served. The game checks the text file it loads against the disc and answers a changed one with the
-// SDK's "Disc Read Error" dialog (then carries on); the first such call after that is swallowed (game_hooks.cpp), the
-// way the game's own reaction is nothing else. Later calls, for a real read error, still show.
-inline std::atomic<int> g_swallow_dirty_disc{0};
+// ---- the game's own check of the file ----
+// The game hashes each file it loads (SHA-1 of the whole blob) and compares it with a hash it looks up by the file's name
+// in a table of the disc's files; a mismatch ends in the SDK's "Disc Read Error" dialog. The table lookup writes the
+// expected hash into the checker's object just before the comparison, so it cannot be changed beforehand. Instead the
+// lookup is followed (game_hooks.cpp): when the blob being checked is one we served, the expected hash is replaced with
+// that blob's own SHA-1. Every other file, and any blob we did not serve, is checked against the disc's hash as before.
+
+using Sha1Digest = std::array<uint8_t, 20>;
+
+inline Sha1Digest Sha1(const uint8_t* data, size_t len) {
+  uint32_t h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
+  auto rol = [](uint32_t x, int n) { return x << n | x >> (32 - n); };
+  auto block = [&](const uint8_t* p) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; ++i) w[i] = uint32_t(p[4 * i]) << 24 | uint32_t(p[4 * i + 1]) << 16 | uint32_t(p[4 * i + 2]) << 8 | p[4 * i + 3];
+    for (int i = 16; i < 80; ++i) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; ++i) {
+      uint32_t f, k;
+      if (i < 20) f = (b & c) | (~b & d), k = 0x5A827999u;
+      else if (i < 40) f = b ^ c ^ d, k = 0x6ED9EBA1u;
+      else if (i < 60) f = (b & c) | (b & d) | (c & d), k = 0x8F1BBCDCu;
+      else f = b ^ c ^ d, k = 0xCA62C1D6u;
+      const uint32_t t = rol(a, 5) + f + e + k + w[i];
+      e = d, d = c, c = rol(b, 30), b = a, a = t;
+    }
+    h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e;
+  };
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) block(data + i);
+  uint8_t tail[128] = {};
+  const size_t rest = len - i;
+  if (rest) std::memcpy(tail, data + i, rest);
+  tail[rest] = 0x80;
+  const size_t total = rest + 1 + 8 <= 64 ? 64 : 128;
+  const uint64_t bits = uint64_t(len) * 8;
+  for (int k = 0; k < 8; ++k) tail[total - 1 - k] = uint8_t(bits >> (8 * k));
+  for (size_t o = 0; o < total; o += 64) block(tail + o);
+  Sha1Digest out;
+  for (int k = 0; k < 5; ++k)
+    for (int j = 0; j < 4; ++j) out[4 * k + j] = uint8_t(h[k] >> (24 - 8 * j));
+  return out;
+}
+
+namespace detail {
+struct Served {
+  size_t len;
+  Sha1Digest sha1;
+};
+inline std::mutex& ServedMutex() {
+  static std::mutex m;
+  return m;
+}
+inline std::vector<Served>& ServedList() {
+  static std::vector<Served> v;
+  return v;
+}
+}  // namespace detail
+
+// Remember a blob we serve (the SDK's read filter calls this with the reworded bytes).
+inline void RegisterServed(const std::vector<uint8_t>& data) {
+  const detail::Served s{data.size(), Sha1(data.data(), data.size())};
+  std::lock_guard<std::mutex> lock(detail::ServedMutex());
+  for (const auto& e : detail::ServedList())
+    if (e.len == s.len && e.sha1 == s.sha1) return;
+  detail::ServedList().push_back(s);
+}
+
+// If these bytes are a blob we served, its SHA-1 (what the game's check should expect); otherwise nothing. Only blobs of a
+// served length are hashed, so a check of any other file costs a comparison of numbers.
+inline std::optional<Sha1Digest> ServedHash(const uint8_t* data, size_t len) {
+  {
+    std::lock_guard<std::mutex> lock(detail::ServedMutex());
+    bool any = false;
+    for (const auto& e : detail::ServedList()) any = any || e.len == len;
+    if (!any) return std::nullopt;
+  }
+  const Sha1Digest h = Sha1(data, len);
+  std::lock_guard<std::mutex> lock(detail::ServedMutex());
+  for (const auto& e : detail::ServedList())
+    if (e.len == len && e.sha1 == h) return h;
+  return std::nullopt;
+}
 
 struct Rule {
   const char* lang;      // "INT", "DEU" or "FRA" (the container's extension)

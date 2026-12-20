@@ -4140,11 +4140,75 @@ extern "C" void sub_827CF678(PPCContext& __restrict ctx, uint8_t* base) {
 // beacon start (sub_82BE76B0, only when GameSettings bShouldAdvertise) failing, or bIsListPlay (E_NOTIMPL).
 extern "C" void __imp__sub_82BF2AD8(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_8332C1D0(PPCContext& __restrict ctx, uint8_t* base);
-extern "C" void sub_8332C1D0(PPCContext& __restrict ctx, uint8_t* base) {  // "Disc Read Error" (XamShowDirtyDiscErrorUI)
-  if (bots::coop_text::g_swallow_dirty_disc.exchange(0)) {
-    REXLOG_INFO("coop text: the game's check of the reworded text file answered with a disc error; not shown");
-    return;
+extern "C" void __imp__sub_827CEEC8(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_82476FB0(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_8254E678(PPCContext& __restrict ctx, uint8_t* base);
+namespace {
+// BOTS_DISCCHK_LOG=1: log the game's file check (the object it checks, the per-file hash table lookup, the SHA-1 of the data)
+// and who raises the "Disc Read Error".
+bool DiscChkLog() {
+  static const bool on = [] {
+    const char* v = std::getenv("BOTS_DISCCHK_LOG");
+    return v && *v == '1';
+  }();
+  return on;
+}
+thread_local uint32_t t_disc_obj = 0;
+std::string HexAt(uint8_t* base, uint32_t address, uint32_t n) {
+  std::string out;
+  char b[4];
+  for (uint32_t i = 0; i < n; ++i) std::snprintf(b, sizeof b, "%02x", *Raw(base, address + i)), out += b;
+  return out;
+}
+std::string WideAt(uint8_t* base, uint32_t address) {
+  std::string out;
+  if (!address) return out;
+  for (int i = 0; i < 200; ++i) {
+    const uint32_t c = uint32_t(*Raw(base, address + 2 * i)) << 8 | *Raw(base, address + 2 * i + 1);
+    if (!c) break;
+    out += c < 128 ? char(c) : '?';
   }
+  return out;
+}
+}  // namespace
+extern "C" void sub_827CEEC8(PPCContext& __restrict ctx, uint8_t* base) {  // the file checker
+  const uint32_t obj = ctx.r3.u32, lr = uint32_t(ctx.lr);
+  if (DiscChkLog()) {
+    REXLOG_INFO("discchk: check obj {:08X} lr {:08X} data {:08X} len {} hash {} name '{}' n44 {} f48 {:08X} f52 {:08X} f56 {:08X}",
+                obj, lr, LoadU32(base, obj + 12), LoadU32(base, obj + 16), HexAt(base, obj + 20, 20),
+                WideAt(base, LoadU32(base, obj + 40)), LoadU32(base, obj + 44), LoadU32(base, obj + 48),
+                LoadU32(base, obj + 52), LoadU32(base, obj + 56));
+  }
+  const uint32_t saved = t_disc_obj;
+  t_disc_obj = obj;
+  __imp__sub_827CEEC8(ctx, base);
+  t_disc_obj = saved;
+  if (DiscChkLog()) REXLOG_INFO("discchk: check obj {:08X} done", obj);
+}
+extern "C" void sub_82476FB0(PPCContext& __restrict ctx, uint8_t* base) {  // per-file hash table lookup (name, out 20 bytes)
+  const uint32_t name = ctx.r3.u32, out = ctx.r4.u32;
+  __imp__sub_82476FB0(ctx, base);
+  if (t_disc_obj && ctx.r3.u32) {
+    // Inside the file check, with the disc's hash just written to `out`: a blob we served expects its own SHA-1.
+    const uint32_t data = LoadU32(base, t_disc_obj + 12), len = LoadU32(base, t_disc_obj + 16);
+    if (data && len) {
+      if (const auto own = bots::coop_text::ServedHash(Raw(base, data), len)) {
+        std::memcpy(Raw(base, out), own->data(), own->size());
+        if (DiscChkLog()) REXLOG_INFO("discchk: '{}' is the reworded text; expected hash set to its own", WideAt(base, name));
+      }
+    }
+  }
+  if (DiscChkLog() && t_disc_obj)
+    REXLOG_INFO("discchk: table lookup '{}' -> {} out {}", WideAt(base, name), ctx.r3.u32, HexAt(base, out, 20));
+}
+extern "C" void sub_8254E678(PPCContext& __restrict ctx, uint8_t* base) {  // SHA-1 (data, length, out)
+  const uint32_t out = ctx.r5.u32;
+  __imp__sub_8254E678(ctx, base);
+  if (DiscChkLog() && t_disc_obj) REXLOG_INFO("discchk: sha1 of data = {}", HexAt(base, out, 20));
+}
+extern "C" void sub_8332C1D0(PPCContext& __restrict ctx, uint8_t* base) {  // "Disc Read Error" (XamShowDirtyDiscErrorUI)
+  if (DiscChkLog())
+    REXLOG_INFO("discchk: XamShowDirtyDiscErrorUI via lr {:08X} (in check obj {:08X})", uint32_t(ctx.lr), t_disc_obj);
   __imp__sub_8332C1D0(ctx, base);
 }
 extern "C" void __imp__sub_82BE76B0(PPCContext& __restrict ctx, uint8_t* base);
