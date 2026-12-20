@@ -2,6 +2,7 @@
 #include "coop.h"
 #include "gamertag.h"
 #include "script_input.h"
+#include "instr.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -229,12 +230,17 @@ class SplitTestAssignment final : public rex::input::DeviceAssignment {
     for (const auto& device : devices) {
       if (device.synthetic && device.name == ScriptInputDriver::kPad2Name) {
         users_[1].push_back(device.id);  // BOTS_INPUT "2/..." steps: player 2 alone
+      } else if (device.synthetic && device.name == "Instrumentation" && bots::instr::Player2Pad()) {
+        users_[0].push_back(device.id);  // BOTS_INSTR_P2: the control channel has a pad for each player
       } else if (device.synthetic) {
         users_[0].push_back(device.id), users_[1].push_back(device.id);
       } else if (device.ordinal < users_.size()) {
         users_[device.ordinal].push_back(device.id);
       }
     }
+    // Ground truth for the split-screen harness: which devices drive which player slot.
+    REXLOG_INFO("split-truth: pad map slot0={} slot1={} slot2={} slot3={} devices", users_[0].size(), users_[1].size(),
+                users_[2].size(), users_[3].size());
   }
   void DevicesForUser(uint32_t user_index, std::vector<rex::input::DeviceId>& out) const override {
     out.clear();

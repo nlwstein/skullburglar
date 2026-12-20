@@ -3369,7 +3369,14 @@ void Live(uint8_t* base) {
   if (Readable(world_info) && !real_time.ok()) real_time = FindProp(U32(world_info + 0x34), "RealTimeSeconds");
   if (!real_time.ok() || !Readable(world_info)) return;
   const float rt = F32(world_info + real_time.offset);
-  if (rt == st.last_real_time) return;
+  if (rt == st.last_real_time) {
+    if (N1ViewLogOn()) {  // BOTS_N1_VIEWLOG: a second view family in the same game frame builds no scene of its own
+      static std::atomic<uint32_t> skipped{0};
+      const uint32_t n = skipped.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (N1ViewLogGate(0x3001, 0)) REXLOG_INFO("viewlog: live skipped (same RealTimeSeconds {:.4f}), {} skips so far", rt, n);
+    }
+    return;
+  }
   st.last_real_time = rt;
   const auto t0 = std::chrono::steady_clock::now();
   auto pm = t0;
@@ -3748,6 +3755,9 @@ void Live(uint8_t* base) {
   lap(g_prof.lighting);
   out.frame = ++st.frame;
   out.cam_seq = hs->published.load(std::memory_order_acquire);
+  if (N1ViewLogOn() && N1ViewLogGate(0x3002, (out.instances.empty() ? 1 : 0) + (out.skeletal.empty() ? 2 : 0)))
+    REXLOG_INFO("viewlog: live scene frame {} cam_seq {} instances {} skeletal {} emitters {}", out.frame, out.cam_seq,
+                out.instances.size(), out.skeletal.size(), out.emitters.size());
   out.build_ms = float(Ms(t0, std::chrono::steady_clock::now()));
   if (g_prof.on) g_prof.total += out.build_ms, g_prof.Report();
   std::lock_guard lock(hs->scene_mutex);

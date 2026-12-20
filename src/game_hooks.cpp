@@ -2682,6 +2682,7 @@ struct Join {
   // A dialog moved to the player who asked for it (DeathMenus) keeps its input and focus on the player it opened for:
   // while it's up, the asker's A and B are read from the opener's pad instead (pad numbers, 0xFF = none).
   std::atomic<uint32_t> forward_from{0xFF}, forward_to{0xFF};
+  std::atomic<bool> dialog_up{false};  // a C1UIScene_DialogWindow is open (any owner): the harness logs A and B edges then
   std::atomic<uint32_t> fake_pad{0xFF}, fake_buttons{0};  // "padpress <user> <hex buttons>" (tests): held a few polls
   std::atomic<int> fake_polls{0};
   std::chrono::steady_clock::time_point relayout{};  // when player 1's HUD is laid out again after player 2 left
@@ -2795,17 +2796,36 @@ void DeathMenus(uint8_t* base, uint32_t count) {
       if (const uint32_t player = Player(base, i); Readable(player) && LoadU32(base, player + 0x60) == join.last_press_pad)
         presser = player, presser_index = i;
   uint32_t dialog = 0, presser_bar = 0;
+  bool any_dialog = false;
   ForEachScene(base, [&](uint32_t scene) {
     if (const uint32_t at = Prop(base, scene, "SceneInputMode"); at != 0xFFFFFFFF && Raw(base, scene + at)[0] == 1)
       Raw(base, scene + at)[0] = 2;
     const std::string_view cls = ClassName(base, scene);
+    if (cls == "C1UIScene_DialogWindow") any_dialog = true;
     if (cls == "C1UIScene_DialogWindow" && scene != moved) dialog = scene;
     if (scene == moved) moved_up = true;
     if (cls.rfind("ButtonBarScene", 0) == 0 && ObjectProp(base, scene, "PlayerOwner") == presser) presser_bar = scene;
   });
+  if (any_dialog != join.dialog_up.load()) {
+    join.dialog_up = any_dialog;
+    if (!any_dialog) REXLOG_INFO("split-truth: dialog closed");
+  }
   if (!moved_up && join.forward_to != 0xFF) {
     REXLOG_INFO("split screen: moved dialog closed, pad {} reads its own A and B again", join.forward_from.load());
     join.forward_from = 0xFF, join.forward_to = 0xFF;
+  }
+  // Ground truth for the harness: every dialog's owner and who pressed A or START just before it, on open and on close.
+  static uint32_t logged_dialog = 0;
+  if (dialog != logged_dialog) {
+    if (dialog) {
+      const uint32_t own = ObjectProp(base, dialog, "PlayerOwner");
+      uint32_t own_index = 0;
+      for (uint32_t i = 0; i < count && i < 4; ++i)
+        if (Player(base, i) == own) own_index = i + 1;
+      REXLOG_INFO("split-truth: dialog opened owner=player{} presser={}", own_index,
+                  presser ? fmt::format("player{}", presser_index + 1) : std::string("none"));
+    }
+    logged_dialog = dialog;
   }
   if (!dialog || !presser) return;
   const uint32_t owner_at = Prop(base, dialog, "PlayerOwner");
@@ -2821,6 +2841,31 @@ void DeathMenus(uint8_t* base, uint32_t count) {
               "answers through pad {})",
               menu_pointer::NameOf(base, LoadU32(base, dialog + 0x2C)), dialog, owner, presser_index + 1,
               join.forward_from.load(), join.forward_to.load());
+}
+
+// Pause owner (rule 5.6: the player who pauses is WorldInfo.Pauser, by their PlayerReplicationInfo). With two local
+// players the game recorded whichever controller's pause request ran last, so player 2's pause often named player 1
+// (and sometimes the other way round), though the pause menu that opened was player 2's. While a pause menu is up and
+// the world is paused, Pauser is set to the PRI of the player that menu belongs to. Only the bookkeeping changes: the
+// pause itself (the world stops, the menu's own player resumes) works the same, and the "other player paused" message
+// stays off (SuppressBuddyPause). BOTS_SPLIT_PAUSE_OWNER=0 switches it off.
+void OwnPauser(uint8_t* base, uint32_t count) {
+  static const bool on = [] { const char* v = std::getenv("BOTS_SPLIT_PAUSE_OWNER"); return !(v && *v == '0'); }();
+  if (!on || count < 2) return;
+  uint32_t owner = 0;
+  ForEachScene(base, [&](uint32_t scene) {
+    if (std::string_view(ClassName(base, scene)) == "C1UIScene_MenuPause") owner = ObjectProp(base, scene, "PlayerOwner");
+  });
+  const uint32_t actor = Readable(owner) ? LoadU32(base, owner + 0x40) : 0;
+  if (!Readable(actor)) return;
+  const uint32_t pri = ObjectProp(base, actor, "PlayerReplicationInfo"), info = ObjectProp(base, actor, "WorldInfo");
+  if (!Readable(pri) || !Readable(info)) return;
+  const uint32_t at = Prop(base, info, "Pauser");
+  if (at == 0xFFFFFFFF) return;
+  const uint32_t now = LoadU32(base, info + at);
+  if (!now || now == pri) return;  // not paused, or already right
+  StoreU32(base, info + at, pri);
+  REXLOG_INFO("split screen: pause owner set to the player whose pause menu is open (was {:08X})", now);
 }
 
 // C1HUD.ReceivePauseMessage opens PauseMessageSceneTemplate (BuddyPaused: "the other player has paused the game, kick
@@ -2853,6 +2898,11 @@ void SuppressBuddyPause(uint8_t* base, uint32_t count) {
 void Poll(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state) {
   static const bool on = bots::SplitScreen();
   if (!on || user >= 4) return;
+  if (state) {  // the harness reads which user's read carried which stick deflection (instr in_lx..in_ry)
+    const uint8_t* raw = Raw(base, state);
+    const auto s16 = [raw](int at) { return int(int16_t(uint16_t(raw[at] << 8 | raw[at + 1]))); };
+    bots::instr::NoteUserInput(user, s16(8), s16(10), s16(12), s16(14));
+  }
   if (const uint32_t bit = 1u << user, was = join.connected; !(join.seen & bit) || bool(was & bit) != bool(state)) {
     join.connected = state ? was | bit : was & ~bit;
     if (join.seen & bit) NotifyPads(state ? "connected" : "unplugged");
@@ -2876,6 +2926,10 @@ void Poll(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state) {
     else
       join.swallow_start &= ~(1u << user);
   }
+  if (state && join.dialog_up.load())
+    if (const uint16_t edge = buttons & ~prev_buttons & 0x3000)
+      REXLOG_INFO("split-truth: dialog input user={} button={} forwarded_to={}", user, (edge & 0x1000) ? "A" : "B",
+                  join.forward_from.load() == user ? int(join.forward_to.load()) : -1);
   if (const uint32_t from = join.forward_from, to = join.forward_to; state && from < 4 && to < 4 && from != to) {
     if (user == from) Raw(base, state)[4] &= uint8_t(~0x30);  // A and B (0x1000, 0x2000): not for the asker's menus
     if (user == to) Raw(base, state)[4] |= uint8_t((join.buttons[from] >> 8) & 0x30);
@@ -2890,6 +2944,7 @@ void Poll(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state) {
   if (!Readable(p0)) return;
   ExposeBuddyRequest(base, LoadU32(base, p0 + 0x40));
   SuppressBuddyPause(base, PlayerCount(base));
+  OwnPauser(base, PlayerCount(base));
   DeathMenus(base, PlayerCount(base));
   const bool playing = PawnOf(base, p0) != 0;
   const PPCRegister r3 = ctx.r3;  // keep the poll's return value

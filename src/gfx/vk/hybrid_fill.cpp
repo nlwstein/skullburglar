@@ -119,6 +119,8 @@ void Renderer::QueueSceneFill(uint32_t seq, const uint32_t* gamma_ramp) {
   capture_frame_ = false;  // B-220: the scene's marker ends a capture frame's scene
   // B-210 diagnostics (BOTS_HYBRID_DROP_LOG=<n>): a marker replaced before any draw reached it drew no scene.
   static int drop_log = [] { const char* v = std::getenv("BOTS_HYBRID_DROP_LOG"); return v ? std::atoi(v) : 0; }();
+  if (scene_fill_seq_ && N1ViewLogOn() && N1ViewLogGate(0x6000, 0))
+    REXLOG_INFO("viewlog: marker {} was replaced by marker {} before any draw carried it", scene_fill_seq_, seq);
   if (scene_fill_seq_ && drop_log > 0) {
     --drop_log;
     REXLOG_INFO("hybrid fill: marker {} drew no scene: no draw before marker {}", scene_fill_seq_, seq);
@@ -604,7 +606,7 @@ bool Renderer::GodRaysEnabled() {
   return on;
 }
 
-bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2D& area) {
+bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2D& area, uint32_t view_index) {
   HybridState* state = FindHybridState();
   auto* host = static_cast<N1Host*>(n1_host_);
   // Test knob: BOTS_N1_TEST_REMAKES=N remakes the renderer on the first N scenes as a format change would, so the
@@ -913,7 +915,10 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   static const bool scene_camera = std::atoi(EnvOr("BOTS_N1_SCENE_CAMERA", "1")) != 0;
   const HybridCamera* view_cam = &cam;
   if (scene_camera && host->scene.cam_seq) {
-    const HybridCamera& sc = state->cameras[host->scene.cam_seq % HybridState::kCameras];
+    // A later view of a split-screen family keeps its own camera slot (cameras_extra) under the same seq.
+    const HybridCamera& sc = view_index == 0
+                                 ? state->cameras[host->scene.cam_seq % HybridState::kCameras]
+                                 : state->cameras_extra[host->scene.cam_seq % HybridState::kCameras][view_index - 1];
     if (sc.seq == host->scene.cam_seq) view_cam = &sc;
   }
   host->cam_seq = view_cam->seq;
@@ -1028,6 +1033,20 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
     note.fallback_draws += uint32_t(st.fallback_draws - p.fallback_draws);
     note.tree_capture |= n1_tree_active_;
     NoteLoads(host, st, note);
+  }
+  if (N1ViewLogOn()) {  // BOTS_N1_VIEWLOG: every n1 draw of a view, logged when its picture-relevant numbers change
+    const uint64_t area_key = (uint64_t(uint32_t(t.x)) << 48) ^ (uint64_t(uint32_t(t.y)) << 32) ^ (uint64_t(t.w) << 16) ^ uint64_t(t.h);
+    const uint64_t sig = (st.draws > 0) | (host->instances.empty() ? 0u : 2u) | (view_cam->seq == cam.seq ? 4u : 0u) |
+                         (uint64_t(target.format) << 8) | (uint64_t(t.width) << 24) | (uint64_t(t.height) << 40) |
+                         (host->scene.cam_seq >= cam.seq ? 8u : 0u);
+    if (N1ViewLogGate(0x4000 ^ area_key, sig))
+      REXLOG_INFO("viewlog: n1 draw view {} marker {} cam {} scene frame {} scene cam {} view cam {} (rect {:.0f},{:.0f} {:.0f}x{:.0f}) "
+                  "area {},{} {}x{} target {}x{} fmt {} image {:p} view {:p} instances {} skel {} -> draws {} tris {} "
+                  "(frames {}, fresh scenes {})",
+                  view_index, cam.seq, cam.seq, host->scene.frame, host->scene.cam_seq, view_cam->seq, view_cam->rect[0],
+                  view_cam->rect[1], view_cam->rect[2], view_cam->rect[3], t.x, t.y, t.w, t.h, t.width, t.height,
+                  int(target.format), static_cast<const void*>(&target), reinterpret_cast<const void*>(t.view),
+                  host->instances.size(), host->skeletal.size(), st.draws, st.triangles, host->frames, host->scenes);
   }
   host->frames++, host->draws += st.draws, host->triangles += st.triangles, host->last = st;
   if (InstrState* is = FindInstrState()) {  // test instrumentation (instr_state.h)
@@ -1732,6 +1751,9 @@ bool Renderer::DrawSceneFill(Image& target) {
   // B-210 diagnostics (BOTS_HYBRID_DROP_LOG=<n>): log the first n markers that draw no scene, and why.
   static int drop_log = [] { const char* v = std::getenv("BOTS_HYBRID_DROP_LOG"); return v ? std::atoi(v) : 0; }();
   auto dropped = [&](const char* why) {
+    if (N1ViewLogOn() && N1ViewLogGate(0x5000 ^ uint64_t(why[0]) ^ (uint64_t(why[1]) << 8), 0))
+      REXLOG_INFO("viewlog: marker {} drew no scene: {} (cam seq {}, rect {:.0f},{:.0f} {:.0f}x{:.0f}, target {}x{})", seq, why,
+                  cam.seq, cam.rect[0], cam.rect[1], cam.rect[2], cam.rect[3], target.width, target.height);
     if (drop_log > 0) {
       --drop_log;
       REXLOG_INFO("hybrid fill: marker {} drew no scene: {} (cam seq {}, rect {},{} {}x{}, target {}x{})", seq, why,
@@ -1762,6 +1784,19 @@ bool Renderer::DrawSceneFill(Image& target) {
       return true;
     }
     if (!DrawSceneN1(target, cam, area)) return dropped("n1 declined");
+    // Split-screen: the family's other views, each into its own half of the same target (hybrid.cpp publishes them).
+    for (uint32_t v = 1; v < cam.views && v <= uint32_t(HybridState::kExtraViews); ++v) {
+      const HybridCamera& cv = state->cameras_extra[seq % HybridState::kCameras][v - 1];
+      if (cv.seq != seq) break;
+      const uint32_t vx0 = Host(uint32_t(cv.rect[0])), vy0 = Host(uint32_t(cv.rect[1]));
+      const uint32_t vx1 = Host(uint32_t(cv.rect[0] + cv.rect[2])), vy1 = Host(uint32_t(cv.rect[1] + cv.rect[3]));
+      if (vx1 <= vx0 || vy1 <= vy0 || target.width < vx1 || target.height < vy1) {
+        dropped("extra view outside the target");
+        continue;
+      }
+      const VkRect2D varea{{int32_t(vx0), int32_t(vy0)}, {vx1 - vx0, vy1 - vy0}};
+      if (!DrawSceneN1(target, cv, varea, v)) dropped("n1 declined the extra view");
+    }
     state->fills_drawn.fetch_add(1, std::memory_order_relaxed);
     return true;
 #else
