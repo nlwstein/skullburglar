@@ -677,7 +677,8 @@ void LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const L
   {
     const Setting r = value("renderer"), hdr = value("vulkan_hdr"), scale = value("render_scale");
     std::string t = r.cvar.empty() ? "Default renderer" : r.value == "pre1" ? "Pre-1.0 renderer" : "New renderer";
-    const bool split_pre1 = SplitScreenOn(settings);
+    // Split-screen forces Pre-1.0 only under the BOTS_SPLIT_PRE1=1 safeguard; otherwise it follows the Renderer setting.
+    const bool split_pre1 = !SplitScreenNotice(settings).empty();
     if (split_pre1) t = "Pre-1.0 renderer (split-screen)";
     if (!hdr.cvar.empty()) t += hdr.value == "true" ? "  \xC2\xB7  HDR on" : "  \xC2\xB7  HDR off";
     if (!scale.cvar.empty()) t += "  \xC2\xB7  " + ValueLabel(scale, scale.value);
