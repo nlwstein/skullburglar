@@ -1,0 +1,213 @@
+diff --git a/include/rex/filesystem/devices/host_path_entry.h b/include/rex/filesystem/devices/host_path_entry.h
+index e061b06..f00783c 100644
+--- a/include/rex/filesystem/devices/host_path_entry.h
++++ b/include/rex/filesystem/devices/host_path_entry.h
+@@ -13,6 +13,7 @@
+ 
+ #include <string>
+ 
++#include <rex/filesystem/read_filter.h>
+ #include <rex/filesystem.h>
+ #include <rex/filesystem/entry.h>
+ 
+@@ -35,7 +36,8 @@ class HostPathEntry : public Entry {
+   X_STATUS Open(uint32_t desired_access, File** out_file) override;
+   bool Truncate() override;
+ 
+-  bool can_map() const override { return true; }
++  // A file whose contents the application replaced (read_filter.h) lives in memory: it can't be mapped from disk.
++  bool can_map() const override { return !filtered_; }
+   std::unique_ptr<memory::MappedMemory> OpenMapped(memory::MappedMemory::Mode mode, size_t offset,
+                                                    size_t length) override;
+   void update() override;
+@@ -53,6 +55,7 @@ class HostPathEntry : public Entry {
+   X_STATUS RenameEntryInternal(const std::vector<std::string_view>& path_parts) override;
+ 
+   std::filesystem::path host_path_;
++  FileContents filtered_;  // the application's replacement contents (read_filter.h), or null
+ };
+ 
+ }  // namespace rex::filesystem
+diff --git a/include/rex/filesystem/devices/host_path_file.h b/include/rex/filesystem/devices/host_path_file.h
+index 789315c..0b2eb35 100644
+--- a/include/rex/filesystem/devices/host_path_file.h
++++ b/include/rex/filesystem/devices/host_path_file.h
+@@ -16,6 +16,7 @@
+ 
+ #include <rex/filesystem.h>
+ #include <rex/filesystem/file.h>
++#include <rex/filesystem/read_filter.h>
+ 
+ namespace rex::filesystem {
+ 
+@@ -24,7 +25,7 @@ class HostPathEntry;
+ class HostPathFile : public File {
+  public:
+   HostPathFile(uint32_t file_access, HostPathEntry* entry,
+-               std::unique_ptr<rex::filesystem::FileHandle> file_handle);
++               std::unique_ptr<rex::filesystem::FileHandle> file_handle, FileContents contents = nullptr);
+   ~HostPathFile() override;
+ 
+   void Destroy() override;
+@@ -36,6 +37,7 @@ class HostPathFile : public File {
+ 
+  private:
+   std::unique_ptr<rex::filesystem::FileHandle> file_handle_;
++  FileContents contents_;  // replacement contents (read_filter.h): reads come from here, not from disk
+ };
+ 
+ }  // namespace rex::filesystem
+diff --git a/include/rex/filesystem/read_filter.h b/include/rex/filesystem/read_filter.h
+new file mode 100644
+index 0000000..1d8b575
+--- /dev/null
++++ b/include/rex/filesystem/read_filter.h
+@@ -0,0 +1,26 @@
++/**
++ * A hook for the host path device (the game's files on disk): lets the application hand the game different contents
++ * for a file than the one on disk, without writing to the game folder. The filter is asked once per file when the
++ * device scans the folder; if it returns contents, the file's size is theirs and reads (and opens) are served from
++ * them. Set it before the runtime is set up.
++ */
++
++#pragma once
++
++#include <cstdint>
++#include <filesystem>
++#include <functional>
++#include <memory>
++#include <vector>
++
++namespace rex::filesystem {
++
++using FileContents = std::shared_ptr<const std::vector<uint8_t>>;
++// Returns the contents to serve for the host file at `path`, or null to serve the file as it is on disk.
++using ReadFilter = std::function<FileContents(const std::filesystem::path& path)>;
++
++void SetReadFilter(ReadFilter filter);
++// Null result when no filter is set or it declines the file.
++FileContents FilterFile(const std::filesystem::path& path);
++
++}  // namespace rex::filesystem
+diff --git a/src/filesystem/CMakeLists.txt b/src/filesystem/CMakeLists.txt
+index 577e4c9..423517d 100644
+--- a/src/filesystem/CMakeLists.txt
++++ b/src/filesystem/CMakeLists.txt
+@@ -2,6 +2,7 @@ add_library(rexfilesystem OBJECT
+     device.cpp
+     entry.cpp
+     virtual_file_system.cpp
++    read_filter.cpp
+     devices/disc_image_device.cpp
+     devices/disc_image_entry.cpp
+     devices/disc_image_file.cpp
+diff --git a/src/filesystem/devices/host_path_entry.cpp b/src/filesystem/devices/host_path_entry.cpp
+index d0dce00..2670338 100644
+--- a/src/filesystem/devices/host_path_entry.cpp
++++ b/src/filesystem/devices/host_path_entry.cpp
+@@ -45,7 +45,12 @@ HostPathEntry* HostPathEntry::Create(Device* device, Entry* parent,
+       entry->attributes_ |= kFileAttributeReadOnly;
+     }
+     entry->size_ = file_info.total_size;
+-    entry->allocation_size_ = rex::round_up(file_info.total_size, device->bytes_per_sector());
++    // The application may serve other contents for this file (read_filter.h), e.g. reworded text.
++    if (auto filtered = FilterFile(full_path)) {
++      entry->filtered_ = std::move(filtered);
++      entry->size_ = entry->filtered_->size();
++    }
++    entry->allocation_size_ = rex::round_up(entry->size_, device->bytes_per_sector());
+   }
+   return entry;
+ }
+@@ -62,7 +67,7 @@ X_STATUS HostPathEntry::Open(uint32_t desired_access, File** out_file) {
+     // TODO(benvanik): pick correct response.
+     return X_STATUS_NO_SUCH_FILE;
+   }
+-  *out_file = new HostPathFile(desired_access, this, std::move(file_handle));
++  *out_file = new HostPathFile(desired_access, this, std::move(file_handle), filtered_);
+   return X_STATUS_SUCCESS;
+ }
+ 
+@@ -142,7 +147,7 @@ void HostPathEntry::update() {
+   if (!rex::filesystem::GetInfo(host_path_, &file_info)) {
+     return;
+   }
+-  if (file_info.type == rex::filesystem::FileInfo::Type::kFile) {
++  if (file_info.type == rex::filesystem::FileInfo::Type::kFile && !filtered_) {
+     size_ = file_info.total_size;
+     allocation_size_ = rex::round_up(file_info.total_size, device()->bytes_per_sector());
+   }
+diff --git a/src/filesystem/devices/host_path_file.cpp b/src/filesystem/devices/host_path_file.cpp
+index 4c57a18..26bd928 100644
+--- a/src/filesystem/devices/host_path_file.cpp
++++ b/src/filesystem/devices/host_path_file.cpp
+@@ -12,11 +12,14 @@
+ #include <rex/filesystem/devices/host_path_entry.h>
+ #include <rex/filesystem/devices/host_path_file.h>
+ 
++#include <algorithm>
++#include <cstring>
++
+ namespace rex::filesystem {
+ 
+ HostPathFile::HostPathFile(uint32_t file_access, HostPathEntry* entry,
+-                           std::unique_ptr<rex::filesystem::FileHandle> file_handle)
+-    : File(file_access, entry), file_handle_(std::move(file_handle)) {}
++                           std::unique_ptr<rex::filesystem::FileHandle> file_handle, FileContents contents)
++    : File(file_access, entry), file_handle_(std::move(file_handle)), contents_(std::move(contents)) {}
+ 
+ HostPathFile::~HostPathFile() = default;
+ 
+@@ -30,6 +33,16 @@ X_STATUS HostPathFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,
+     return X_STATUS_ACCESS_DENIED;
+   }
+ 
++  if (contents_) {
++    if (byte_offset >= contents_->size()) {
++      *out_bytes_read = 0;
++      return X_STATUS_END_OF_FILE;
++    }
++    const size_t n = std::min(buffer.size(), contents_->size() - byte_offset);
++    std::memcpy(buffer.data(), contents_->data() + byte_offset, n);
++    *out_bytes_read = n;
++    return X_STATUS_SUCCESS;
++  }
+   if (file_handle_->Read(byte_offset, buffer.data(), buffer.size(), out_bytes_read)) {
+     return X_STATUS_SUCCESS;
+   } else {
+diff --git a/src/filesystem/read_filter.cpp b/src/filesystem/read_filter.cpp
+new file mode 100644
+index 0000000..fa0550a
+--- /dev/null
++++ b/src/filesystem/read_filter.cpp
+@@ -0,0 +1,30 @@
++/**
++ * A hook for the host path device: see rex/filesystem/read_filter.h.
++ */
++
++#include <rex/filesystem/read_filter.h>
++
++#include <mutex>
++
++namespace rex::filesystem {
++
++namespace {
++std::mutex g_mutex;
++ReadFilter g_filter;
++}  // namespace
++
++void SetReadFilter(ReadFilter filter) {
++  std::lock_guard lock(g_mutex);
++  g_filter = std::move(filter);
++}
++
++FileContents FilterFile(const std::filesystem::path& path) {
++  ReadFilter filter;
++  {
++    std::lock_guard lock(g_mutex);
++    filter = g_filter;
++  }
++  return filter ? filter(path) : nullptr;
++}
++
++}  // namespace rex::filesystem

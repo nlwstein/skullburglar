@@ -1,5 +1,6 @@
 // See launcher_menu.h.
 #include "launcher_menu.h"
+#include "local_addrs.h"
 
 #include "analytics_text.h"
 #include "markdown_lite.h"
@@ -22,7 +23,7 @@ namespace {
 enum Btn { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kStart, kBack, kDpadLR, kKey };
 
 // Firewall states (firewall.h FirewallState), kept as numbers so the menu doesn't need that header.
-enum Firewall { kFwNotApplicable, kFwChecking, kFwAllowed, kFwNotAsked, kFwBlocked, kFwPublic, kFwUnknown };
+enum Firewall { kFwNotApplicable, kFwChecking, kFwAllowed, kFwNotAsked, kFwBlocked, kFwPublic, kFwUnknown, kFwAllowedNotPublic };
 
 ImU32 Fade(ImU32 c, float alpha) {
   const int a = int(float((c >> 24) & 0xFF) * std::clamp(alpha, 0.0f, 1.0f));
@@ -610,7 +611,7 @@ void LauncherMenu::DrawMain(std::vector<Setting>& settings, const LauncherStatus
   // Status cards and the selected entry's description.
   const MainEntry& sel = entries[std::clamp(main_focus_, 0, n - 1)];
   std::string about = sel.about;
-  if (main_focus_ == kMainPlay && can_play && SplitScreenOn(settings)) about += " " + SplitScreenNotice(settings);
+  if (main_focus_ == kMainPlay && can_play && !SplitScreenNotice(settings).empty()) about += " " + SplitScreenNotice(settings);
   if (main_focus_ == kMainPlay && !can_play) {
     about = st.extracting ? (st.copying ? "The game files are being copied." : "The game files are being installed.") : st.update_busy ? "An update is installing."
                                                                                      : "Install the game files first: open Game files.";
@@ -676,7 +677,8 @@ void LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const L
   {
     const Setting r = value("renderer"), hdr = value("vulkan_hdr"), scale = value("render_scale");
     std::string t = r.cvar.empty() ? "Default renderer" : r.value == "pre1" ? "Pre-1.0 renderer" : "New renderer";
-    const bool split_pre1 = SplitScreenOn(settings);
+    // Split-screen forces Pre-1.0 only under the BOTS_SPLIT_PRE1=1 safeguard; otherwise it follows the Renderer setting.
+    const bool split_pre1 = !SplitScreenNotice(settings).empty();
     if (split_pre1) t = "Pre-1.0 renderer (split-screen)";
     if (!hdr.cvar.empty()) t += hdr.value == "true" ? "  \xC2\xB7  HDR on" : "  \xC2\xB7  HDR off";
     if (!scale.cvar.empty()) t += "  \xC2\xB7  " + ValueLabel(scale, scale.value);
@@ -1011,6 +1013,58 @@ void LauncherMenu::SettingRow(Setting& s, const std::vector<Setting>& all, Inten
         }
       }
     }
+  } else if (s.text) {
+    // A text box: shows the value; Enter or a click on it edits (a typed value is kept on Enter or by clicking away; Esc
+    // gives the edit up). A controller's A opens the same box for a keyboard that is attached or the system's.
+    const bool editing = text_edit_cvar_ == s.cvar;
+    if (!editing && editable) {
+      const bool click_box = r.clicked && Contains(cmin, cmax, mouse);
+      if (click_box || (r.focused && in.accept)) {
+        in.accept = false;
+        text_edit_cvar_ = s.cvar;
+        std::snprintf(text_buf_, sizeof(text_buf_), "%s", s.value.c_str());
+        focus_text_input_ = true;
+      }
+    }
+    if (text_edit_cvar_ == s.cvar) {
+      ImGui::SetCursorScreenPos(cmin);
+      ImGui::PushFont(Font(FontRole::kBody), Size(FontRole::kBody));
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(8), S(5)));
+      ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, S(4));
+      ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, std::max(1.0f, S(1)));
+      ImGui::PushStyleColor(ImGuiCol_FrameBg, color::Rgb(20, 16, 13));
+      ImGui::PushStyleColor(ImGuiCol_Border, color::kGold);
+      ImGui::PushStyleColor(ImGuiCol_Text, color::kText);
+      ImGui::PushStyleColor(ImGuiCol_TextDisabled, color::kTextFaint);
+      ImGui::SetNextItemWidth(cmax.x - cmin.x);
+      if (focus_text_input_) ImGui::SetKeyboardFocusHere(), focus_text_input_ = false;
+      const int limit = s.text_max > 0 ? std::min<int>(s.text_max, int(sizeof(text_buf_)) - 1) : int(sizeof(text_buf_)) - 1;
+      const bool entered = ImGui::InputTextWithHint("##text", s.text_hint.c_str(), text_buf_, size_t(limit) + 1,
+                                                     ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+      const bool done = entered || ImGui::IsItemDeactivated();
+      if (ImGui::IsItemActive() || entered) focus_[int(page_)] = r.index;
+      ImGui::PopStyleColor(4);
+      ImGui::PopStyleVar(3);
+      ImGui::PopFont();
+      ImGui::SetCursorScreenPos(ImVec2(r.min.x, r.max.y));
+      ImGui::Dummy(ImVec2(width, 0));
+      if (done) {
+        const std::string nv = CleanTextSetting(s, text_buf_);
+        text_edit_cvar_.clear();
+        if (nv != s.value) s.value = nv, changed = true;
+      }
+    } else {
+      dl->AddRectFilled(cmin, cmax, Fade(color::Rgb(20, 16, 13), alpha), S(4));
+      dl->AddRect(cmin, cmax, Fade(r.focused ? color::kGold : color::kPanelBorder, alpha), S(4), 0, std::max(1.0f, S(1)));
+      const bool empty = s.value.empty();
+      const std::string shown = empty ? s.text_hint : s.value;
+      const float text_w = cmax.x - cmin.x - S(20);
+      FontRole role = FontRole::kBody;
+      if (Measure(role, shown).x > text_w) role = FontRole::kSmall;
+      const ImVec2 ts = Measure(role, shown);
+      Text(dl, role, ImVec2(cmin.x + S(10), (cmin.y + cmax.y - ts.y) * 0.5f),
+           Fade(empty ? color::kTextFaint : color::kText, alpha), shown, text_w);
+    }
   } else if (s.choices.empty()) {
     const bool on = s.value == "true";
     const ImVec2 tmin(cmax.x - S(50), (cmin.y + cmax.y) * 0.5f - S(13));
@@ -1084,7 +1138,7 @@ void LauncherMenu::SettingRow(Setting& s, const std::vector<Setting>& all, Inten
     // The old window's sliders took Ctrl-click to type a value (the F6 window still does); these step instead.
     for (const char* stale : {" Ctrl-click to type a value.", "Ctrl-click to type a value."})
       if (const size_t at = help_text_.find(stale); at != std::string::npos) help_text_.erase(at, std::strlen(stale));
-    if (!s.default_value.empty()) help_default_ = "Default: " + ValueLabel(s, s.default_value);
+    if (!s.default_value.empty()) help_default_ = "Default: " + (s.text ? s.default_value : ValueLabel(s, s.default_value));
     if (s.locked) {
       help_locked_ = true;
       help_note_ = "Set by a launch option (the command line or an environment variable), so it can't be changed "
@@ -1144,6 +1198,7 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
   for (size_t i = 0; i < settings.size(); ++i) {
     Setting& s = settings[i];
     if (s.page != page_) continue;
+    if (TwoWindowSettingHidden(s, settings)) continue;  // being retired: only shown to a player who uses it
     PageGroupHeading(s, group, width);
     if (!focus_cvar_.empty() && focus_cvar_ == s.cvar) focus_target_ = row_index_, focus_cvar_.clear();
     const bool kbm_dependent = s.cvar.starts_with("kbm_") && kbm_off;
@@ -1168,9 +1223,19 @@ void LauncherMenu::DrawPageRows(std::vector<Setting>& settings, const LauncherSt
     // Split-screen forces the pre-1.0 renderer for the session; the saved Renderer choice stays as it is (split_renderer.h).
     if ((s.cvar == "split_screen" || s.cvar == "renderer") && SplitScreenOn(settings))
       Note(SplitScreenNotice(settings), color::kWarn, width);
+    if (s.cvar == "netplay_peers") {
+      Note(YourAddressesHeading(st.local_addrs), color::kTextDim, width);  // nothing when the list is empty
+      for (const auto& line : st.local_addrs) Note(line, color::kText, width, FontRole::kLabel);
+    }
+    if (s.cvar == "coop_pads") Note(kTwoWindowRetiringNote, color::kTextDim, width);
     if (s.cvar == "user_signin_live" && s.value == "true") {
       switch (st.firewall) {
         case kFwAllowed: Note("Windows Firewall: allowed.", color::kTextDim, width); break;
+        case kFwAllowedNotPublic:
+          Note("Windows Firewall: allowed, but not on a network set to Public. If you use a VPN, Windows may treat it as "
+               "Public: set it to Private (Settings > Network & internet).",
+               color::kWarn, width);
+          break;
         case kFwNotAsked:
           Note("Windows is asking whether Skullburglar may use your network: choose Allow.", color::kWarn, width);
           break;

@@ -16,6 +16,9 @@ enum class FirewallState {
   kBlocked,        // a Block rule for this program covers the current network
   kPublicNetwork,  // allowed on private networks only, and this network is set to Public
   kUnknown,        // the firewall couldn't be read
+  // Last, so the numbers above stay what the launcher's menu mirrors:
+  kAllowedNotPublic,  // allowed on the active private networks, but another active network is Public (a VPN adapter
+                      // often is) and the rule doesn't cover Public, so traffic arriving there is dropped
 };
 
 #ifdef _WIN32

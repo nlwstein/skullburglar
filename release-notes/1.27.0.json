@@ -1,0 +1,9 @@
+[
+ "LAN co-op over virtual networks: games hosted on Radmin, Hamachi or ZeroTier now show up in the Join COOP list by themselves, including a network connected after the game started. For VPNs that don't carry LAN searches, such as Tailscale, type the host's address under \"Join by address\" (in the launcher's Co-op page or on the game's Play Game page). Only the joiner needs it. (GitHub #23)",
+ "Co-op players now show up under their computer's user name plus a short code, instead of both being \"User\". You can change it in the launcher's Co-op page under Your name.",
+ "The Join COOP list now lists every game that answers, says when it is searching, and says \"No games found\" with what to check when nothing answers.",
+ "Co-op menus use plain wording (LAN and Online instead of Xbox LIVE and System Link), skip the Xbox LIVE pages that did nothing on PC, and hide the unused Leaderboard entry.",
+ "Mouse and keyboard in menus: clicking empty space no longer opens a screen, Esc and the right mouse button go back, a small mouse nudge no longer steals the highlight, and the bottom button bar and OK dialogs can be clicked.",
+ "Split-screen co-op now uses the New renderer (it follows the launcher's Renderer setting): player 2's half of the screen is drawn correctly instead of going black. When player 2 pauses, the game now treats player 2 as the one who paused.",
+ "The launcher's old two-window co-op option is hidden unless you already use it; split-screen and LAN are the supported ways to play co-op."
+]

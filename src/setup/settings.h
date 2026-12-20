@@ -45,6 +45,9 @@ struct Setting {
   std::string slider_format = "%.2f";  // printf format of the slider's value
   LauncherPage page = LauncherPage::kMain;  // the launcher page it is on (set by the catalog's add())
   std::string group;              // heading over it on that page; empty = none. The catalog keeps a group's settings together
+  bool text = false;              // a text box (a string cvar): Enter or a click edits it, Enter or clicking away keeps it
+  int text_max = 0;               // text: the longest value, in bytes (0 = 200)
+  std::string text_hint;          // text: what the box says while the value is empty
   bool binding = false;           // a key binding (kbm_*: comma-separated key names), shown in the bindings table
   std::string default_value;      // the cvar's built-in value (Reset)
   // Live state for the window.

@@ -160,6 +160,9 @@ struct LauncherStatus {
   int update_stage = 0;  // 0 downloading, 1 verifying, 2+ installing (UpdateStage minus kDownloading)
   double update_done_mb = 0, update_total_mb = 0;
 
+  // This computer's IPv4 addresses for the Co-op page, "26.1.2.3 (may be Radmin)" (local_addrs.h); empty when none
+  std::vector<std::string> local_addrs;
+
   // Windows Firewall for LAN co-op (FirewallState as int)
   int firewall = 0;
   bool firewall_fixing = false;
@@ -291,6 +294,8 @@ class LauncherMenu {
   int confirm_focus_ = 1;       // 0 reset, 1 cancel
   bool text_input_active_ = false;
   bool focus_text_input_ = false;
+  std::string text_edit_cvar_;  // the text setting being edited ("" = none)
+  char text_buf_[256] = {};     // its text while it is edited
   LastInput last_input_ = LastInput::kKeyboardMouse;
   bool forced_input_ = false;
   bool glyph_strip_ = false;

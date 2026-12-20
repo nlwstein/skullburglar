@@ -322,6 +322,52 @@ int main() {
   assert(SaveErrorShort("Can't write /x/bots.toml (No such file or directory)") == "the settings folder can't be found");
   assert(SaveErrorShort("something else") == "the settings file can't be written");
 
+  // The co-op page's text settings, and the retired two-window rows.
+  {
+    auto find = [&](std::vector<Setting>& v, const char* cvar) -> Setting& {
+      for (auto& s : v)
+        if (s.cvar == cvar) return s;
+      assert(false && "not in the catalog");
+      return v.front();
+    };
+    std::vector<Setting> v = SettingsCatalog();
+    assert(find(v, "user_gamertag").text && find(v, "user_gamertag").text_max == 15);
+    assert(find(v, "netplay_peers").text && find(v, "netplay_peers").text_max == 200);
+    assert(page_of("user_gamertag") == LauncherPage::kCoop && group_of("user_gamertag") == "Over your network");
+    assert(page_of("netplay_peers") == LauncherPage::kCoop && group_of("netplay_peers") == "Over your network");
+    assert(!find(v, "user_gamertag").text_hint.empty() && !find(v, "netplay_peers").text_hint.empty());
+    for (const auto& s : v) assert(!s.text || (s.choices.empty() && s.slider_max == 0 && !s.binding));
+    // The name: made safe for the game; an empty or all-unusable one is the automatic name again.
+    Setting name = find(v, "user_gamertag");
+    name.default_value = "Alex";
+    assert(CleanTextSetting(name, "  Kay  ") == "Kay");
+    assert(CleanTextSetting(name, "Jos\xC3\xA9") == "Jos");
+    assert(CleanTextSetting(name, "") == "Alex");
+    assert(CleanTextSetting(name, "\xE5\xBC\xA0") == "Alex");
+    assert(CleanTextSetting(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "ABCDEFGHIJKLMNO");
+    // Join by address: trimmed, control characters out, cut at the limit without splitting a character.
+    Setting peers = find(v, "netplay_peers");
+    assert(CleanTextSetting(peers, "  26.1.2.3 , buddy\t") == "26.1.2.3 , buddy");
+    assert(CleanTextSetting(peers, "").empty());
+    assert(CleanTextSetting(peers, std::string(300, 'a')).size() == 200);
+    std::string multi(199, 'a');
+    multi += "\xC3\xA9";  // the two bytes of an e-acute straddle the 200-byte limit
+    assert(CleanTextSetting(peers, multi) == std::string(199, 'a'));
+    // Two-window co-op: hidden until it is in use, so a new install never sees it and an old bots.toml still can turn it off.
+    for (auto& s : v) s.default_value = s.choices.empty() ? "false" : s.choices[0].value;
+    find(v, "coop_pads").default_value = "1,2";
+    find(v, "coop").value = "false", find(v, "coop_pads").value = "1,2";
+    assert(TwoWindowSettingHidden(find(v, "coop"), v) && TwoWindowSettingHidden(find(v, "coop_pads"), v));
+    assert(!TwoWindowSettingHidden(find(v, "split_screen"), v) && !TwoWindowSettingHidden(find(v, "user_signin_live"), v));
+    find(v, "coop").value = "true";  // switched on in an old bots.toml
+    assert(!TwoWindowSettingHidden(find(v, "coop"), v) && !TwoWindowSettingHidden(find(v, "coop_pads"), v));
+    find(v, "coop").value = "false", find(v, "coop_pads").value = "2,1";  // off, but the controllers were chosen
+    assert(!TwoWindowSettingHidden(find(v, "coop"), v) && !TwoWindowSettingHidden(find(v, "coop_pads"), v));
+    find(v, "coop_pads").value = "1,2", find(v, "coop").locked = true;  // a launch option: shown, locked
+    assert(!TwoWindowSettingHidden(find(v, "coop"), v));
+    assert(SettingsCatalog().size() == v.size());  // the rows stay in the catalog: reset, save and --coop still know them
+  }
+
   // Split-screen forces the pre-1.0 renderer (split_renderer.h): the launcher says so only when it will happen. The Co-op
   // setting "Split-screen" on and the two-window setting off; the saved Renderer value never matters or changes.
   {
@@ -336,8 +382,9 @@ int main() {
       return v;
     };
     const std::string notice = "Split-screen uses the Pre-1.0 renderer for now \xE2\x80\x94 the new renderer doesn't draw player 2 yet.";
-    assert(SplitScreenNotice(with("true", "false", "new")) == notice);
-    assert(SplitScreenNotice(with("true", "false", "pre1")) == notice);
+    assert(SplitScreenNotice(with("true", "false", "new"), true) == notice);
+    assert(SplitScreenNotice(with("true", "false", "new"), false).empty());  // the safeguard off: the new renderer draws both halves
+    assert(SplitScreenNotice(with("true", "false", "pre1"), true) == notice);
     assert(SplitScreenOn(with("true", "false", "new")));
     assert(!SplitScreenOn(with("false", "false", "new")) && SplitScreenNotice(with("false", "false", "new")).empty());
     assert(!SplitScreenOn(with("true", "true", "new")));   // two windows override split-screen

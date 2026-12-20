@@ -523,7 +523,8 @@ class Renderer : public Pm4Sink {
   std::vector<VkShaderModule> fill_modules_;
   std::map<std::pair<uint32_t, VkFormat>, VkPipeline> fill_pipelines_;
   // Fill 4: the n1 renderer's host state (hybrid_fill.cpp), or null.
-  bool DrawSceneN1(Image& target, const bots::HybridCamera& cam, const VkRect2D& area);
+  // view_index: 0 for the family's first view; 1.. for the other local players' views (split-screen), each drawn into its own area.
+  bool DrawSceneN1(Image& target, const bots::HybridCamera& cam, const VkRect2D& area, uint32_t view_index = 0);
   // B-218: DrawSceneFill runs inside IssueDraw, after the draw's ring uploads and descriptor sets are made in the
   // current submission, so nothing it calls may Flush (the next submission slot has its own ring and descriptor pool;
   // the draw would then bind stale sets and read its index data from the wrong ring: a GPU page fault, a TDR on

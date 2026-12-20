@@ -235,12 +235,26 @@ std::vector<Setting> SettingsCatalog() {
   add(LauncherPage::kCoop, "Over your network", {"user_signin_live", "", "LAN co-op",
                "Play the story with another computer on your network. One player starts a story; the other picks "
                "Play Game, then Join COOP, and chooses it from the list. Both computers need this on. On Windows, "
-               "allow Skullburglar through the firewall when asked, or games won't be found.",
+               "allow Skullburglar through the firewall when asked, or games won't be found. If you use a VPN, Windows may "
+               "treat it as a Public network, which the firewall setting doesn't cover.",
                {}});
+  add(LauncherPage::kCoop, "Over your network", {"user_gamertag", "", "Your name",
+               "The name other players see in the game list and in the game. Automatic is this computer's user name plus a short "
+               "code, so two computers with the same user name show up under different names. Up to 15 letters, numbers, spaces, hyphens and underscores.",
+               {}});
+  s.back().text = true, s.back().text_max = 15, s.back().text_hint = "Automatic";
+  add(LauncherPage::kCoop, "Over your network", {"netplay_peers", "", "Join by address",
+               "Only needed on a VPN that doesn't pass the game's search, such as Tailscale or WireGuard. Radmin, "
+               "Hamachi, ZeroTier and home networks find games by themselves. Type the host's address on that network "
+               "(for example 100.64.0.2) or its computer name. Several are fine, separated by commas. The host should "
+               "then appear in the usual Join COOP list. Leave empty otherwise. Takes effect the next time the game "
+               "starts.",
+               {}});
+  s.back().text = true, s.back().text_max = 200, s.back().text_hint = "Only for Tailscale or WireGuard";
   // Page Coop: On one computer
   add(LauncherPage::kCoop, "On one computer", {"split_screen", "", "Split-screen co-op (experimental)",
                "One window, split top and bottom. During a story, press START on a second controller to join as "
-               "player 2; player 2 leaves with Quit in their pause menu. The two-window option below overrides it.",
+               "player 2; player 2 leaves with Quit in their pause menu.",
                {}});
   add(LauncherPage::kCoop, "On one computer", {"coop", "", "Co-op on this PC, two windows (experimental)",
                "Opens a second window for player 2. Player 1 starts a story; player 2 picks Join COOP and the game "

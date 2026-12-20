@@ -228,17 +228,22 @@ bool MouseKeyboardDriver::Pointer(float& x, float& y, uint32_t& moves) const {
   return x >= 0 && y >= 0 && has_focus_ && Enabled() && MenuMode();
 }
 
-void MouseKeyboardDriver::TakeEnterEvents(std::vector<bool>& out) {
+void MouseKeyboardDriver::TakeEnterEvents(std::vector<bool>& out, std::vector<bool>* from_mouse) {
   std::lock_guard lock(mutex_);
   out.swap(enter_events_);
   enter_events_.clear();
+  if (from_mouse) from_mouse->swap(enter_mouse_);
+  enter_mouse_.clear();
 }
 
 // Must be called with mutex_ held.
-void MouseKeyboardDriver::PushEnter(uint16_t vk, bool down) {
+void MouseKeyboardDriver::PushEnter(uint16_t vk, bool down, bool mouse) {
   if (enter_down_[vk] == down) return;  // key repeat
   enter_down_[vk] = down;
-  if (enter_events_.size() < 32) enter_events_.push_back(down);
+  if (enter_events_.size() < 32) {
+    enter_events_.push_back(down);
+    enter_mouse_.push_back(mouse);
+  }
 }
 
 void MouseKeyboardDriver::SetKey(uint16_t vk, bool down) {
@@ -250,7 +255,7 @@ void MouseKeyboardDriver::SetKey(uint16_t vk, bool down) {
       // A click that starts in a menu is Enter (confirm) until it is released, not the fire trigger.
       if (down && !key_down_[vk] && !enter_down_[vk]) click_is_enter_ = MenuMode();
       if (click_is_enter_) {
-        PushEnter(vk, down);
+        PushEnter(vk, down, true);
         if (!down) click_is_enter_ = false;
         return;
       }
@@ -488,7 +493,8 @@ void MouseKeyboardDriver::EnumerateDevices(std::vector<rex::input::DeviceInfo>& 
 
 X_RESULT MouseKeyboardDriver::GetDeviceState(rex::input::DeviceId id, rex::input::X_INPUT_STATE* out) {
   if (!Enabled() || id != kDevice) return X_ERROR_DEVICE_NOT_CONNECTED;
-  const bool live = has_focus_ && is_active();
+  static const bool probe_force = std::getenv("BOTS_MENU_PROBE") != nullptr;  // test only: the probe's window is never the active app
+  const bool live = has_focus_ && (is_active() || probe_force);
   const bool menu = MenuMode();
   if (menu != last_menu_) {
     last_menu_ = menu;
@@ -525,6 +531,18 @@ X_RESULT MouseKeyboardDriver::GetDeviceState(rex::input::DeviceId id, rex::input
     const auto now = std::chrono::steady_clock::now();
     for (int bit = 0; bit < 16; ++bit)
       if (now < tap_until_[bit]) buttons |= uint16_t(1u << bit);
+    // Menu back keys (see SetMenuBack): Escape and the right button press B on the screens that asked for it.
+    if (menu) {
+      const uint16_t back = menu_back_accept_.load(std::memory_order_relaxed) ? X_INPUT_GAMEPAD_A : X_INPUT_GAMEPAD_B;
+      const bool swallow = menu_back_swallow_.load(std::memory_order_relaxed);
+      if (menu_back_esc_.load(std::memory_order_relaxed) && (buttons & X_INPUT_GAMEPAD_START)) {
+        buttons = uint16_t(buttons & ~X_INPUT_GAMEPAD_START);
+        if (!swallow) buttons |= back;
+      }
+      if (!swallow && menu_back_rmb_.load(std::memory_order_relaxed) && key_down_[uint16_t(VirtualKey::kRButton)]) {
+        buttons |= back;
+      }
+    }
     out->gamepad.buttons = buttons;
     const bool driving = !menu && driving_.load(std::memory_order_relaxed);
     if (driving != last_driving_) {

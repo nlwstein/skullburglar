@@ -1,6 +1,8 @@
 #include "path_utf8.h"
 #include "coop.h"
+#include "gamertag.h"
 #include "script_input.h"
+#include "instr.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -19,7 +21,9 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
+#include <pwd.h>
 #include <spawn.h>
+#include <unistd.h>
 extern char** environ;
 #endif
 
@@ -185,6 +189,38 @@ int CoopPad() {
   return std::clamp(REXCVAR_GET(pad), 0, 4);
 }
 
+std::string DefaultPlayerName() {
+  std::string user, host;
+#if defined(_WIN32)
+  // ASCII only: gamertag.h drops the rest anyway, and this avoids the ANSI code page.
+  auto narrow = [](const wchar_t* w) {
+    std::string out;
+    for (; w && *w; ++w)
+      if (*w < 0x80) out.push_back(char(*w));
+    return out;
+  };
+  user = narrow(_wgetenv(L"USERNAME"));
+  host = narrow(_wgetenv(L"COMPUTERNAME"));
+#else
+  for (const char* var : {"USER", "LOGNAME"}) {
+    const char* v = std::getenv(var);
+    if (v && *v) {
+      user = v;
+      break;
+    }
+  }
+  if (user.empty()) {
+    if (const passwd* pw = getpwuid(geteuid()); pw && pw->pw_name) user = pw->pw_name;
+  }
+  char name[256] = {};
+  if (gethostname(name, sizeof(name) - 1) == 0) host = name;
+#endif
+  const std::string result = DefaultGamertag(user, GamertagSeed(host + "/" + user));
+  REXLOG_INFO("coop: default player name \"{}\" (from the user name \"{}\")", result,
+              SanitizeGamertag(user));
+  return result;
+}
+
 // BOTS_SPLIT_TEST (experiment): pads N -> user N as usual, and scripted input drives users 0 and 1 alike, so a second
 // local player has a connected controller on a machine without pads; the second scripted pad ("2/" steps) only user 1.
 class SplitTestAssignment final : public rex::input::DeviceAssignment {
@@ -194,12 +230,17 @@ class SplitTestAssignment final : public rex::input::DeviceAssignment {
     for (const auto& device : devices) {
       if (device.synthetic && device.name == ScriptInputDriver::kPad2Name) {
         users_[1].push_back(device.id);  // BOTS_INPUT "2/..." steps: player 2 alone
+      } else if (device.synthetic && device.name == "Instrumentation" && bots::instr::Player2Pad()) {
+        users_[0].push_back(device.id);  // BOTS_INSTR_P2: the control channel has a pad for each player
       } else if (device.synthetic) {
         users_[0].push_back(device.id), users_[1].push_back(device.id);
       } else if (device.ordinal < users_.size()) {
         users_[device.ordinal].push_back(device.id);
       }
     }
+    // Ground truth for the split-screen harness: which devices drive which player slot.
+    REXLOG_INFO("split-truth: pad map slot0={} slot1={} slot2={} slot3={} devices", users_[0].size(), users_[1].size(),
+                users_[2].size(), users_[3].size());
   }
   void DevicesForUser(uint32_t user_index, std::vector<rex::input::DeviceId>& out) const override {
     out.clear();

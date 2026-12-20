@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -31,6 +32,47 @@
 #endif
 
 namespace bots {
+
+// BOTS_N1_VIEWLOG=1: per-view trace of the New renderer's split-screen draw (hybrid.cpp: the camera per view family;
+// scene_feed.cpp: the scene walk; hybrid_fill.cpp: each n1 draw). Off by default. N1ViewLogGate(key, sig) is true when
+// the signature changed since the last call with that key, or after a second: the trace stays readable at 100+ calls
+// a second. Thread-safe, 16 keys.
+inline bool N1ViewLogOn() {
+  static const bool on = [] {
+    const char* v = std::getenv("BOTS_N1_VIEWLOG");
+    return v && v[0] != '0';
+  }();
+  return on;
+}
+inline bool N1ViewLogAll() {  // BOTS_N1_VIEWLOG=2: no rate limit (a few seconds of every call)
+  static const bool on = [] {
+    const char* v = std::getenv("BOTS_N1_VIEWLOG");
+    return v && v[0] == '2';
+  }();
+  return on;
+}
+inline bool N1ViewLogGate(uint64_t key, uint64_t sig) {
+  if (N1ViewLogAll()) return true;
+  struct Slot {
+    uint64_t key = ~0ull, sig = 0;
+    int64_t at = 0;
+  };
+  static std::mutex m;
+  static Slot slots[16];
+  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  std::lock_guard lock(m);
+  Slot* s = nullptr;
+  for (Slot& c : slots)
+    if (c.key == key) s = &c;
+  if (!s)
+    for (Slot& c : slots)
+      if (c.key == ~0ull) { s = &c; s->key = key; s->at = -100000; break; }
+  if (!s) return true;
+  if (s->sig == sig && now - s->at < 1000) return false;
+  s->sig = sig, s->at = now;
+  return true;
+}
 
 // UE3's camera for one frame, as the scene renderer would have used it. Matrices are UE3 FMatrix as stored: 16 floats,
 // row-major, row vectors (v' = v * M, translation in row 3); world space is UE3's (left-handed, Z up, cm).
@@ -53,6 +95,10 @@ struct HybridCamera {
   float fade_amount = 0;
   float god_exposure = 0;
   float god_screen[2] = {};  // light point in texture space for this view
+  // Split-screen: the view family holds one FSceneView per local player, and this camera is the first one's. `views` is
+  // how many the family has (1 for a single view); the others' cameras are in HybridState::cameras_extra[seq % kCameras]
+  // (same seq), so the renderer can draw every view of the marker's family (BOTS_N1_VIEWS=0: the first view only).
+  uint32_t views = 1;
 };
 
 // Fill 4 (n1, hybrid_fill.cpp): the static meshes UE3 has attached to its scene, read from the live engine objects
@@ -255,6 +301,9 @@ struct HybridState {
   std::atomic<uint32_t> n1_ready{0};
   std::atomic<uint64_t> markers_seen{0}, fills_drawn{0};  // renderer side, for the log
   HybridCamera cameras[kCameras] = {};
+  // The second and later views of the family published as `cameras[seq % kCameras]` (HybridCamera::views).
+  static constexpr int kExtraViews = 3;
+  HybridCamera cameras_extra[kCameras][kExtraViews] = {};
   // Fill 4: the newest scene. The game swaps its finished frame in, the renderer swaps it out (both under the lock).
   std::mutex scene_mutex;
   std::condition_variable scene_cv;  // notified when the game swaps a new scene in

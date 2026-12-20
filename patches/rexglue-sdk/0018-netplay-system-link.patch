@@ -31,10 +31,18 @@ index ec37017..9a08583 100644
  
    void set_kernel_state(KernelState* ks) { kernel_state_ = ks; }
 diff --git a/include/rex/system/xsocket.h b/include/rex/system/xsocket.h
-index a1b4443..f42a28d 100644
+index a1b4443..69d83c8 100644
 --- a/include/rex/system/xsocket.h
 +++ b/include/rex/system/xsocket.h
-@@ -127,6 +127,13 @@ class XSocket : public XObject {
+@@ -14,6 +14,7 @@
+ #include <queue>
+ 
+ #include <rex/math.h>
++#include <rex/system/netplay_addr.h>
+ #include <rex/system/xobject.h>
+ #include <rex/types.h>
+ 
+@@ -127,6 +128,13 @@ class XSocket : public XObject {
    // Queue a packet into our internal buffer.
    bool QueuePacket(uint32_t src_ip, uint16_t src_port, const uint8_t* buf, size_t len);
  
@@ -48,7 +56,7 @@ index a1b4443..f42a28d 100644
   private:
    XSocket(KernelState* kernel_state, uint64_t native_handle);
    uint64_t native_handle_ = -1;
-@@ -140,10 +147,38 @@ class XSocket : public XObject {
+@@ -140,10 +148,44 @@ class XSocket : public XObject {
    uint16_t bound_port_ = 0;
  
    bool broadcast_socket_ = false;
@@ -57,6 +65,8 @@ index a1b4443..f42a28d 100644
 +  bool connected_ = false;
 +  N_XSOCKADDR_IN peer_ = {};
 +  uint64_t trace_count_ = 0;
++  // Answers delivered since this socket last sent a broadcast search (netplay_addr::AnswerDedupe).
++  netplay_addr::AnswerDedupe answers_;
  
    std::unique_ptr<rex::thread::Event> event_;
    std::mutex incoming_packet_mutex_;
@@ -75,6 +85,10 @@ index a1b4443..f42a28d 100644
 +// Values are host order. LocalIp() is the address peers reach this instance at.
 +uint32_t Slot();
 +uint32_t LocalIp();
++// True for one of this machine's own addresses (a datagram from it is our own, looped back).
++bool IsLocalAddress(uint32_t ip);
++// How many datagrams other machines have sent us so far (a game list that is empty while this stays put found nobody).
++uint64_t PeerDatagrams();
 +uint16_t PortOffset(uint32_t slot);
 +bool Trace();
 +// XNADDR (36 bytes, guest layout) of the instance at (ip, slot), and back.
@@ -1078,20 +1092,24 @@ index a77f5e6..1d99636 100644
      auto setting_id = fmt::format("{:08X}", setting->setting_id);
      auto file_path = content_dir / setting_id;
 diff --git a/src/system/xsocket.cpp b/src/system/xsocket.cpp
-index 2d13ac8..b4a1ed9 100644
+index 2d13ac8..7ec95ba 100644
 --- a/src/system/xsocket.cpp
 +++ b/src/system/xsocket.cpp
-@@ -9,9 +9,18 @@
+@@ -9,11 +9,25 @@
   * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
   */
  
 +#include <algorithm>
 +#include <atomic>
 +#include <chrono>
++#include <cstdlib>
  #include <cstring>
++#include <future>
++#include <memory>
 +#include <mutex>
 +#include <random>
 +#include <string>
++#include <thread>
 +#include <vector>
  
 +#include <rex/cvar.h>
@@ -1099,8 +1117,11 @@ index 2d13ac8..b4a1ed9 100644
 +#include <rex/logging.h>
  #include <rex/platform.h>
  #include <rex/system/kernel_state.h>
++#include <rex/system/netplay_addr.h>
  #include <rex/system/xsocket.h>
-@@ -26,13 +35,404 @@
+ // #include <rex/system/xnet.h>
+ 
+@@ -26,13 +40,643 @@
  #include <WS2tcpip.h>
  #else
  #include <arpa/inet.h>
@@ -1108,6 +1129,7 @@ index 2d13ac8..b4a1ed9 100644
 +#include <fcntl.h>
 +#include <ifaddrs.h>
 +#include <net/if.h>
++#include <netdb.h>
  #include <netinet/in.h>
  #include <netinet/ip.h>
 +#include <netinet/tcp.h>
@@ -1122,14 +1144,16 @@ index 2d13ac8..b4a1ed9 100644
 +REXCVAR_DEFINE_STRING(netplay_address, "", "Netplay",
 +                      "IPv4 address other instances reach this one at (empty: primary interface)");
 +REXCVAR_DEFINE_STRING(netplay_peers, "", "Netplay",
-+                      "Comma-separated hosts that also get system link broadcasts (for networks "
-+                      "that drop broadcast, e.g. a VPN)");
++                      "Join by address: IPv4 addresses or host names (separated by commas, semicolons or spaces) that "
++                      "are searched directly as well as by broadcast, for networks that drop broadcast (a VPN or a "
++                      "virtual LAN such as Radmin, ZeroTier or Tailscale). Empty: broadcast only");
 +REXCVAR_DEFINE_BOOL(netplay_trace, false, "Netplay", "Log XNet / socket activity");
 +
  namespace rex::system {
  
 +namespace netplay {
 +namespace {
++std::atomic<uint64_t> g_peer_datagrams{0};
 +
 +constexpr uint16_t kPortBase = 10000;
 +constexpr uint16_t kSlotStride = 16;
@@ -1141,6 +1165,8 @@ index 2d13ac8..b4a1ed9 100644
 +// loopback copy instead (it doesn't depend on the host stack looping broadcasts back, or on a
 +// network being up), so they drop flagged packets from a local address.
 +constexpr uint8_t kViaBroadcast = 0x80;
++// A copy sent straight to a host named in netplay_peers: the receiver answers its broadcasts to that sender directly too.
++constexpr uint8_t kDirect = 0x40;
 +constexpr size_t kHeader = 4;
 +// Synthetic peer addresses: 169.254.250.0/24 + n.
 +constexpr uint32_t kSecureBase = 0xA9FEFA00;
@@ -1153,7 +1179,84 @@ index 2d13ac8..b4a1ed9 100644
 +// it from every other machine on the LAN while the subnet's broadcast address still arrived), and a
 +// system link game that never hears the search never shows up.
 +uint32_t broadcast_ip_ = 0xFFFFFFFF;
-+std::vector<uint32_t> extra_peers_;
++// Join by address (netplay_peers): the addresses to search directly. Host names are resolved on a thread of their own
++// (a lookup can take seconds) and again every minute; the state is never freed (the thread may outlive static
++// destruction at exit).
++struct PeerList {
++  std::mutex m;
++  std::vector<uint32_t> literal;   // addresses typed as numbers
++  std::vector<uint32_t> resolved;  // what the names resolve to now
++};
++PeerList& Peers() {
++  static PeerList* list = new PeerList;
++  return *list;
++}
++// The direct-search targets: typed addresses first, then resolved names, without repeats.
++std::vector<uint32_t> ExtraPeers() {
++  PeerList& p = Peers();
++  std::lock_guard<std::mutex> lock(p.m);
++  std::vector<uint32_t> out = p.literal;
++  for (uint32_t ip : p.resolved) {
++    if (std::find(out.begin(), out.end(), ip) == out.end()) out.push_back(ip);
++  }
++  return out;
++}
++// Machines that searched us by address (a kDirect datagram): our broadcasts also go straight to them for a while, because a
++// broadcast does not cross a virtual network or a VPN, so the host's answer would never reach the joiner. Empty on a plain LAN.
++std::mutex learned_mutex;
++std::vector<std::pair<uint32_t, std::chrono::steady_clock::time_point>> learned_;
++void LearnRequester(uint32_t ip) {
++  std::lock_guard<std::mutex> lock(learned_mutex);
++  const auto now = std::chrono::steady_clock::now();
++  for (auto& e : learned_) {
++    if (e.first == ip) { e.second = now; return; }
++  }
++  if (learned_.size() < 16) learned_.emplace_back(ip, now);
++}
++std::vector<uint32_t> LearnedRequesters() {
++  std::lock_guard<std::mutex> lock(learned_mutex);
++  const auto now = std::chrono::steady_clock::now();
++  std::erase_if(learned_, [&](const auto& e) { return now - e.second > std::chrono::seconds(60); });
++  std::vector<uint32_t> out;
++  for (const auto& e : learned_) out.push_back(e.first);
++  return out;
++}
++// The networks a search goes out on (see netplay_addr::BuildSearchSet): the broadcast address of every up IPv4 adapter that
++// has one, so a virtual LAN that carries broadcast (Radmin, Hamachi, ZeroTier) is searched without typing an address. The
++// list is rebuilt every 30 seconds (a VPN connected after launch), so it is read and written under a lock. Never freed
++// (the refresh thread may outlive static destruction at exit).
++struct SearchState {
++  std::mutex m;
++  netplay_addr::SearchSet set;
++  std::vector<uint32_t> first_ips;  // the addresses the game chose at startup (kept first, never dropped)
++};
++SearchState& Search() {
++  static SearchState* state = new SearchState;
++  return *state;
++}
++void RefreshSearch();
++// Where a broadcast goes in addition to broadcast_ip_. The list is rebuilt here when it is more than 5 seconds old, so a
++// virtual LAN connected mid-game is searched by the next search (getifaddrs is a few microseconds).
++std::vector<uint32_t> BroadcastTargets() {
++  static std::atomic<int64_t> last_ms{0};
++  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
++                          std::chrono::steady_clock::now().time_since_epoch()).count();
++  int64_t was = last_ms.load();
++  if (now - was > 5000 && last_ms.compare_exchange_strong(was, now)) RefreshSearch();
++  SearchState& s = Search();
++  std::lock_guard<std::mutex> lock(s.m);
++  return s.set.broadcasts;
++}
++
++// BOTS_NET_DEDUPE=0 turns the one-answer-per-host filter off (every copy of an answer reaches the game, as in 1.27.0 before
++// this change). Read once.
++bool DedupeEnabled() {
++  static const bool on = [] {
++    const char* v = std::getenv("BOTS_NET_DEDUPE");
++    return !(v && v[0] == '0');
++  }();
++  return on;
++}
 +
 +std::mutex peers_mutex;
 +struct Peer {
@@ -1174,15 +1277,16 @@ index 2d13ac8..b4a1ed9 100644
 +  return ntohl(a.s_addr);
 +}
 +
-+uint32_t DetectLocalIp() {
-+  // A connected UDP socket sends nothing; getsockname reports the interface the route uses.
++// The address of the interface that routes to `toward` (default: 10.255.255.255, a private address no network answers
++// for, so the default route's interface). A connected UDP socket sends nothing; getsockname reports the route's choice.
++uint32_t DetectLocalIp(uint32_t toward = 0x0AFFFFFF) {
 +  uint32_t ip = 0;
 +  auto fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 +  if (fd < 0) return 0x7F000001;
 +  sockaddr_in to{};
 +  to.sin_family = AF_INET;
 +  to.sin_port = htons(9);
-+  to.sin_addr.s_addr = htonl(0x0AFFFFFF);  // 10.255.255.255
++  to.sin_addr.s_addr = htonl(toward);
 +  if (::connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0) {
 +    sockaddr_in me{};
 +    socklen_t len = sizeof(me);
@@ -1191,6 +1295,25 @@ index 2d13ac8..b4a1ed9 100644
 +  rex::net::socket_close(fd);
 +  return ip ? ip : 0x7F000001;
 +}
++
++// IPv4 addresses of a host name ("" -> none).
++std::vector<uint32_t> ResolveName(const std::string& name) {
++  std::vector<uint32_t> out;
++  addrinfo hints{};
++  hints.ai_family = AF_INET;
++  hints.ai_socktype = SOCK_DGRAM;
++  addrinfo* list = nullptr;
++  if (getaddrinfo(name.c_str(), nullptr, &hints, &list) != 0) return out;
++  for (addrinfo* a = list; a; a = a->ai_next) {
++    if (a->ai_family != AF_INET) continue;
++    uint32_t ip = ntohl(reinterpret_cast<sockaddr_in*>(a->ai_addr)->sin_addr.s_addr);
++    if (ip && (ip >> 24) != 127 && std::find(out.begin(), out.end(), ip) == out.end()) out.push_back(ip);
++  }
++  freeaddrinfo(list);
++  return out;
++}
++
++std::string IpString(uint32_t ip);
 +
 +// The broadcast address of the interface that has `ip`, or 255.255.255.255 if there's none.
 +uint32_t DetectBroadcast(uint32_t ip) {
@@ -1228,6 +1351,70 @@ index 2d13ac8..b4a1ed9 100644
 +  return (ip & mask) | ~mask;
 +}
 +
++// Every IPv4 address of every adapter, with its mask and flags.
++std::vector<netplay_addr::Iface> EnumerateInterfaces() {
++  std::vector<netplay_addr::Iface> out;
++#if REX_PLATFORM_WIN32
++  auto fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
++  if (fd != INVALID_SOCKET) {
++    INTERFACE_INFO list[64];
++    DWORD bytes = 0;
++    if (WSAIoctl(fd, SIO_GET_INTERFACE_LIST, nullptr, 0, list, sizeof(list), &bytes, nullptr, nullptr) == 0) {
++      for (DWORD i = 0; i < bytes / sizeof(INTERFACE_INFO); ++i) {
++        netplay_addr::Iface f;
++        f.ip = ntohl(list[i].iiAddress.AddressIn.sin_addr.s_addr);
++        f.mask = ntohl(list[i].iiNetmask.AddressIn.sin_addr.s_addr);
++        f.up = (list[i].iiFlags & IFF_UP) != 0;
++        f.broadcast = (list[i].iiFlags & IFF_BROADCAST) != 0;
++        f.loopback = (list[i].iiFlags & IFF_LOOPBACK) != 0;
++        out.push_back(f);
++      }
++    }
++    rex::net::socket_close(fd);
++  }
++#else
++  ifaddrs* list = nullptr;
++  if (getifaddrs(&list) == 0) {
++    for (ifaddrs* a = list; a; a = a->ifa_next) {
++      if (!a->ifa_addr || !a->ifa_netmask || a->ifa_addr->sa_family != AF_INET) continue;
++      netplay_addr::Iface f;
++      f.ip = ntohl(reinterpret_cast<sockaddr_in*>(a->ifa_addr)->sin_addr.s_addr);
++      f.mask = ntohl(reinterpret_cast<sockaddr_in*>(a->ifa_netmask)->sin_addr.s_addr);
++      f.up = (a->ifa_flags & IFF_UP) != 0;
++      f.broadcast = (a->ifa_flags & IFF_BROADCAST) != 0;
++      f.loopback = (a->ifa_flags & IFF_LOOPBACK) != 0;
++      out.push_back(f);
++    }
++    freeifaddrs(list);
++  }
++#endif
++  return out;
++}
++
++// Rebuild the search list; log it when it changed (and the first time). No user or computer names, only addresses.
++void RefreshSearch() {
++  SearchState& s = Search();
++  std::vector<uint32_t> first;
++  {
++    std::lock_guard<std::mutex> lock(s.m);
++    first = s.first_ips;
++  }
++  netplay_addr::SearchSet set = netplay_addr::BuildSearchSet(EnumerateInterfaces(), broadcast_ip_, first);
++  bool changed;
++  {
++    std::lock_guard<std::mutex> lock(s.m);
++    changed = !(s.set == set);
++    if (changed) s.set = set;
++  }
++  if (changed) {
++    std::string text;
++    for (uint32_t b : set.broadcasts) text += (text.empty() ? "" : ", ") + IpString(b);
++    std::string own;
++    for (uint32_t a : set.addresses) own += (own.empty() ? "" : ", ") + IpString(a);
++    REXLOG_INFO("netplay: searching {} network(s), broadcast to {} (this computer: {})", set.broadcasts.size(), text, own);
++  }
++}
++
 +void Init() {
 +  std::call_once(init_once, [] {
 +#if REX_PLATFORM_WIN32
@@ -1257,23 +1444,88 @@ index 2d13ac8..b4a1ed9 100644
 +      REXLOG_WARN("netplay: no free slot (8 instances running?), using 7");
 +      slot_ = kMaxSlots - 1;
 +    }
++    // Join by address: the hosts to search directly. Numbers are used as they are; names are resolved on a thread.
++    std::vector<std::string> names;
++    for (const std::string& item : netplay_addr::SplitHostList(REXCVAR_GET(netplay_peers))) {
++      uint32_t ip = 0;
++      if (netplay_addr::ParseIpv4(item, &ip)) {
++        Peers().literal.push_back(ip);
++      } else if (netplay_addr::IsHostName(item)) {
++        names.push_back(item);
++      } else {
++        REXLOG_WARN("netplay: \"{}\" in netplay_peers is not an address or a host name, ignored", item);
++      }
++    }
++    if (!names.empty()) {
++      auto first = std::make_shared<std::promise<void>>();
++      std::future<void> first_done = first->get_future();
++      std::thread([names, first] {
++        bool signalled = false;
++        for (;;) {
++          std::vector<uint32_t> all;
++          for (const std::string& name : names) {
++            const std::vector<uint32_t> ips = ResolveName(name);
++            if (ips.empty()) {
++              REXLOG_WARN("netplay: could not resolve \"{}\" (will try again)", name);
++            }
++            for (uint32_t ip : ips) all.push_back(ip);
++          }
++          std::vector<uint32_t> before;
++          {
++            std::lock_guard<std::mutex> lock(Peers().m);
++            before = Peers().resolved;
++            Peers().resolved = all;
++          }
++          if (before != all) {
++            std::string text;
++            for (uint32_t ip : all) text += (text.empty() ? "" : ", ") + IpString(ip);
++            REXLOG_INFO("netplay: names in netplay_peers resolve to {}", text.empty() ? "nothing" : text);
++          }
++          if (!signalled) first->set_value(), signalled = true;
++          std::this_thread::sleep_for(std::chrono::seconds(60));
++        }
++      }).detach();
++      // Wait briefly, so the first address is known when the route to it is chosen below; a slow lookup goes on alone.
++      first_done.wait_for(std::chrono::seconds(2));
++    }
++    const std::vector<uint32_t> peers = ExtraPeers();
 +    std::string addr = REXCVAR_GET(netplay_address);
-+    local_ip_ = addr.empty() ? DetectLocalIp() : ParseIp(addr);
++    const uint32_t default_ip = DetectLocalIp();
++    uint32_t toward_peer = 0;
++    // The adapter that reaches the first peer, not the default route's: on a virtual LAN they are different adapters.
++    if (!peers.empty()) toward_peer = DetectLocalIp(peers.front());
++    if (!addr.empty()) {
++      local_ip_ = ParseIp(addr);
++    } else {
++      local_ip_ = toward_peer && (toward_peer >> 24) != 127 ? toward_peer : default_ip;
++    }
 +    if (!local_ip_) local_ip_ = 0x7F000001;
 +    broadcast_ip_ = DetectBroadcast(local_ip_);
-+    std::string list = REXCVAR_GET(netplay_peers);
-+    for (size_t pos = 0; pos < list.size();) {
-+      size_t end = list.find(',', pos);
-+      std::string item = list.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
-+      item.erase(0, item.find_first_not_of(' '));
-+      item.erase(item.find_last_not_of(' ') + 1);
-+      if (uint32_t ip = ParseIp(item)) extra_peers_.push_back(ip);
-+      pos = end == std::string::npos ? list.size() : end + 1;
++    {
++      std::lock_guard<std::mutex> lock(Search().m);
++      for (uint32_t ip : {local_ip_, default_ip, toward_peer}) {
++        if (ip && (ip >> 24) != 127) Search().first_ips.push_back(ip);
++      }
 +    }
 +    REXLOG_INFO("netplay: slot {} at {}.{}.{}.{} (broadcast {}.{}.{}.{}), guest port P = host port P+{}", slot_,
 +                local_ip_ >> 24, (local_ip_ >> 16) & 0xFF, (local_ip_ >> 8) & 0xFF, local_ip_ & 0xFF,
 +                broadcast_ip_ >> 24, (broadcast_ip_ >> 16) & 0xFF, (broadcast_ip_ >> 8) & 0xFF,
 +                broadcast_ip_ & 0xFF, PortOffset(slot_));
++    RefreshSearch();
++    // A virtual LAN connected after launch: look again every 30 seconds.
++    std::thread([] {
++      for (;;) {
++        std::this_thread::sleep_for(std::chrono::seconds(30));
++        RefreshSearch();
++      }
++    }).detach();
++    if (!peers.empty() || !names.empty()) {
++      std::string text;
++      for (uint32_t ip : peers) text += (text.empty() ? "" : ", ") + IpString(ip);
++      REXLOG_INFO("netplay: join by address: searching {} directly{}; this computer's address toward it: {}",
++                  text.empty() ? "(names still resolving)" : text, names.empty() ? "" : " (and names)",
++                  toward_peer ? IpString(toward_peer) : std::string("unknown"));
++    }
 +  });
 +}
 +
@@ -1317,6 +1569,14 @@ index 2d13ac8..b4a1ed9 100644
 +uint32_t LocalIp() {
 +  Init();
 +  return local_ip_;
++}
++uint64_t PeerDatagrams() { return g_peer_datagrams.load(std::memory_order_relaxed); }
++bool IsLocalAddress(uint32_t ip) {
++  Init();
++  SearchState& s = Search();
++  std::lock_guard<std::mutex> lock(s.m);
++  const auto& own = s.set.addresses;
++  return std::find(own.begin(), own.end(), ip) != own.end();
 +}
 +uint16_t PortOffset(uint32_t slot) {
 +  return uint16_t(kPortBase + kSlotStride * std::min(slot, kMaxSlots - 1));
@@ -1505,7 +1765,7 @@ index 2d13ac8..b4a1ed9 100644
  XSocket::XSocket(KernelState* kernel_state) : XObject(kernel_state, kObjectType) {}
  
  XSocket::XSocket(KernelState* kernel_state, uint64_t native_handle)
-@@ -46,6 +446,7 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
+@@ -46,6 +690,7 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
    af_ = af;
    type_ = type;
    proto_ = proto;
@@ -1513,7 +1773,7 @@ index 2d13ac8..b4a1ed9 100644
  
    if (proto == Protocol::X_IPPROTO_VDP) {
      // VDP is a layer on top of UDP.
-@@ -53,15 +454,24 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
+@@ -53,15 +698,24 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
    }
  
    native_handle_ = socket(af, type, proto);
@@ -1539,7 +1799,7 @@ index 2d13ac8..b4a1ed9 100644
    if (ret != 0) {
      return X_STATUS_UNSUCCESSFUL;
    }
-@@ -69,6 +479,8 @@ X_STATUS XSocket::Close() {
+@@ -69,6 +723,8 @@ X_STATUS XSocket::Close() {
    return X_STATUS_SUCCESS;
  }
  
@@ -1548,7 +1808,7 @@ index 2d13ac8..b4a1ed9 100644
  X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t optlen) {
    if (level == 0xFFFF && (optname == 0x5801 || optname == 0x5802)) {
      // Disable socket encryption
-@@ -76,32 +488,159 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
+@@ -76,32 +732,159 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
      return X_STATUS_SUCCESS;
    }
  
@@ -1721,7 +1981,7 @@ index 2d13ac8..b4a1ed9 100644
    if (ret < 0) {
      return X_STATUS_UNSUCCESSFUL;
    }
-@@ -110,17 +649,45 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+@@ -110,14 +893,42 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
  }
  
  X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
@@ -1743,10 +2003,10 @@ index 2d13ac8..b4a1ed9 100644
    bound_ = true;
 -  bound_port_ = name->sin_port;
 +  bound_port_ = guest_port;
- 
-   return X_STATUS_SUCCESS;
- }
- 
++
++  return X_STATUS_SUCCESS;
++}
++
 +X_STATUS XSocket::GetSockName(N_XSOCKADDR_IN* name) {
 +  sockaddr_in host{};
 +  socklen_t len = sizeof(host);
@@ -1759,17 +2019,14 @@ index 2d13ac8..b4a1ed9 100644
 +  std::memset(name->x_sin_zero, 0, sizeof(name->x_sin_zero));
 +  return X_STATUS_SUCCESS;
 +}
-+
+ 
 +X_STATUS XSocket::GetPeerName(N_XSOCKADDR_IN* name) {
 +  if (!connected_) return X_STATUS_UNSUCCESSFUL;
 +  *name = peer_;
-+  return X_STATUS_SUCCESS;
-+}
-+
- X_STATUS XSocket::Listen(int backlog) {
-   int ret = listen(native_handle_, backlog);
-   if (ret < 0) {
-@@ -131,21 +698,25 @@ X_STATUS XSocket::Listen(int backlog) {
+   return X_STATUS_SUCCESS;
+ }
+ 
+@@ -131,21 +942,25 @@ X_STATUS XSocket::Listen(int backlog) {
  }
  
  object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
@@ -1802,7 +2059,7 @@ index 2d13ac8..b4a1ed9 100644
    socket->af_ = af_;
    socket->type_ = type_;
    socket->proto_ = proto_;
-@@ -158,78 +729,135 @@ int XSocket::Shutdown(int how) {
+@@ -158,78 +973,181 @@ int XSocket::Shutdown(int how) {
  }
  
  int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
@@ -1834,9 +2091,13 @@ index 2d13ac8..b4a1ed9 100644
 -
 -      return data_len;
 -    }
--  }
++  if (type_ != X_SOCK_DGRAM) {
++    int ret = recv(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags);
++    if (from_len) *from_len = 0;
++    return ret;
+   }
 -  */
--
+ 
 -  sockaddr_in nfrom;
 -  socklen_t nfromlen = sizeof(sockaddr_in);
 -  int ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
@@ -1846,12 +2107,8 @@ index 2d13ac8..b4a1ed9 100644
 -    from->sin_addr = ntohl(nfrom.sin_addr.s_addr);  // BE <- BE
 -    from->sin_port = nfrom.sin_port;
 -    std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
-+  if (type_ != X_SOCK_DGRAM) {
-+    int ret = recv(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags);
-+    if (from_len) *from_len = 0;
-+    return ret;
-   }
- 
+-  }
+-
 -  if (from_len) {
 -    *from_len = nfromlen;
 +  std::vector<uint8_t> tmp(size_t(buf_len) + netplay::kHeader);
@@ -1873,17 +2130,50 @@ index 2d13ac8..b4a1ed9 100644
 +      uint32_t slot = std::min<uint32_t>(tmp[3], netplay::kMaxSlots - 1);
 +      // A broadcast from this machine (ours, or another instance's: that one also came by
 +      // loopback), looped back by the host stack: a 360 never sees its own.
-+      bool local = src_ip == netplay::LocalIp() || src_ip == 0x7F000001;
++      bool local = src_ip == netplay::LocalIp() || src_ip == 0x7F000001 || netplay::IsLocalAddress(src_ip);
 +      if (local && ((tmp[2] & netplay::kViaBroadcast) ||
 +                    (broadcast_socket_ && slot == netplay::Slot()))) {
 +        continue;
 +      }
++      if (tmp[2] & netplay::kDirect) {
++        static std::atomic<int> told{0};
++        if (told.fetch_add(1) < 2) REXLOG_INFO("netplay: {} searches this game by address; answering it directly too", netplay::IpString(src_ip));
++        netplay::LearnRequester(src_ip);
++      }
++      // One answer per host: a search goes out by several paths and the host answers each copy on each of its adapters; the
++      // copies are the same bytes (before the address correction below), so only the first reaches the game and the list
++      // shows the host once. Broadcast-flagged datagrams only (searches and their answers), never the game's own traffic.
++      // BOTS_NET_DEDUPE=0 delivers every copy again.
++      if ((tmp[2] & netplay::kViaBroadcast) && netplay::DedupeEnabled()) {
++        const uint64_t key = netplay_addr::AnswerKey(tmp.data() + netplay::kHeader, size_t(ret) - netplay::kHeader, slot);
++        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                                   std::chrono::steady_clock::now().time_since_epoch()).count();
++        if (answers_.IsRepeat(key, now_ms)) {
++          static std::atomic<int> dropped{0};
++          if (dropped.fetch_add(1) < 4 || TracePacket(trace_count_)) {
++            REXLOG_INFO("netplay: socket {:X} dropped a repeat of an answer already delivered ({} bytes from {}, slot {})",
++                        handle(), ret - int(netplay::kHeader), netplay::IpString(src_ip), slot);
++          }
++          continue;
++        }
++      }
++      netplay::g_peer_datagrams.fetch_add(1, std::memory_order_relaxed);
 +      if (slot != 0 || !netplay::PlainPeer(netplay::Canonical(src_ip), &guest_ip)) {
 +        guest_ip = netplay::SecureAddr(src_ip, slot);
 +      }
 +      guest_port = GuestPort(src_port, slot);
 +      payload += netplay::kHeader;
 +      len -= int(netplay::kHeader);
++      // A session beacon carries its sender's XNADDR, which names the address of the adapter that routes to
++      // 10.255.255.255. Over a virtual LAN that is not the address this datagram came from, and only that one reaches
++      // the sender, so the address it really came from replaces it (it is the same one on a plain LAN).
++      if (netplay_addr::RewriteXnAddr(tmp.data() + netplay::kHeader, size_t(len), src_ip, slot)) {
++        static std::atomic<int> logged{0};
++        if (logged.fetch_add(1) < 8 || TracePacket(trace_count_)) {
++          REXLOG_INFO("netplay: slot {} at {} advertised another address; using the one its datagram came from", slot,
++                      netplay::IpString(src_ip));
++        }
++      }
 +    }
 +    std::memcpy(buf, payload, std::min<size_t>(size_t(len), buf_len));
 +    if (TracePacket(trace_count_)) {
@@ -1960,11 +2250,24 @@ index 2d13ac8..b4a1ed9 100644
 +    // Every slot on every machine on the segment, plus netplay_peers (flagged copies), and this
 +    // machine's other slots over loopback (works without a network, too).
 +    ret = -1;
++    answers_.Reset();  // a new search: its answers are new answers (see AnswerDedupe)
++    const std::vector<uint32_t> peers = netplay::ExtraPeers();
++    const std::vector<uint32_t> learned = netplay::LearnedRequesters();
++    const std::vector<uint32_t> targets = netplay::BroadcastTargets();
 +    for (uint32_t s = 0; s < netplay::kMaxSlots; ++s) {
 +      uint16_t port = HostPort(dst_port, s);
 +      pkt[2] = netplay::kVersion | netplay::kViaBroadcast;
 +      int r = send_one(netplay::broadcast_ip_, port);
-+      for (uint32_t ip : netplay::extra_peers_) send_one(ip, port);
++      // The other networks this machine is on (a virtual LAN next to the real one) and the hosts searched by address.
++      for (uint32_t b : targets) {
++        if (b != netplay::broadcast_ip_) send_one(b, port);
++      }
++      pkt[2] = netplay::kVersion | netplay::kViaBroadcast | netplay::kDirect;
++      for (uint32_t ip : peers) send_one(ip, port);
++      pkt[2] = netplay::kVersion | netplay::kViaBroadcast;
++      for (uint32_t ip : learned) {
++        if (std::find(peers.begin(), peers.end(), ip) == peers.end()) send_one(ip, port);
++      }
 +      pkt[2] = netplay::kVersion;
 +      if (s != netplay::Slot()) {
 +        int l = send_one(0x7F000001, port);
@@ -2025,3 +2328,270 @@ index 2b222da..5e48621 100644
        return X_E_SUCCESS;
      }
      case 0x000B0011: {
+diff --git a/include/rex/system/netplay_addr.h b/include/rex/system/netplay_addr.h
+new file mode 100644
+index 0000000..1712680
+--- /dev/null
++++ b/include/rex/system/netplay_addr.h
+@@ -0,0 +1,261 @@
++// Address helpers for system link over a network that doesn't carry broadcasts (Radmin, ZeroTier, Tailscale, a VPN):
++// the list of hosts to search directly (netplay_peers), and the correction of an advertised address by the address a
++// datagram really came from. Header-only and free of sockets, so tests/netplay_addr_test.cpp builds it alone.
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace rex::system::netplay_addr {
++
++// "10.0.0.2, buddy.example;10.0.0.3" -> {"10.0.0.2", "buddy.example", "10.0.0.3"}. Separators: comma, semicolon,
++// space, tab, newline. Empty entries and repeats (any case) are dropped; at most `max_entries` are kept. A trailing
++// ":port" is dropped (system link uses fixed ports), as are "http://"-style prefixes, a trailing "/" and a trailing dot.
++inline std::vector<std::string> SplitHostList(std::string_view text, size_t max_entries = 16) {
++  std::vector<std::string> out;
++  size_t i = 0;
++  auto is_sep = [](char c) { return c == ',' || c == ';' || c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
++  while (i < text.size() && out.size() < max_entries) {
++    while (i < text.size() && is_sep(text[i])) ++i;
++    size_t j = i;
++    while (j < text.size() && !is_sep(text[j])) ++j;
++    std::string item(text.substr(i, j - i));
++    i = j;
++    if (item.empty()) continue;
++    if (const size_t scheme = item.find("://"); scheme != std::string::npos) item.erase(0, scheme + 3);
++    while (!item.empty() && (item.back() == '/' || item.back() == '.')) item.pop_back();
++    if (const size_t colon = item.rfind(':'); colon != std::string::npos && item.find(':') == colon) {
++      bool digits = colon + 1 < item.size();
++      for (size_t k = colon + 1; k < item.size(); ++k) digits = digits && item[k] >= '0' && item[k] <= '9';
++      if (digits) item.erase(colon);
++    }
++    if (item.empty()) continue;
++    bool seen = false;
++    for (const std::string& have : out) {
++      if (have.size() != item.size()) continue;
++      bool same = true;
++      for (size_t k = 0; k < have.size() && same; ++k)
++        same = (have[k] | 0x20) == (item[k] | 0x20);  // ASCII case folding is enough for the letters and digits kept
++      seen = seen || same;
++    }
++    if (!seen) out.push_back(std::move(item));
++  }
++  return out;
++}
++
++// Strict dotted-quad IPv4 (four decimal numbers 0-255, no leading zeros beyond a single "0", no spaces). The address in
++// host order. Refuses 0.0.0.0, 255.255.255.255 and multicast (224 and up): none can be a computer to search.
++inline bool ParseIpv4(std::string_view s, uint32_t* ip) {
++  uint32_t value = 0;
++  int parts = 0;
++  size_t i = 0;
++  while (parts < 4) {
++    if (i >= s.size() || s[i] < '0' || s[i] > '9') return false;
++    const size_t start = i;
++    uint32_t n = 0;
++    while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
++      n = n * 10 + uint32_t(s[i] - '0');
++      if (n > 255 || i - start >= 3) return false;
++      ++i;
++    }
++    if (i - start > 1 && s[start] == '0') return false;
++    value = (value << 8) | n;
++    ++parts;
++    if (parts < 4) {
++      if (i >= s.size() || s[i] != '.') return false;
++      ++i;
++    }
++  }
++  if (i != s.size()) return false;
++  if (value == 0 || value == 0xFFFFFFFFu || (value >> 24) >= 224) return false;
++  if (ip) *ip = value;
++  return true;
++}
++
++// A DNS-style name worth resolving: letters, digits, hyphens and dots, labels of 1-63 characters, 253 in all, not
++// starting or ending a label with a hyphen, and not all digits and dots (that is a mistyped address, not a name).
++inline bool IsHostName(std::string_view s) {
++  if (s.empty() || s.size() > 253) return false;
++  bool has_letter = false;
++  size_t label = 0;
++  for (size_t i = 0; i < s.size(); ++i) {
++    const char c = s[i];
++    const bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
++    const bool digit = c >= '0' && c <= '9';
++    if (c == '.') {
++      if (label == 0 || s[i - 1] == '-') return false;
++      label = 0;
++      continue;
++    }
++    if (!alpha && !digit && c != '-') return false;
++    if (c == '-' && label == 0) return false;
++    has_letter = has_letter || alpha;
++    if (++label > 63) return false;
++  }
++  return label != 0 && s.back() != '-' && has_letter;
++}
++
++// An advertised XNADDR (36 bytes: ina 4, inaOnline 4, wPortOnline 2, abEnet 6, abOnline 20) as the netplay layer builds
++// it: ina and abEnet[2..5] hold the address, abEnet[0..1] = 0x02, 0x50|slot, wPortOnline[1] = slot, and abOnline starts
++// with "RXNP" and the slot. A host puts the address of the adapter that routes to 10.255.255.255 there; on a computer
++// with several adapters (a virtual LAN next to the real one) that is often not the one the other player reaches.
++inline constexpr size_t kXnAddrSize = 36;
++
++// Where the XNADDR starts in `payload` if one with `slot` is in it (the "RXNP" marker plus the other fixed bytes), or
++// npos. The marker is at byte 16 of the structure.
++inline size_t FindXnAddr(const uint8_t* payload, size_t len, uint32_t slot) {
++  if (len < kXnAddrSize) return std::string::npos;
++  for (size_t at = 0; at + kXnAddrSize <= len; ++at) {
++    const uint8_t* x = payload + at;
++    if (std::memcmp(x + 16, "RXNP", 4) != 0) continue;
++    if (x[20] != uint8_t(slot) || x[9] != uint8_t(slot) || x[10] != 0x02 || x[11] != uint8_t(0x50 | slot)) continue;
++    if (std::memcmp(x + 0, x + 12, 4) != 0) continue;  // ina and the address in abEnet are the same
++    return at;
++  }
++  return std::string::npos;
++}
++
++// A datagram from `src_ip` (host order) sent by the instance in `slot` carries that instance's XNADDR. Whatever address
++// it advertises, the address the datagram really came from is the one that reaches it from here, so write that into the
++// XNADDR. Returns true when it changed anything. Left alone: loopback sources (an instance on this computer: its
++// advertised address is already right) and an address that already matches.
++inline bool RewriteXnAddr(uint8_t* payload, size_t len, uint32_t src_ip, uint32_t slot) {
++  if ((src_ip >> 24) == 127 || src_ip == 0) return false;
++  const size_t at = FindXnAddr(payload, len, slot);
++  if (at == std::string::npos) return false;
++  const uint8_t want[4] = {uint8_t(src_ip >> 24), uint8_t(src_ip >> 16), uint8_t(src_ip >> 8), uint8_t(src_ip)};
++  if (std::memcmp(payload + at, want, 4) == 0) return false;
++  std::memcpy(payload + at, want, 4);
++  std::memcpy(payload + at + 12, want, 4);
++  return true;
++}
++
++// ---- Which networks a search goes out on --------------------------------------------------------------------------
++// A computer can be on several networks at once: the home LAN with the default route, and virtual LANs (Radmin,
++// Hamachi, ZeroTier) that carry broadcast but are not the default route. The search is sent to the subnet-directed
++// broadcast address of every usable network, so those are found without typing an address. Pure logic; the adapter
++// list itself comes from the operating system (xsocket.cpp).
++
++// One IPv4 address of one adapter, host order.
++struct Iface {
++  uint32_t ip = 0;
++  uint32_t mask = 0;
++  bool up = false;         // the adapter is up
++  bool broadcast = false;  // it supports broadcast (not point to point)
++  bool loopback = false;
++};
++
++// The directed broadcast address of ip/mask, false when there is none (no mask, /31, /32).
++inline bool DirectedBroadcast(uint32_t ip, uint32_t mask, uint32_t* out) {
++  if (ip == 0 || mask == 0 || ~mask < 3) return false;
++  if (out) *out = (ip & mask) | ~mask;
++  return true;
++}
++
++// 169.254.0.0/16: an adapter with no network (or a direct cable between two computers).
++inline bool IsLinkLocal(uint32_t ip) { return (ip >> 16) == 0xA9FE; }
++
++// Whether a search should go out on this adapter in addition to the ones the game already uses: up, broadcast capable,
++// not loopback, a real subnet (not /31 or /32), not link-local, not multicast.
++inline bool IsSearchable(const Iface& f) {
++  if (!f.up || !f.broadcast || f.loopback) return false;
++  if (f.ip == 0 || (f.ip >> 24) == 127 || (f.ip >> 24) >= 224 || IsLinkLocal(f.ip)) return false;
++  return DirectedBroadcast(f.ip, f.mask, nullptr);
++}
++
++struct SearchSet {
++  std::vector<uint32_t> addresses;   // this computer's own addresses (a copy of our broadcast coming back is dropped)
++  std::vector<uint32_t> broadcasts;  // where a search goes, `primary_broadcast` first
++  bool operator==(const SearchSet& o) const { return addresses == o.addresses && broadcasts == o.broadcasts; }
++};
++
++// primary_broadcast: the broadcast address the game already uses (its own network), always first and always kept.
++// first_ips: addresses of the networks the game already chose (default route, the one toward a Join-by-address peer);
++// their broadcast addresses come next even if link-local (two computers on one cable). Then every other searchable
++// adapter in the order the system lists them. No repeats; at most `max_broadcasts` broadcast addresses.
++inline SearchSet BuildSearchSet(const std::vector<Iface>& all, uint32_t primary_broadcast,
++                                const std::vector<uint32_t>& first_ips, size_t max_broadcasts = 8,
++                                size_t max_addresses = 32) {
++  SearchSet set;
++  auto add = [](std::vector<uint32_t>& v, uint32_t x, size_t cap) {
++    for (uint32_t have : v) if (have == x) return;
++    if (v.size() < cap) v.push_back(x);
++  };
++  add(set.broadcasts, primary_broadcast, max_broadcasts);
++  for (uint32_t ip : first_ips) {
++    if (ip == 0 || (ip >> 24) == 127) continue;
++    add(set.addresses, ip, max_addresses);
++    for (const Iface& f : all) {
++      uint32_t b = 0;
++      if (f.ip == ip && f.up && !f.loopback && DirectedBroadcast(f.ip, f.mask, &b)) add(set.broadcasts, b, max_broadcasts);
++    }
++  }
++  for (const Iface& f : all) {
++    if (f.up && !f.loopback && f.ip != 0 && (f.ip >> 24) != 127) add(set.addresses, f.ip, max_addresses);
++    uint32_t b = 0;
++    if (IsSearchable(f) && DirectedBroadcast(f.ip, f.mask, &b)) add(set.broadcasts, b, max_broadcasts);
++  }
++  return set;
++}
++
++// ---- One host, one answer ---------------------------------------------------------------------------------------------
++// A search goes out by several paths at once (the subnet broadcast of every adapter, a direct copy to each Join by address
++// host, a direct copy to every machine that searched us), the host answers each copy it gets, and it sends each answer by
++// broadcast on every adapter it has (plus straight to a machine that searched it by address). So a computer on several
++// networks arrives as copies times adapters answers, and the game lists each as a game of its own. The copies of one
++// answer are byte for byte the same (the payload, before the sender's address is corrected, is the same on every path), so
++// the receiver delivers the first and drops the rest. A new search starts over (Reset), and an answer repeated after the
++// window counts again.
++
++// A 64-bit key for a datagram payload (FNV-1a over the sender slot, the length and the bytes).
++inline uint64_t AnswerKey(const uint8_t* payload, size_t len, uint32_t slot) {
++  uint64_t h = 1469598103934665603ull;
++  auto mix = [&h](uint8_t b) { h = (h ^ b) * 1099511628211ull; };
++  mix(uint8_t(slot));
++  for (size_t i = 0; i < 4; ++i) mix(uint8_t(uint64_t(len) >> (8 * i)));
++  for (size_t i = 0; i < len; ++i) mix(payload[i]);
++  return h;
++}
++
++// The answers one socket has delivered since its last search. Thread safe (the search is sent from one thread, the answers
++// arrive on another).
++class AnswerDedupe {
++ public:
++  static constexpr int64_t kWindowMs = 1000;
++  static constexpr size_t kMaxKeys = 64;
++
++  // True when `key` was delivered less than `window_ms` ago since the last Reset: drop this datagram. Otherwise records
++  // it (now) and returns false: deliver it.
++  bool IsRepeat(uint64_t key, int64_t now_ms, int64_t window_ms = kWindowMs) {
++    std::lock_guard<std::mutex> lock(m_);
++    for (auto& e : seen_) {
++      if (e.key != key) continue;
++      if (now_ms - e.at_ms < window_ms) return true;
++      e.at_ms = now_ms;
++      return false;
++    }
++    if (seen_.size() >= kMaxKeys) seen_.erase(seen_.begin());
++    seen_.push_back({key, now_ms});
++    return false;
++  }
++  // A new search goes out: the answers to it are new answers.
++  void Reset() {
++    std::lock_guard<std::mutex> lock(m_);
++    seen_.clear();
++  }
++
++ private:
++  struct Entry {
++    uint64_t key;
++    int64_t at_ms;
++  };
++  std::mutex m_;
++  std::vector<Entry> seen_;
++};
++
++}  // namespace rex::system::netplay_addr
