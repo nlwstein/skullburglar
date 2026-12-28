@@ -1,0 +1,78 @@
+diff --git a/include/rex/system/xam/user_profile.h b/include/rex/system/xam/user_profile.h
+index 9a08583..6960cd1 100644
+--- a/include/rex/system/xam/user_profile.h
++++ b/include/rex/system/xam/user_profile.h
+@@ -220,6 +220,9 @@ class UserProfile {
+ 
+   uint64_t xuid() const { return xuid_; }
+   std::string name() const { return name_; }
++  // The name saves and profile settings are kept under. The gamertag, unless user_save_name fixes it for user 0, so
++  // that changing the gamertag doesn't hide the player's saves.
++  std::string save_name() const { return save_name_.empty() ? name_ : save_name_; }
+   // 1 = signed in locally, 2 = signed in to Live (user_signin_live: lets Live-only co-op menus
+   // through; the sessions themselves run over system link).
+   uint32_t signin_state() const;
+@@ -233,6 +236,7 @@ class UserProfile {
+  private:
+   uint64_t xuid_;
+   std::string name_;
++  std::string save_name_;
+   std::vector<std::unique_ptr<Setting>> setting_list_;
+   std::unordered_map<uint32_t, Setting*> settings_;
+   KernelState* kernel_state_ = nullptr;
+diff --git a/src/kernel/xam/xam_user.cpp b/src/kernel/xam/xam_user.cpp
+index d550164..eae3ac3 100644
+--- a/src/kernel/xam/xam_user.cpp
++++ b/src/kernel/xam/xam_user.cpp
+@@ -134,7 +134,8 @@ u32 XamUserGetName_entry(u32 user_index, mapped_string buffer, u32 buffer_len) {
+     return X_E_NO_SUCH_USER;
+   }
+ 
+-  const auto& user_name = user_profile->name();
++  // A buffer for 3 characters can't show a name: the game names the file inside a saved game with it (save:\\Use).
++  const std::string user_name = buffer_len == 4 ? user_profile->save_name() : user_profile->name();
+   rex::string::copy_truncating(buffer, user_name, std::min(buffer_len, uint32_t(16)));
+   return X_E_SUCCESS;
+ }
+diff --git a/src/system/xam/content_manager.cpp b/src/system/xam/content_manager.cpp
+index e7cc835..5ecf9b4 100644
+--- a/src/system/xam/content_manager.cpp
++++ b/src/system/xam/content_manager.cpp
+@@ -457,7 +457,7 @@ X_RESULT ContentManager::UnmountAndDeleteContent(uint64_t xuid,
+ std::filesystem::path ContentManager::ResolveGameUserContentPath(const UserProfile* profile) {
+   if (!profile) profile = kernel_state_->user_profile();
+   auto title_id = fmt::format("{:08X}", kernel_state_->title_id());
+-  auto user_name = rex::to_path(profile->name());
++  auto user_name = rex::to_path(profile->save_name());
+ 
+   // Per-game per-profile data location:
+   // content_root/title_id/profile/user_name
+diff --git a/src/system/xam/user_profile.cpp b/src/system/xam/user_profile.cpp
+index 1d99636..5d906f7 100644
+--- a/src/system/xam/user_profile.cpp
++++ b/src/system/xam/user_profile.cpp
+@@ -23,6 +23,8 @@
+ REXCVAR_DEFINE_STRING(user_xuid, "", "Profile",
+                       "Profile XUID in hex (empty: default). Give a second co-op instance its own");
+ REXCVAR_DEFINE_STRING(user_gamertag, "", "Profile", "Profile gamertag (empty: \"User\")");
++REXCVAR_DEFINE_STRING(user_save_name, "", "Profile",
++                      "Name the profile's saves and settings are kept under (empty: the gamertag)");
+ REXCVAR_DEFINE_BOOL(user_signin_live, false, "Profile",
+                     "Report the profile as signed in to Xbox LIVE with multiplayer privileges");
+ 
+@@ -35,6 +37,7 @@ uint32_t UserProfile::signin_state() const { return REXCVAR_GET(user_signin_live
+ UserProfile::UserProfile(uint64_t xuid, std::string name) : UserProfile() {
+   xuid_ = xuid;
+   name_ = name.substr(0, 15);
++  save_name_.clear();  // another local user: its own name, in its own content root
+ }
+ 
+ UserProfile::UserProfile() {
+@@ -56,6 +59,7 @@ UserProfile::UserProfile() {
+   }
+   std::string gamertag = REXCVAR_GET(user_gamertag);
+   if (!gamertag.empty()) name_ = gamertag.substr(0, 15);
++  save_name_ = REXCVAR_GET(user_save_name);
+ 
+   // https://cs.rin.ru/forum/viewtopic.php?f=38&t=60668&hilit=gfwl+live&start=195
+   // https://github.com/arkem/py360/blob/master/py360/constants.py
