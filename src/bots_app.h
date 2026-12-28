@@ -75,6 +75,7 @@
 #include "setup/occlusion_choice.h"
 #include "setup/split_shaders_choice.h"
 #include "save_backup.h"
+#include "save_name.h"
 #include "setup/app_paths.h"
 #include "setup/update_check.h"
 #include "setup/settings.h"
@@ -404,6 +405,25 @@ class BotsApp : public rex::ReXApp {
     }
   }
 
+  // Saves are kept under one fixed name whatever the player's co-op name is (save_name.h). Brings over the ones 1.27.0
+  // made under the computer's name, after the backup above. Player 1 only: player 2's window has its own folder and name.
+  static void MigrateSaveNames(const std::filesystem::path& root) {
+    if (root.empty() || bots::CoopPlayer() == 2 || !rex::cvar::Query<std::string>("user_xuid").empty()) return;
+    try {
+      const auto r = bots::savename::Migrate(root, bots::savebackup::SiblingDir(root, "save-backups"),
+                                             {rex::cvar::Query<std::string>("user_gamertag"), bots::DefaultPlayerName()},
+                                             bots::savebackup::Timestamp(std::time(nullptr)));
+      if (!r.error.empty()) REXLOG_WARN("save name: {}", r.error);
+      if (r.changed)
+        REXLOG_INFO("save name: using the save made as \"{}\"{}{}", r.from, r.from_backup ? " from a startup backup" : "",
+                    r.kept.empty() ? std::string() : "; the other one is kept in " + bots::PathUtf8(r.kept));
+      bots::savename::ActiveMessage() = bots::savename::Message(r);
+      bots::savename::ActiveMessageIsError() = !r.error.empty();
+    } catch (const std::exception& e) {
+      REXLOG_WARN("save name: {}", e.what());
+    }
+  }
+
   // Where this session's log goes: --log_file, else the newest numbered log in logs/ next to the executable.
   static std::filesystem::path SessionLog() {
     const std::string given = rex::cvar::Query<std::string>("log_file");
@@ -493,6 +513,7 @@ class BotsApp : public rex::ReXApp {
 #if TARGET_OS_IPHONE
     // No launcher on iOS and tvOS. Without game files, the import screen takes the player's disc image over the local
     // network; the files stay in the app's data folder across app updates.
+    MigrateSaveNames(defaults.user_data_root);
     if (bots::setup::IsGameDir(defaults.game_data_root)) {
       bots::ios::ExcludeFromBackup(defaults.game_data_root);
       return defaults;
@@ -503,9 +524,11 @@ class BotsApp : public rex::ReXApp {
 #if defined(__ANDROID__)
     // No launcher on Android: the app's import screen (tools/android ImportActivity) installs the game files into
     // <data>/game before the game starts, or they are copied there by hand (OnConfigurePaths).
+    MigrateSaveNames(defaults.user_data_root);
     return defaults;
 #endif
     BackUpSaves(defaults.user_data_root);
+    MigrateSaveNames(defaults.user_data_root);
     bool requested = !game_root_given_;
     if (rex::cvar::GetFlagSource("launcher") != rex::cvar::Source::kDefault)
       requested = rex::cvar::Query<bool>("launcher");
@@ -920,7 +943,12 @@ class BotsApp : public rex::ReXApp {
     SetCoreCvarDefault("user_signin_live", "true");
     // The player's name for LAN co-op (L3): the computer's user name instead of "User" on every computer, so the two
     // players can be told apart. A name set in the launcher, bots.toml or --user_gamertag (and Player2 of --coop) wins.
-    if (bots::CoopPlayer() != 2) SetCoreCvarDefault("user_gamertag", bots::DefaultPlayerName().c_str());
+    // The game also names its saves after the player, so player 1's are kept under the fixed name they always had
+    // (save_name.h): a new or changed name must never hide them.
+    if (bots::CoopPlayer() != 2) {
+      SetCoreCvarDefault("user_gamertag", bots::DefaultPlayerName().c_str());
+      SetCoreCvarDefault("user_save_name", bots::savename::kName);
+    }
     ApplyVsync();
     ApplyDiagnosticLogging();
     ApplyPre1Occlusion();
