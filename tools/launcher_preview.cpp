@@ -206,6 +206,7 @@ int main(int argc, char** argv) {
     return list;
   }();
   std::vector<Setting> settings = pristine;
+  if (state == "recomplauncher") std::erase_if(settings, [](const Setting& s) { return s.cvar == "check_updates"; });  // as LoadSettings
 
   char iso[1024] = "";
   LauncherStatus st;
