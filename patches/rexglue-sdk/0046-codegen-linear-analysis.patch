@@ -1,0 +1,102 @@
+--- a/include/rex/codegen/function_graph.h
++++ b/include/rex/codegen/function_graph.h
+@@ -11,6 +11,8 @@
+ 
+ #pragma once
+ 
++#include <unordered_map>
++#include <unordered_set>
+ #include <rex/codegen/function_node.h>
+ 
+ namespace rex::codegen {
+@@ -196,6 +198,8 @@
+   std::map<uint32_t, FunctionNode*>
+       functionsByBase_;  // sorted by base for O(log f) interval lookup
+   std::unordered_map<uint32_t, bool> functionHasXrefs_;  // entry -> hasXrefs
++  std::unordered_map<uint32_t, std::unordered_set<uint32_t>>
++      waitersByTarget_;  // jump target -> entries that had an unresolved jump to it
+   std::vector<std::pair<uint32_t, uint32_t>> chunks_;    // base, size pairs
+   MemoryReader memoryReader_;
+ 
+--- a/src/codegen/function_graph.cpp
++++ b/src/codegen/function_graph.cpp
+@@ -971,6 +971,7 @@
+ 
+   // Not resolvable yet - add as unresolved
+   node->addUnresolvedJump(site, target, isCall, conditional);
++  waitersByTarget_[target].insert(entry);
+   REXCODEGEN_TRACE("FunctionGraph: added unresolved {} 0x{:08X}->0x{:08X} to function 0x{:08X}",
+                    isCall ? "call" : "jump", site, target, entry);
+ }
+@@ -1292,8 +1293,14 @@
+ }
+ 
+ void FunctionGraph::notifyFunctionAdded(FunctionNode* newFunction) {
+-  for (auto& [base, node] : functions_) {
+-    if (node.get() != newFunction && node->isPending()) {
++  // Only functions with a jump to this address can change, so look those up instead of visiting every function.
++  // An entry can be stale (jump resolved, function removed or replaced); tryResolveAgainst checks the jumps themselves.
++  auto waiters = waitersByTarget_.find(newFunction->base());
++  if (waiters == waitersByTarget_.end())
++    return;
++  for (uint32_t entry : waiters->second) {
++    auto* node = getFunction(entry);
++    if (node && node != newFunction && node->isPending()) {
+       node->tryResolveAgainst(newFunction);
+     }
+   }
+--- a/src/codegen/phase_gapfill.cpp
++++ b/src/codegen/phase_gapfill.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include "ppc/instruction.h"
+ 
++#include <algorithm>
+ #include <unordered_set>
+ 
+ #include <rex/codegen/phases.h>
+@@ -180,27 +181,26 @@
+   auto& graph = ctx.graph;
+   std::vector<uint32_t> toRemove;
+ 
++  // A GAP_FILL is absorbed when any other function's blocks contain its entry. A containing function always starts at a
++  // lower address, so one pass in address order needs to check only the functions still open there.
++  std::vector<const FunctionNode*> ordered;
++  ordered.reserve(graph.functions().size());
+   for (const auto& [addr, node] : graph.functions()) {
+-    if (node->authority() != FunctionAuthority::GAP_FILL)
+-      continue;
++    ordered.push_back(node.get());
++  }
++  std::sort(ordered.begin(), ordered.end(),
++            [](const auto* a, const auto* b) { return a->base() < b->base(); });
+ 
+-    for (const auto& [otherAddr, otherNode] : graph.functions()) {
+-      if (otherAddr == addr)
+-        continue;
+-      if (!otherNode->containsAddress(addr))
+-        continue;
+-
+-      // This GAP_FILL is inside another function's blocks
+-      if (otherNode->authority() != FunctionAuthority::GAP_FILL) {
+-        // Absorbed by higher authority - remove
+-        toRemove.push_back(addr);
+-        break;
+-      } else if (otherAddr < addr) {
+-        // Both GAP_FILL, other has lower address - it survives
+-        toRemove.push_back(addr);
+-        break;
+-      }
++  std::vector<const FunctionNode*> open;
++  for (const auto* node : ordered) {
++    const uint32_t addr = node->base();
++    std::erase_if(open, [addr](const auto* fn) { return addr >= fn->base() + fn->size(); });
++    if (node->authority() == FunctionAuthority::GAP_FILL &&
++        std::any_of(open.begin(), open.end(),
++                    [addr](const auto* fn) { return fn->containsAddress(addr); })) {
++      toRemove.push_back(addr);
+     }
++    open.push_back(node);
+   }
+ 
+   for (uint32_t addr : toRemove) {

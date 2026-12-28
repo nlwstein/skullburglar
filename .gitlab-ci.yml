@@ -209,11 +209,11 @@ plan:
       dotenv: plan.env
 
 # Codegen output for this tree's key (tools/ci/codegen_key.sh), stored once in the assets project so every build restores
-# it instead of running codegen (~35 minutes): the iOS, tvOS and Android builds can't run the recompiler at all. Stored
+# it instead of running codegen (seconds since SDK patch 0046, plus building the recompiler): the iOS, tvOS and Android builds can't run the recompiler at all. Stored
 # already: this job ends in about a minute. Not stored: it runs codegen and uploads the result (tools/ci/codegen_publish.sh),
 # then every build below takes it from the registry. A failure here stops all builds, so a missing codegen output can't
 # pass quietly. resource_group: pipelines with the same missing key wait for one another, so the second finds it stored
-# instead of uploading a duplicate. Not interruptible: a newer push would throw away up to half an hour of work that the
+# instead of uploading a duplicate. Not interruptible: a newer push would throw away the work that the
 # next pipeline needs anyway.
 codegen:
   stage: codegen
@@ -228,8 +228,6 @@ codegen:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_BRANCH =~ /(^|\/)(apple|ios|tvos|android)/
     - if: $CI_COMMIT_BRANCH =~ /^release\//
-    # Fix branches too, without the builds: when a fix changes the key, its output is stored before release/* starts.
-    - if: $CI_COMMIT_BRANCH =~ /^(fix|hotfix)\//
   script:
     - '[ "${BUILD_PUSH:-true}" = true ] || { echo "docs-only push: skipped"; exit 0; }'
     - |
