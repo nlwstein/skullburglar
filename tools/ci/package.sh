@@ -3,8 +3,10 @@
 #   VERSION=0.1.0 tools/ci/package.sh <linux|windows|macos> <out dir>
 # Writes <out>/release/:
 #   linux    .tar.xz (the game folder, plus an install-kind marker file) and .AppImage (the same files, one executable), symbols .tar.xz
-#   windows  -setup.exe (NSIS, packaging/windows/installer.nsi; installs and updates), symbols .zip (PDBs)
+#   windows  -setup.exe (NSIS, packaging/windows/installer.nsi; installs and updates), .zip (the same program files, no
+#            installer), symbols .zip (PDBs)
 #   macos    .dmg (Skullburglar.app, an Applications link and the README), symbols .zip (dSYMs)
+# The Linux packages and the Windows .zip carry packaging/recomplauncher.json (tools/recomplauncher/generate.py) at their top.
 # The AppImage is built with appimagetool and the type 2 runtime, both pinned by checksum.
 set -eu
 PLATFORM=${1:?usage: tools/ci/package.sh <linux|windows|macos> <out dir>}
@@ -31,6 +33,7 @@ linux)
   # The tarball (and only it) carries a marker saying "this is an unpacked tarball": the launcher's Update now acts on
   # a folder only when it holds this file (src/setup/update_install.cpp), never on a build tree.
   printf 'linux-tarball\n' > "$NAME/install-kind"
+  cp "$REPO/packaging/recomplauncher.json" "$NAME/"
   tar -cJf "$REL/$NAME.tar.xz" "$NAME"
   rm "$NAME/install-kind"
   tar -cJf "$REL/$NAME-symbols.tar.xz" "$NAME-symbols"
@@ -50,6 +53,9 @@ windows)
   # NSIS wants a numeric x.y.z version (a dev build's -dev.<sha> suffix is dropped there; the file name keeps it).
   makensis -V2 -DVERSION="${VERSION%%-*}" -DSRC="$PKG/$NAME" -DOUT="$REL/$NAME-setup.exe" \
     "$REPO/packaging/windows/installer.nsi"
+  # After the setup is made: its uninstaller only knows the files above.
+  cp "$REPO/packaging/recomplauncher.json" "$NAME/"
+  zip -qr "$REL/$NAME.zip" "$NAME"
   zip -qr "$REL/$NAME-symbols.zip" "$NAME-symbols"
   ;;
 macos)

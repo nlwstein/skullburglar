@@ -10,6 +10,7 @@ import release_archive as ra  # noqa: E402
 
 ENTRY = {"version": "1.2.0", "date": "2026-11-01", "notes": ["Fixed a thing", "Added a thing"],
          "downloads": {"windows": {"file": "skullburglar-1.2.0-windows-x86_64-setup.exe"},
+                       "windows_zip": {"file": "skullburglar-1.2.0-windows-x86_64.zip"},
                        "macos": {"file": "skullburglar-1.2.0-macos-arm64.dmg"},
                        "linux_appimage": {"file": "skullburglar-1.2.0-linux-x86_64.AppImage"},
                        "linux_tar": {"file": "skullburglar-1.2.0-linux-x86_64.tar.xz"}}}
@@ -25,8 +26,8 @@ class Plan(unittest.TestCase):
     def test_links(self):
         links = ra.release_links(ENTRY)
         self.assertEqual([lk["name"].split(":")[0] for lk in links],
-                         ["Windows installer", "macOS", "Linux AppImage", "Linux .tar.xz"])
-        self.assertEqual(links[1]["url"], ra.archive_url("1.2.0", "skullburglar-1.2.0-macos-arm64.dmg"))
+                         ["Windows installer", "Windows .zip", "macOS", "Linux AppImage", "Linux .tar.xz"])
+        self.assertEqual(links[2]["url"], ra.archive_url("1.2.0", "skullburglar-1.2.0-macos-arm64.dmg"))
         self.assertTrue(all(lk["link_type"] == "package" for lk in links))
 
     def test_create(self):
@@ -34,14 +35,14 @@ class Plan(unittest.TestCase):
         self.assertEqual(kind, "create")
         self.assertEqual(body["tag_name"], "v1.2.0")
         self.assertEqual(body["released_at"], "2026-11-01T12:00:00Z")
-        self.assertEqual(len(body["assets"]["links"]), 4)
+        self.assertEqual(len(body["assets"]["links"]), 5)
 
     def test_update_adds_only_missing_links(self):
         have = [ra.archive_url("1.2.0", "skullburglar-1.2.0-macos-arm64.dmg")]
         kind, body, missing = ra.release_plan(ENTRY, have)
         self.assertEqual(kind, "update")
         self.assertNotIn("tag_name", body)
-        self.assertEqual(len(missing), 3)
+        self.assertEqual(len(missing), 4)
         self.assertEqual(ra.release_plan(ENTRY, [lk["url"] for lk in ra.release_links(ENTRY)])[2], [])
 
 

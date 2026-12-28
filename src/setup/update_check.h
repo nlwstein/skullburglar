@@ -21,7 +21,10 @@ const char* AppVersion();
 // The git commit this build was made from (short hash), or "unknown". Logged at startup.
 const char* AppCommit();
 
-// True when this build knows where to look (a release build; the address must be https).
+// True when RecompLauncher started this copy, and so installs its updates (update_logic.h: ManagedByRecompLauncher).
+bool UpdatesManagedElsewhere();
+
+// True when this build knows where to look (a release build; the address must be https) and nothing else updates it.
 bool UpdateCheckAvailable();
 
 // True when this build carries the update signing key (BOTS_UPDATE_PUBKEY, packaging/update-pubkey.txt). Without it no

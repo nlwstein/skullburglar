@@ -144,7 +144,11 @@ const char* AppVersion() { return BOTS_VERSION; }
 
 const char* AppCommit() { return BOTS_COMMIT; }
 
-bool UpdateCheckAvailable() { return IsUpdateUrl(kUpdateUrl) && HasVersionNumber(BOTS_VERSION); }
+bool UpdatesManagedElsewhere() { return ManagedByRecompLauncher(std::getenv("RECOMPLAUNCHER")); }
+
+bool UpdateCheckAvailable() {
+  return IsUpdateUrl(kUpdateUrl) && HasVersionNumber(BOTS_VERSION) && !UpdatesManagedElsewhere();
+}
 
 bool SelfUpdateKeyConfigured() {
   uint8_t key[32];

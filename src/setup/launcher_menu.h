@@ -145,6 +145,7 @@ struct LauncherStatus {
 
   // Updates
   bool update_available_feature = false;  // a release build with an update URL
+  bool updates_managed = false;  // RecompLauncher installs the updates (update_check.h: UpdatesManagedElsewhere)
   bool update_checking = false;
   bool update_check_failed = false;
   bool update_newer = false;

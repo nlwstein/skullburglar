@@ -130,6 +130,10 @@ int main() {
     CHECK(i.latest.empty() && !i.error.empty());
   }
 
+  // Under RecompLauncher (RECOMPLAUNCHER=1) nothing updates itself.
+  CHECK(ManagedByRecompLauncher("1"));
+  CHECK(!ManagedByRecompLauncher(nullptr) && !ManagedByRecompLauncher("") && !ManagedByRecompLauncher("0"));
+
   // Which install, which package.
   CHECK(InstallKindFor("windows", "C:\\Games\\Skullburglar", "", true) == InstallKind::kWindowsSetup);
   CHECK(InstallKindFor("windows", "C:\\Users\\x\\Downloads\\sb-unzipped", "") == InstallKind::kNone);  // not made by the setup

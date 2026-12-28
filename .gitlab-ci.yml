@@ -1,4 +1,4 @@
-# Checks on every push. On main: release builds (Linux AppImage + tarball, Windows setup, macOS DMG; experimental iOS
+# Checks on every push. On main: release builds (Linux AppImage + tarball, Windows setup + zip, macOS DMG; experimental iOS
 # and tvOS IPAs and Android APK) when there are releasable commits (feat/fix/perf; tools/ci/semantic-release.toml),
 # published as a GitLab release whose packages stay in this project's package registry. With DOWNLOADS_BUCKET set,
 # the player packages also go to the private download site (tools/ci/publish_downloads.py), which only invited players can open; nothing is
@@ -103,6 +103,7 @@ checks:
     - python3 tests/update_signing_test.py
     - python3 tests/release_archive_test.py
     - python3 tests/build_gate_test.py
+    - python3 tools/recomplauncher/generate.py --check
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src -c src/setup/update_install.cpp -o $d/i.o
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -I src tests/path_utf8_test.cpp -o $d/t && $d/t
     - d=$(mktemp -d) && c++ -std=c++20 -Wall -Werror -Wno-format-truncation -I src tests/save_backup_test.cpp -o $d/t && $d/t
@@ -150,6 +151,7 @@ checks:
       tools/launcher_preview.sh $d/imgui --out $d/portable --state portable-offer-repeat --sizes 1920x1080,1280x800 --script @tests/launcher_input_portable.script &&
       tools/launcher_preview.sh $d/imgui --out $d/copyrows --state can-copy-repeat --sizes 1920x1080 --script @tests/launcher_input_copy_rows.script &&
       for s in offer offer-prior offer-nospace offer-error portable-offer portable-offer-error copying can-copy shared-note portable-installed saved save-failed; do tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "shot:main;page:graphics;shot:graphics;page:files;shot:files;page:about;shot:about" || exit 1; done &&
+      tools/launcher_preview.sh $d/imgui --out $d/managed --state recomplauncher --check --script "shot:main;page:updates;shot:updates" &&
       for s in misplaced misnamed pre1; do tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "shot:main;page:graphics;shot:graphics;page:about;shot:about;move-confirm;shot:move-confirm" || exit 1; done &&
       for s in two-window two-window-off peers; do tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "page:coop;shot:coop" || exit 1; done &&
       for s in split-auto-on split-auto-off; do tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "page:graphics;focus:n1_split_shaders;frames:5;shot:advanced" || exit 1; done &&
@@ -162,6 +164,7 @@ checks:
     # The patched SDK checkout (no submodules) checks that the series applies, and runs the SDK-side unit tests.
     - >-
       s=$(mktemp -d)/sdk && SUBMODULES=0 tools/ci/sdk.sh "$s" &&
+      python3 tools/recomplauncher/generate.py --check --sdk "$s" &&
       c++ -std=c++20 -Wall -Werror -I "$s/include" tests/audio_callback_gap_test.cpp -o "$s/t" && "$s/t" &&
       c++ -std=c++20 -Wall -Werror -I "$s/include" tests/audio_endpoint_channels_test.cpp -o "$s/t2" && "$s/t2" &&
       c++ -std=c++20 -Wall -Werror -I "$s/include" tests/netplay_addr_test.cpp -o "$s/t3" && "$s/t3" &&

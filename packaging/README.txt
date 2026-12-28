@@ -14,6 +14,7 @@ Installing
 Windows  Run the -setup.exe. It installs to C:\Games\Skullburglar (you can pick another folder) with a Start
          menu entry, and needs no administrator rights. If SmartScreen says it "protected your PC", choose
          More info, then Run anyway. Uninstall from Settings > Apps.
+         Or unpack the .zip anywhere you can write and run bots.exe: no installer, but it doesn't update itself.
 
 macOS    Open the .dmg and drag Skullburglar into Applications. The app is not notarized, so the first time
          macOS refuses to open it: open System Settings > Privacy & Security, scroll down to the message about
