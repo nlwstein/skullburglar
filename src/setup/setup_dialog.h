@@ -49,6 +49,7 @@
 #include "portable_io.h"
 #include "portable_offer.h"
 #include "file_picker.h"
+#include "../save_name.h"
 #include "iso_extract.h"
 #include "launcher_menu.h"
 #include "launcher_shot.h"
@@ -184,8 +185,10 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     if (UpdateCheckAvailable() && Value("check_updates") == "true") StartUpdateCheck();
     StartFirewallWatch();
     misplaced_ = FindMisplacedGameData(ActiveDataRoot());
+    misplaced_note_ = bots::savename::ActiveMessage();  // two saves under different names (save_name.h)
+    misplaced_note_is_error_ = bots::savename::ActiveMessageIsError();
     if (!misplaced_.empty()) REXLOG_WARN("setup: {}", MisplacedMessage(ActiveDataRoot(), misplaced_));
-    if (misplaced_.empty()) misplaced_note_ = ActiveMarkerHint();  // B-389: portable.txt misnamed, shown in the same place
+    if (misplaced_.empty() && !ActiveMarkerHint().empty()) misplaced_note_ = ActiveMarkerHint(), misplaced_note_is_error_ = true;  // B-389: portable.txt misnamed, shown in the same place
     // Test runs: do what "Move them" does as the window opens (the window can't be clicked from a script; the preview tool's
     // tests/launcher_input_saves.script covers the button).
     if (const char* move = std::getenv("BOTS_SETUP_MOVE"); move && std::strcmp(move, "1") == 0) Do(LauncherAction::kMoveSaves);
