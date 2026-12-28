@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stores this tree's codegen output in the assets project's package registry, where release builds pick it up instead
-# of running codegen (which takes over half an hour on the CI runner).
+# of building and running the recompiler.
 #   GITLAB_TOKEN=<token with api scope> tools/ci/codegen_publish.sh
 # Run it after changing anything codegen reads (tools/ci/codegen_key.sh): the manifest, config/, or an SDK patch to the
 # recompiler. Without it, release builds still work: they run codegen themselves.

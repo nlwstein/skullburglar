@@ -127,32 +127,33 @@ checks:
     # without the game (tools/launcher_preview.cpp) with Dear ImGui at the SDK's version.
     - >-
       d=$(mktemp -d) && git -c advice.detachedHead=false clone -q --depth 1 --branch v1.92.5 https://github.com/ocornut/imgui.git $d/imgui &&
+      export PREVIEW_BIN=$d/lp PREVIEW_REUSE=1 &&
       tools/launcher_preview.sh $d/imgui --out $d/shots --check &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/input --sizes 1920x1080,1280x800 --script @tests/launcher_input.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/input113 --sizes 1920x1080,1280x800 --script @tests/launcher_input_113.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/gyro --sizes 1920x1080,1280x800 --script @tests/launcher_input_gyro.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/gyropreset --sizes 1920x1080,1280x800 --script @tests/launcher_input_gyro_preset.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/split --state two-window-off --sizes 1920x1080,1280x800 --script @tests/launcher_input_split.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/coop --sizes 1920x1080,1280x800 --script @tests/launcher_input_coop.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/saves --state misplaced-repeat --sizes 1920x1080 --script @tests/launcher_input_saves.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/polish --state install-finish --sizes 1920x1080,1280x800 --script @tests/launcher_input_polish.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/ach --state achievements-repeat --sizes 1920x1080,1280x800 --script @tests/launcher_input_achievements.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/achshots --state achievements --sizes 1920x1080,1280x800 --check --script "page:achievements;shot:ach;achievements-confirm;shot:conf" &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/popup --popup --check --sizes 1920x1080,1280x800,1170x2532@3 &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/cancel --state installing --sizes 1920x1080,1280x800 --script @tests/launcher_input_cancel.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/failed --state install-failed --check --script "page:files;shot:files" &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/updfail --state update-failed --check --script "page:updates;shot:updates" &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/logs --sizes 1920x1080,1280x800 --script @tests/launcher_input_logs.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/diag --sizes 1920x1080,1280x800 --script @tests/launcher_input_diag.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/offer --state offer-repeat --sizes 1920x1080 --script @tests/launcher_input_offer.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/nospace --state offer-nospace --sizes 1920x1080 --script @tests/launcher_input_nospace.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/portable --state portable-offer-repeat --sizes 1920x1080,1280x800 --script @tests/launcher_input_portable.script &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/copyrows --state can-copy-repeat --sizes 1920x1080 --script @tests/launcher_input_copy_rows.script &&
-      for s in offer offer-prior offer-nospace offer-error portable-offer portable-offer-error copying can-copy shared-note portable-installed saved save-failed; do PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "shot:main;page:graphics;shot:graphics;page:files;shot:files;page:about;shot:about" || exit 1; done &&
-      for s in misplaced misnamed pre1; do PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "shot:main;page:graphics;shot:graphics;page:about;shot:about;move-confirm;shot:move-confirm" || exit 1; done &&
-      for s in two-window two-window-off peers; do PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "page:coop;shot:coop" || exit 1; done &&
-      for s in split-auto-on split-auto-off; do PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "page:graphics;focus:n1_split_shaders;frames:5;shot:advanced" || exit 1; done &&
-      PREVIEW_BIN=$d/lp tools/launcher_preview.sh $d/imgui --out $d/loading --loading --check
+      tools/launcher_preview.sh $d/imgui --out $d/input --sizes 1920x1080,1280x800 --script @tests/launcher_input.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/input113 --sizes 1920x1080,1280x800 --script @tests/launcher_input_113.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/gyro --sizes 1920x1080,1280x800 --script @tests/launcher_input_gyro.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/gyropreset --sizes 1920x1080,1280x800 --script @tests/launcher_input_gyro_preset.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/split --state two-window-off --sizes 1920x1080,1280x800 --script @tests/launcher_input_split.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/coop --sizes 1920x1080,1280x800 --script @tests/launcher_input_coop.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/saves --state misplaced-repeat --sizes 1920x1080 --script @tests/launcher_input_saves.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/polish --state install-finish --sizes 1920x1080,1280x800 --script @tests/launcher_input_polish.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/ach --state achievements-repeat --sizes 1920x1080,1280x800 --script @tests/launcher_input_achievements.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/achshots --state achievements --sizes 1920x1080,1280x800 --check --script "page:achievements;shot:ach;achievements-confirm;shot:conf" &&
+      tools/launcher_preview.sh $d/imgui --out $d/popup --popup --check --sizes 1920x1080,1280x800,1170x2532@3 &&
+      tools/launcher_preview.sh $d/imgui --out $d/cancel --state installing --sizes 1920x1080,1280x800 --script @tests/launcher_input_cancel.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/failed --state install-failed --check --script "page:files;shot:files" &&
+      tools/launcher_preview.sh $d/imgui --out $d/updfail --state update-failed --check --script "page:updates;shot:updates" &&
+      tools/launcher_preview.sh $d/imgui --out $d/logs --sizes 1920x1080,1280x800 --script @tests/launcher_input_logs.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/diag --sizes 1920x1080,1280x800 --script @tests/launcher_input_diag.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/offer --state offer-repeat --sizes 1920x1080 --script @tests/launcher_input_offer.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/nospace --state offer-nospace --sizes 1920x1080 --script @tests/launcher_input_nospace.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/portable --state portable-offer-repeat --sizes 1920x1080,1280x800 --script @tests/launcher_input_portable.script &&
+      tools/launcher_preview.sh $d/imgui --out $d/copyrows --state can-copy-repeat --sizes 1920x1080 --script @tests/launcher_input_copy_rows.script &&
+      for s in offer offer-prior offer-nospace offer-error portable-offer portable-offer-error copying can-copy shared-note portable-installed saved save-failed; do tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "shot:main;page:graphics;shot:graphics;page:files;shot:files;page:about;shot:about" || exit 1; done &&
+      for s in misplaced misnamed pre1; do tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "shot:main;page:graphics;shot:graphics;page:about;shot:about;move-confirm;shot:move-confirm" || exit 1; done &&
+      for s in two-window two-window-off peers; do tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "page:coop;shot:coop" || exit 1; done &&
+      for s in split-auto-on split-auto-off; do tools/launcher_preview.sh $d/imgui --out $d/$s --state $s --check --script "page:graphics;focus:n1_split_shaders;frames:5;shot:advanced" || exit 1; done &&
+      tools/launcher_preview.sh $d/imgui --out $d/loading --loading --check
     - sh tests/apprun_test.sh
     - >-
       for f in tools/ci/*.sh tools/rust_env.sh tools/ios/build.sh tools/android/build.sh packaging/linux/AppRun;
@@ -209,11 +210,11 @@ plan:
       dotenv: plan.env
 
 # Codegen output for this tree's key (tools/ci/codegen_key.sh), stored once in the assets project so every build restores
-# it instead of running codegen (~35 minutes): the iOS, tvOS and Android builds can't run the recompiler at all. Stored
+# it instead of running codegen (seconds since SDK patch 0046, plus building the recompiler): the iOS, tvOS and Android builds can't run the recompiler at all. Stored
 # already: this job ends in about a minute. Not stored: it runs codegen and uploads the result (tools/ci/codegen_publish.sh),
 # then every build below takes it from the registry. A failure here stops all builds, so a missing codegen output can't
 # pass quietly. resource_group: pipelines with the same missing key wait for one another, so the second finds it stored
-# instead of uploading a duplicate. Not interruptible: a newer push would throw away up to half an hour of work that the
+# instead of uploading a duplicate. Not interruptible: a newer push would throw away the work that the
 # next pipeline needs anyway.
 codegen:
   stage: codegen
