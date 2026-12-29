@@ -46,6 +46,7 @@ skullburglar.stz.sh is hosted by Cloudflare. For each of these it keeps a count,
 
 - **Launcher:** open Updates and switch off "Check for new versions". The launcher then makes no request at all, and you check for new versions yourself on the download page.
 - **Command line:** start with `--check_updates=false`.
+- **RecompLauncher:** when RecompLauncher starts the game, it installs the updates, so the check never runs.
 - **Website:** use a content blocker or turn off scripts to stop the page view counting.
 
 ## Questions

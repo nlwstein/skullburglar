@@ -76,10 +76,21 @@ up your Documents, it is the one inside OneDrive. Open File Explorer, then Docum
 
 ### Windows, portable
 
-There is no separate portable download for Windows. To make a portable copy, run the setup, pick the folder you want
-(for example `D:\Games\Skullburglar`), then follow [Portable mode](#portable-mode-keep-everything-in-one-folder).
-Everything then lives in that one folder, and the Windows entries from the table above (Start menu, registry) are the
-only things outside it. The registry and the Start menu entry point at the folder you picked.
+Download the Windows `.zip` and unpack it into a folder you can write to (for example `D:\Games\Skullburglar`). It adds no
+Start menu or registry entries, and to update it you replace its files with the new version's. It keeps saves and
+settings in the places above until you follow [Portable mode](#portable-mode-keep-everything-in-one-folder).
+Everything then lives in that one folder. The setup works too: pick the folder in it, and its Start menu and registry
+entries are then the only things outside the folder.
+
+## RecompLauncher (Windows and Linux)
+
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) keeps everything inside the game's folder in its library:
+the program, the unpacked game files, and a folder named `recompdata` with `user` (saves and settings), `cache`, `logs`,
+`save-backups` and `crashes`. Its updates leave `recompdata` alone, and it backs up `user`.
+
+**Saves you already have don't appear there by themselves.** To bring them along, quit the game, open your saves folder
+from the tables on this page, and copy `B13EBABEBABEBABE`, `5451083B`, `achievements` and `bots.toml` into
+`recompdata/user`. Your originals stay where they are.
 
 ## Mac
 
@@ -171,6 +182,7 @@ another drive or a USB stick.
    | Download | Put `portable.txt` next to | Everything goes in |
    |---|---|---|
    | Windows setup | `bots.exe` (the install folder) | `bots-data` in the install folder |
+   | Windows `.zip` | `bots.exe` | `bots-data` in the unpacked folder |
    | Linux `.tar.xz` | `bots` | `bots-data` in the unpacked folder |
    | Linux `.AppImage` and Steam Deck | the `.AppImage` file itself | `bots-data` next to the `.AppImage` |
    | Mac | `Skullburglar.app`, in the same folder | `bots-data` next to the app (never inside it) |

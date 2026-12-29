@@ -986,6 +986,7 @@ fs::path OwnedAppImage() {
 bool UpdateSwapInProgress() { return g_swap_in_progress.load(); }
 
 InstallKind CurrentInstallKind() {
+  if (ManagedByRecompLauncher(std::getenv("RECOMPLAUNCHER"))) return InstallKind::kNone;
   fs::path exe = SelfExe();
   const std::string dir = exe.empty() ? std::string() : PathToUtf8(exe.parent_path());
   bool setup_install = false, tarball = false;

@@ -1,0 +1,1592 @@
+{
+ "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+ "format": 1,
+ "name": "Skullburglar",
+ "inputs": [
+  {
+   "id": "game",
+   "role": "game",
+   "label": "Your 50 Cent: Blood on the Sand (Xbox 360) disc image (.iso) or extracted disc folder",
+   "formats": [
+    {
+     "type": "file",
+     "extensions": [
+      "iso"
+     ]
+    },
+    {
+     "type": "folder"
+    }
+   ],
+   "check": {
+    "file": "default.xex",
+    "ids": [
+     "5451083B"
+    ]
+   },
+   "extract": "xdvdfs"
+  }
+ ],
+ "start": {
+  "program": [
+   "bots.exe",
+   "Skullburglar.AppImage",
+   "bots"
+  ],
+  "args": [
+   "--game_data_root={input:game}"
+  ],
+  "env": {
+   "BOTS_DATA_DIR": "{data}"
+  },
+  "opens": "game"
+ },
+ "config": [
+  {
+   "id": "main",
+   "format": "toml",
+   "file": [
+    {
+     "path": "{data}/user/bots.toml"
+    }
+   ]
+  }
+ ],
+ "saves": [
+  "{data}/user"
+ ],
+ "folders": {
+  "saves": [
+   {
+    "path": "{data}/user"
+   }
+  ],
+  "logs": [
+   {
+    "path": "{data}/logs"
+   }
+  ]
+ },
+ "actions": [
+  {
+   "id": "logs",
+   "label": "Open Logs Folder",
+   "open": "logs"
+  }
+ ],
+ "settings": [
+  {
+   "id": "on_play",
+   "label": "When you press Play",
+   "group": "Start",
+   "in": "args",
+   "help": "Skullburglar's own launcher has the settings that can't be shown here: your co-op name, joining by address, and co-op in two windows.",
+   "choices": [
+    {
+     "label": "Start the game",
+     "args": []
+    },
+    {
+     "label": "Open Skullburglar's launcher first",
+     "args": [
+      "--launcher=true"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "fullscreen",
+   "label": "Fullscreen",
+   "group": "Graphics: Display",
+   "help": "F11 toggles it in game.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "fullscreen": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "fullscreen": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "fullscreen": "true"
+   }
+  },
+  {
+   "id": "aspect_ratio",
+   "label": "Aspect ratio",
+   "group": "Graphics: Display",
+   "help": "Wider than 16:9 fills an ultrawide screen and shows more at the sides; the HUD and menus stretch. 16:10 fills a 16:10 display. Automatic matches the screen in fullscreen, or the window.",
+   "choices": [
+    {
+     "label": "16:9 (original)",
+     "set": {
+      "aspect_ratio": "\"16:9\""
+     }
+    },
+    {
+     "label": "Automatic",
+     "set": {
+      "aspect_ratio": "\"auto\""
+     }
+    },
+    {
+     "label": "16:10",
+     "set": {
+      "aspect_ratio": "\"16:10\""
+     }
+    },
+    {
+     "label": "21:9",
+     "set": {
+      "aspect_ratio": "\"21:9\""
+     }
+    },
+    {
+     "label": "32:9",
+     "set": {
+      "aspect_ratio": "\"32:9\""
+     }
+    }
+   ],
+   "defaults": {
+    "aspect_ratio": "\"16:9\""
+   }
+  },
+  {
+   "id": "fov_offset",
+   "label": "Field of view",
+   "group": "Graphics: Display",
+   "help": "Degrees added to the game's horizontal view. 0 is as shipped; more shows more of the scene and makes things look smaller. The aiming zoom and scopes widen in the same proportion; cutscenes and vehicle cameras keep the original view. F6 changes it live.",
+   "slider": {
+    "key": "fov_offset",
+    "min": 0,
+    "max": 40,
+    "step": 1,
+    "format": "%.1f"
+   },
+   "defaults": {
+    "fov_offset": "0.0"
+   }
+  },
+  {
+   "id": "render_scale",
+   "label": "Render resolution",
+   "group": "Graphics: Image quality",
+   "help": "Higher is sharper and costs GPU time; lower is faster on weak GPUs. Automatic is 100%, or 67% on Intel graphics. With Automatic aspect ratio, resolutions are shown as 16:9 / 16:10.",
+   "choices": [
+    {
+     "label": "Automatic",
+     "set": {
+      "render_scale": "\"auto\""
+     }
+    },
+    {
+     "label": "4K  (2160p) / 3840x2400",
+     "set": {
+      "render_scale": "\"3\""
+     }
+    },
+    {
+     "label": "1620p / 2880x1800",
+     "set": {
+      "render_scale": "\"2.25\""
+     }
+    },
+    {
+     "label": "1440p / 2560x1600",
+     "set": {
+      "render_scale": "\"2\""
+     }
+    },
+    {
+     "label": "1080p / 1920x1200",
+     "set": {
+      "render_scale": "\"1.5\""
+     }
+    },
+    {
+     "label": "900p / 1600x1000",
+     "set": {
+      "render_scale": "\"1.25\""
+     }
+    },
+    {
+     "label": "720p  (original) / 1280x800",
+     "set": {
+      "render_scale": "\"1\""
+     }
+    },
+    {
+     "label": "75%",
+     "set": {
+      "render_scale": "\"0.75\""
+     }
+    },
+    {
+     "label": "67%",
+     "set": {
+      "render_scale": "\"0.667\""
+     }
+    },
+    {
+     "label": "50%",
+     "set": {
+      "render_scale": "\"0.5\""
+     }
+    }
+   ],
+   "defaults": {
+    "render_scale": "\"auto\""
+   }
+  },
+  {
+   "id": "msaa",
+   "label": "Multisampling (restart required)",
+   "group": "Graphics: Image quality",
+   "help": "MSAA smooths geometry edges. SGSSAA also shades cutouts, textures and lighting per sample. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "msaa": "\"off\""
+     }
+    },
+    {
+     "label": "2x MSAA",
+     "set": {
+      "msaa": "\"2x\""
+     }
+    },
+    {
+     "label": "4x MSAA",
+     "set": {
+      "msaa": "\"4x\""
+     }
+    },
+    {
+     "label": "2x SGSSAA",
+     "set": {
+      "msaa": "\"2x-sgssaa\""
+     }
+    },
+    {
+     "label": "4x SGSSAA",
+     "set": {
+      "msaa": "\"4x-sgssaa\""
+     }
+    }
+   ],
+   "defaults": {
+    "msaa": "\"off\""
+   }
+  },
+  {
+   "id": "anti_aliasing",
+   "label": "Anti-aliasing",
+   "group": "Graphics: Image quality",
+   "help": "Smooths jagged edges on the 3D scene; the HUD and text are not touched. SMAA is the cleanest; FXAA is the cheapest and a little softer. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "anti_aliasing": "\"off\""
+     }
+    },
+    {
+     "label": "FXAA (fast)",
+     "set": {
+      "anti_aliasing": "\"fxaa\""
+     }
+    },
+    {
+     "label": "SMAA (cleaner)",
+     "set": {
+      "anti_aliasing": "\"smaa\""
+     }
+    }
+   ],
+   "defaults": {
+    "anti_aliasing": "\"smaa\""
+   }
+  },
+  {
+   "id": "anisotropic_filtering",
+   "label": "Anisotropic filtering",
+   "group": "Graphics: Image quality",
+   "help": "Keeps textures sharp at grazing angles. The game's setting is 4x. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "anisotropic_filtering": "0"
+     }
+    },
+    {
+     "label": "2x",
+     "set": {
+      "anisotropic_filtering": "2"
+     }
+    },
+    {
+     "label": "4x (original)",
+     "set": {
+      "anisotropic_filtering": "4"
+     }
+    },
+    {
+     "label": "8x",
+     "set": {
+      "anisotropic_filtering": "8"
+     }
+    },
+    {
+     "label": "16x",
+     "set": {
+      "anisotropic_filtering": "16"
+     }
+    }
+   ],
+   "defaults": {
+    "anisotropic_filtering": "4"
+   }
+  },
+  {
+   "id": "vertex_specular",
+   "label": "Vertex lighting highlights",
+   "group": "Graphics: Image quality",
+   "help": "The shine baked into some lit surfaces, such as the warm highlights on the mall exterior. Costs a little on integrated graphics. Takes effect the next time the game starts. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "vertex_specular": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "vertex_specular": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "vertex_specular": "true"
+   }
+  },
+  {
+   "id": "sharpening",
+   "label": "Sharpening",
+   "group": "Graphics: Image quality",
+   "help": "Brings back the crispness that anti-aliasing and a lower resolution take away. 0 is off. Edges that are already sharp change little. Requires the new renderer.",
+   "slider": {
+    "key": "sharpening",
+    "min": 0,
+    "max": 1,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "sharpening": "0.0"
+   }
+  },
+  {
+   "id": "ambient_occlusion",
+   "label": "Ambient occlusion",
+   "group": "Graphics: Image quality",
+   "help": "Soft contact shading around nearby surfaces. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "ambient_occlusion": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "ambient_occlusion": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "ambient_occlusion": "false"
+   }
+  },
+  {
+   "id": "ambient_occlusion_strength",
+   "label": "AO strength",
+   "group": "Graphics: Image quality",
+   "help": "Darkens contact shading without changing its radius. 3.0 is the default.",
+   "slider": {
+    "key": "ambient_occlusion_strength",
+    "min": 0,
+    "max": 6,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "ambient_occlusion_strength": "3.0"
+   }
+  },
+  {
+   "id": "high_character_shadows",
+   "label": "HQ Character Shadows",
+   "group": "Graphics: Image quality",
+   "help": "Finer shadow maps and smoother self-shadows on characters. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "high_character_shadows": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "high_character_shadows": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "high_character_shadows": "false"
+   }
+  },
+  {
+   "id": "distortion",
+   "label": "Distortion",
+   "group": "Graphics: Image quality",
+   "help": "Water refraction, heat haze and blast shimmer. Costs a little on integrated graphics. Takes effect the next time the game starts. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "distortion": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "distortion": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "distortion": "true"
+   }
+  },
+  {
+   "id": "framerate_limit",
+   "label": "Frame rate limit",
+   "group": "Graphics: Performance",
+   "help": "30 plays at a steady 30 fps: choose it if the game feels jumpy because your computer can't hold 60. 60 is what the game was made for. 90, 120 and 144 run smoother on a high-refresh screen; the game holds 60 while you drive and while an AI-driven vehicle is in play, because vehicles drive slower at higher frame rates. Unlimited is experimental.",
+   "choices": [
+    {
+     "label": "30 fps (steadier on weaker hardware)",
+     "set": {
+      "framerate_limit": "30"
+     }
+    },
+    {
+     "label": "60 fps (original)",
+     "set": {
+      "framerate_limit": "60"
+     }
+    },
+    {
+     "label": "90 fps",
+     "set": {
+      "framerate_limit": "90"
+     }
+    },
+    {
+     "label": "120 fps",
+     "set": {
+      "framerate_limit": "120"
+     }
+    },
+    {
+     "label": "144 fps",
+     "set": {
+      "framerate_limit": "144"
+     }
+    },
+    {
+     "label": "Unlimited (experimental)",
+     "set": {
+      "framerate_limit": "0"
+     }
+    }
+   ],
+   "defaults": {
+    "framerate_limit": "60"
+   }
+  },
+  {
+   "id": "present_vsync",
+   "label": "VSync",
+   "group": "Graphics: Performance",
+   "help": "Off has the lowest latency but can tear.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "present_vsync": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "present_vsync": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "present_vsync": "true"
+   }
+  },
+  {
+   "id": "fps_counter",
+   "label": "Show FPS counter",
+   "group": "Graphics: Performance",
+   "help": "A small readout in the top-left corner: frames per second, milliseconds per frame, and which renderer is drawing. Handy for bug reports. Takes effect the next time the game starts.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "fps_counter": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "fps_counter": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "fps_counter": "false"
+   }
+  },
+  {
+   "id": "pause_blur",
+   "label": "Pause background blur",
+   "group": "Graphics: Performance",
+   "help": "Blurs and dims the game behind the pause menu, as the original does. Turn it off if the pause menu feels slow on a weak graphics card: the background is then only dimmed, which costs almost nothing. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "pause_blur": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "pause_blur": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "pause_blur": "true"
+   }
+  },
+  {
+   "id": "renderer",
+   "label": "Renderer",
+   "group": "Graphics: Renderer",
+   "help": "The new renderer draws the 3D world with the game's rebuilt scene renderer. The pre-1.0 renderer is the one earlier versions used; it stays for now in case the new one doesn't work on your PC, and will be removed. Takes effect the next time the game starts.",
+   "advanced": true,
+   "choices": [
+    {
+     "label": "New renderer (recommended)",
+     "set": {
+      "renderer": "\"new\""
+     }
+    },
+    {
+     "label": "Pre-1.0 renderer (deprecated)",
+     "set": {
+      "renderer": "\"pre1\""
+     }
+    }
+   ],
+   "defaults": {
+    "renderer": "\"new\""
+   }
+  },
+  {
+   "id": "pre1_occlusion",
+   "label": "Pre-1.0 renderer: hide objects behind walls",
+   "group": "Graphics: Renderer",
+   "help": "Only the pre-1.0 renderer uses this. It asks the graphics card which objects are hidden behind walls and doesn't draw them. Off draws everything in view every frame, which can help if the pre-1.0 renderer shows objects popping in or out wrongly. Takes effect the next time the game starts.",
+   "advanced": true,
+   "choices": [
+    {
+     "label": "Automatic",
+     "set": {
+      "pre1_occlusion": "\"auto\""
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "pre1_occlusion": "\"on\""
+     }
+    },
+    {
+     "label": "Off (troubleshooting)",
+     "set": {
+      "pre1_occlusion": "\"off\""
+     }
+    }
+   ],
+   "defaults": {
+    "pre1_occlusion": "\"auto\""
+   }
+  },
+  {
+   "id": "n1_split_shaders",
+   "label": "New renderer: separate shader modules",
+   "group": "Graphics: Advanced",
+   "help": "Hands your graphics driver each shader as its own piece. Some older drivers need this, or the 3D world doesn't draw: AMD's 2021-22 drivers for Radeon HD 7000 and 8000-era cards, and Qualcomm Adreno. Automatic turns it on only for those. Turning it on for any other card is harmless but not needed. Requires the new renderer. Takes effect the next time the game starts.",
+   "advanced": true,
+   "choices": [
+    {
+     "label": "Automatic",
+     "set": {
+      "n1_split_shaders": "\"auto\""
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "n1_split_shaders": "\"on\""
+     }
+    },
+    {
+     "label": "Off",
+     "set": {
+      "n1_split_shaders": "\"off\""
+     }
+    }
+   ],
+   "defaults": {
+    "n1_split_shaders": "\"auto\""
+   }
+  },
+  {
+   "id": "vulkan_hdr",
+   "label": "Enable HDR (restart required)",
+   "group": "HDR: Output",
+   "help": "Native scRGB output on an HDR display. Requires the new renderer. Enable HDR in the operating system too. F6 opens the live display controls.",
+   "advanced": true,
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "vulkan_hdr": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "vulkan_hdr": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "vulkan_hdr": "false"
+   }
+  },
+  {
+   "id": "vulkan_hdr_paper_white",
+   "label": "Game brightness (paper white)",
+   "group": "HDR: Output",
+   "help": "The game's reference white in nits. Highlights can extend above it.",
+   "advanced": true,
+   "slider": {
+    "key": "vulkan_hdr_paper_white",
+    "min": 80,
+    "max": 500,
+    "step": 1,
+    "format": "%.1f"
+   },
+   "defaults": {
+    "vulkan_hdr_paper_white": "203.0"
+   }
+  },
+  {
+   "id": "vulkan_hdr_peak",
+   "label": "Peak brightness",
+   "group": "HDR: Output",
+   "help": "Set this to the display's peak brightness.",
+   "advanced": true,
+   "slider": {
+    "key": "vulkan_hdr_peak",
+    "min": 200,
+    "max": 4000,
+    "step": 50,
+    "format": "%.1f"
+   },
+   "defaults": {
+    "vulkan_hdr_peak": "1000.0"
+   }
+  },
+  {
+   "id": "vulkan_hdr_ui_white",
+   "label": "UI brightness",
+   "group": "HDR: Output",
+   "help": "HUD, menus and host overlays in nits.",
+   "advanced": true,
+   "slider": {
+    "key": "vulkan_hdr_ui_white",
+    "min": 40,
+    "max": 500,
+    "step": 1,
+    "format": "%.1f"
+   },
+   "defaults": {
+    "vulkan_hdr_ui_white": "203.0"
+   }
+  },
+  {
+   "id": "vulkan_hdr_exposure",
+   "label": "Exposure",
+   "group": "HDR: Scene grade",
+   "help": "Scene exposure in stops, before the HDR shoulder.",
+   "advanced": true,
+   "slider": {
+    "key": "vulkan_hdr_exposure",
+    "min": -4,
+    "max": 4,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "vulkan_hdr_exposure": "0.0"
+   }
+  },
+  {
+   "id": "vulkan_hdr_middle_gray",
+   "label": "Middle gray",
+   "group": "HDR: Scene grade",
+   "help": "Scene midtones. 0.18 keeps the original curve; black and reference white stay fixed.",
+   "advanced": true,
+   "slider": {
+    "key": "vulkan_hdr_middle_gray",
+    "min": 0.05,
+    "max": 0.5,
+    "step": 0.01,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "vulkan_hdr_middle_gray": "0.18"
+   }
+  },
+  {
+   "id": "vulkan_hdr_contrast",
+   "label": "Contrast",
+   "group": "HDR: Scene grade",
+   "help": "1.0 keeps the game's original grade. Adjusts the scene; the HUD is unchanged.",
+   "advanced": true,
+   "slider": {
+    "key": "vulkan_hdr_contrast",
+    "min": 0.25,
+    "max": 2,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "vulkan_hdr_contrast": "1.0"
+   }
+  },
+  {
+   "id": "vulkan_hdr_highlights",
+   "label": "Highlights",
+   "group": "HDR: Scene grade",
+   "help": "1.0 keeps the game's original grade. Adjusts the scene; the HUD is unchanged.",
+   "advanced": true,
+   "slider": {
+    "key": "vulkan_hdr_highlights",
+    "min": 0.25,
+    "max": 2,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "vulkan_hdr_highlights": "1.0"
+   }
+  },
+  {
+   "id": "vulkan_hdr_shadows",
+   "label": "Shadows",
+   "group": "HDR: Scene grade",
+   "help": "1.0 keeps the game's original grade. Adjusts the scene; the HUD is unchanged.",
+   "advanced": true,
+   "slider": {
+    "key": "vulkan_hdr_shadows",
+    "min": 0.25,
+    "max": 2,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "vulkan_hdr_shadows": "1.0"
+   }
+  },
+  {
+   "id": "vulkan_hdr_saturation",
+   "label": "Saturation",
+   "group": "HDR: Scene grade",
+   "help": "1.0 keeps the game's original grade. Adjusts the scene; the HUD is unchanged.",
+   "advanced": true,
+   "slider": {
+    "key": "vulkan_hdr_saturation",
+    "min": 0.25,
+    "max": 2,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "vulkan_hdr_saturation": "1.0"
+   }
+  },
+  {
+   "id": "intro_movies",
+   "label": "Play intro movies",
+   "group": "Game: Movies and audio",
+   "help": "The logo movies before the title screen.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "intro_movies": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "intro_movies": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "intro_movies": "false"
+   }
+  },
+  {
+   "id": "movie_volume",
+   "label": "Movie volume",
+   "group": "Game: Movies and audio",
+   "help": "How loud the pre-rendered movies (story cutscenes, music videos, the title screen movie) are, as a share of their own level. 100% is as the game plays them; the slider goes up to 200%, with a soft limiter so loud parts don't distort. Game sound and music are not affected.",
+   "slider": {
+    "key": "movie_volume",
+    "min": 0,
+    "max": 200,
+    "step": 1,
+    "format": "%.1f"
+   },
+   "defaults": {
+    "movie_volume": "100.0"
+   }
+  },
+  {
+   "id": "motion_blur",
+   "label": "Motion blur",
+   "group": "Game: Effects",
+   "help": "The smear when the camera turns or things move fast. Off keeps every other effect.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "motion_blur": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "motion_blur": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "motion_blur": "true"
+   }
+  },
+  {
+   "id": "god_rays",
+   "label": "God rays",
+   "group": "Game: Effects",
+   "help": "Light shafts around buildings and other scenery, as in the original game. They cost a few frames a second in sunny scenes on integrated graphics; Off gives that speed back. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "On",
+     "set": {
+      "god_rays": "\"on\""
+     }
+    },
+    {
+     "label": "Off",
+     "set": {
+      "god_rays": "\"off\""
+     }
+    }
+   ],
+   "defaults": {
+    "god_rays": "\"on\""
+   }
+  },
+  {
+   "id": "bloom",
+   "label": "Bloom",
+   "group": "Game: Effects",
+   "help": "Glow around bright parts of the scene. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "bloom": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "bloom": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "bloom": "true"
+   }
+  },
+  {
+   "id": "depth_of_field",
+   "label": "Depth of field",
+   "group": "Game: Effects",
+   "help": "Blurs parts of the scene outside the game's focus distance. Requires the new renderer.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "depth_of_field": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "depth_of_field": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "depth_of_field": "true"
+   }
+  },
+  {
+   "id": "screen_shake",
+   "label": "Screen shake",
+   "group": "Game: Effects",
+   "help": "How much the camera shakes from explosions, gunfire and hits, as a share of the game's own. 100% is as shipped; 0% turns it off.",
+   "slider": {
+    "key": "screen_shake",
+    "min": 0,
+    "max": 100,
+    "step": 1,
+    "format": "%.1f"
+   },
+   "defaults": {
+    "screen_shake": "100.0"
+   }
+  },
+  {
+   "id": "achievement_popups",
+   "label": "Achievement popups",
+   "group": "Game: Notifications",
+   "help": "Can make the game stutter while one shows. Unlocks are recorded either way.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "achievement_popups": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "achievement_popups": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "achievement_popups": "false"
+   }
+  },
+  {
+   "id": "aim_assist",
+   "label": "Aim assist",
+   "group": "Controls: Aiming",
+   "help": "The game slows the crosshair and pulls it toward enemies near it while you move (even through walls, as on the Xbox 360). Turn off for raw aiming. Applies to the mouse too.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "aim_assist": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "aim_assist": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "aim_assist": "true"
+   }
+  },
+  {
+   "id": "aim_toggle",
+   "label": "Toggle aim",
+   "group": "Controls: Aiming",
+   "help": "Press Aim once to start aiming and again to stop, instead of holding it. Works with a controller and with keyboard and mouse (every key bound to Aim, such as right mouse button or Shift). Taking cover or running (A) also ends it; menus, pause and vehicles reset it.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "aim_toggle": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "aim_toggle": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "aim_toggle": "false"
+   }
+  },
+  {
+   "id": "weapon_kick",
+   "label": "Weapon kick",
+   "group": "Controls: Aiming",
+   "help": "How much each shot pushes your aim up, and how far it slides back afterwards, as a share of the game's own. 100% is as shipped; 0% turns the kick and the slide-back off, which suits gyro and mouse aiming where you control the muzzle yourself. Separate from Screen shake.",
+   "slider": {
+    "key": "weapon_kick",
+    "min": 0,
+    "max": 100,
+    "step": 1,
+    "format": "%.1f"
+   },
+   "defaults": {
+    "weapon_kick": "100.0"
+   }
+  },
+  {
+   "id": "pad_prompts",
+   "label": "Controller button prompts",
+   "group": "Controls: Controller",
+   "help": "Which buttons the game shows. Automatic matches the controller you used last.",
+   "choices": [
+    {
+     "label": "Automatic",
+     "set": {
+      "pad_prompts": "\"auto\""
+     }
+    },
+    {
+     "label": "Xbox",
+     "set": {
+      "pad_prompts": "\"xbox\""
+     }
+    },
+    {
+     "label": "PlayStation 4",
+     "set": {
+      "pad_prompts": "\"ps4\""
+     }
+    },
+    {
+     "label": "PlayStation 5",
+     "set": {
+      "pad_prompts": "\"ps5\""
+     }
+    }
+   ],
+   "defaults": {
+    "pad_prompts": "\"auto\""
+   }
+  },
+  {
+   "id": "right_stick_deadzone",
+   "label": "Right stick dead zone",
+   "group": "Controls: Controller",
+   "help": "How far you push the right stick before the camera moves. 20% is the game's own, applied to each direction separately; lower values use a smaller round dead zone, so small and diagonal movements register. 0% has none, so a stick that drifts will move the camera. Steam Input's own dead zone, if you use it, still applies.",
+   "slider": {
+    "key": "right_stick_deadzone",
+    "min": 0,
+    "max": 20,
+    "step": 1,
+    "format": "%.1f"
+   },
+   "defaults": {
+    "right_stick_deadzone": "20.0"
+   }
+  },
+  {
+   "id": "stick_acceleration",
+   "label": "Stick acceleration",
+   "group": "Controls: Controller",
+   "help": "The game speeds up turning after you hold the stick fully over, and eases the camera in when you push it further, as on the Xbox 360. Turn off for constant turning speed that follows the stick at once (the top turning speed is then lower).",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "stick_acceleration": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "stick_acceleration": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "stick_acceleration": "true"
+   }
+  },
+  {
+   "id": "stick_response",
+   "label": "Stick response",
+   "group": "Controls: Controller",
+   "help": "How the stick maps to turning left and right. The original curve turns slowly for small movements. Linear turns in proportion to the stick, so small movements are faster. Up and down is always linear. The game's own Controller Sensitivity option still applies.",
+   "choices": [
+    {
+     "label": "Original curve",
+     "set": {
+      "stick_response": "\"original\""
+     }
+    },
+    {
+     "label": "Linear",
+     "set": {
+      "stick_response": "\"linear\""
+     }
+    }
+   ],
+   "defaults": {
+    "stick_response": "\"original\""
+   }
+  },
+  {
+   "id": "stick_look_speed",
+   "label": "Stick look speed",
+   "group": "Controls: Controller",
+   "help": "How fast the right stick turns the camera, as a multiple of the game's own speed. 1x is as shipped; up to 3x, past the game's highest Controller Sensitivity, for a pad that turns as fast as a mouse. It scales turning left, right, up and down at every stick position, and the game's own Controller Sensitivity option still applies on top.",
+   "slider": {
+    "key": "stick_look_speed",
+    "min": 1,
+    "max": 3,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "stick_look_speed": "1.0"
+   }
+  },
+  {
+   "id": "vibration",
+   "label": "Vibration",
+   "group": "Controls: Controller",
+   "help": "Turn off to stop the controller rumbling.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "vibration": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "vibration": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "vibration": "true"
+   }
+  },
+  {
+   "id": "kbm",
+   "label": "Keyboard and mouse",
+   "group": "Controls: Keyboard and mouse",
+   "help": "Play with keyboard and mouse. A controller always works too.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "kbm": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "kbm": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "kbm": "true"
+   }
+  },
+  {
+   "id": "kbm_sensitivity",
+   "label": "Mouse sensitivity",
+   "group": "Controls: Keyboard and mouse",
+   "help": "How fast the camera turns, when not aiming. 1 is the game's own speed, and one mouse count then turns the view 0.33 degrees. Gyro players: start with Mouse and Aiming sensitivity 0.10 and Steam Input's Gyro To Mouse Pixels Per 360 at 10923 (65536 / (60 x sensitivity)); each count is then a finer step.",
+   "slider": {
+    "key": "kbm_sensitivity",
+    "min": 0.05,
+    "max": 4,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "kbm_sensitivity": "1.0"
+   }
+  },
+  {
+   "id": "kbm_aim_sensitivity",
+   "label": "Aiming sensitivity",
+   "group": "Controls: Keyboard and mouse",
+   "help": "How fast the camera turns while you hold Aim (the game already slows it as it zooms in). Gyro players: keep it equal to Mouse sensitivity (0.10 with Pixels Per 360 at 10923).",
+   "slider": {
+    "key": "kbm_aim_sensitivity",
+    "min": 0.05,
+    "max": 4,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "kbm_aim_sensitivity": "1.0"
+   }
+  },
+  {
+   "id": "kbm_invert_y",
+   "label": "Invert mouse up/down",
+   "group": "Controls: Keyboard and mouse",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "kbm_invert_y": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "kbm_invert_y": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "kbm_invert_y": "false"
+   }
+  },
+  {
+   "id": "kbm_noise_gate",
+   "label": "Mouse noise gate (pixels)",
+   "group": "Controls: Keyboard and mouse",
+   "help": "0 = off. If the camera drifts slowly while your mouse or gyro is still, try 1 or 2: motion shorter than this is held back until it adds up.",
+   "slider": {
+    "key": "kbm_noise_gate",
+    "min": 0,
+    "max": 4,
+    "step": 0.05,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "kbm_noise_gate": "0.0"
+   }
+  },
+  {
+   "id": "kbm_noise_gate_strict",
+   "label": "Stricter noise gate (jittery gyros)",
+   "group": "Controls: Keyboard and mouse",
+   "help": "For a gyro that still twitches with the noise gate on, such as a DualSense Edge: slow motion must also keep one direction for a moment before it counts. Real turns pass as before. Needs the noise gate above 0.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "kbm_noise_gate_strict": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "kbm_noise_gate_strict": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "kbm_noise_gate_strict": "false"
+   }
+  },
+  {
+   "id": "kbm_rest_deadband",
+   "label": "Gyro rest deadband (degrees)",
+   "group": "Controls: Keyboard and mouse",
+   "help": "0 = off. If the camera ticks or twitches while your gyro lies still, try 0.3 to 0.6: the view stays put until your motion adds up to this angle in one direction. It works in degrees, so it keeps its meaning when you change Mouse sensitivity.",
+   "slider": {
+    "key": "kbm_rest_deadband",
+    "min": 0,
+    "max": 1,
+    "step": 0.01,
+    "format": "%.2f"
+   },
+   "defaults": {
+    "kbm_rest_deadband": "0.0"
+   }
+  },
+  {
+   "id": "kbm_prompts",
+   "label": "Keyboard and mouse button prompts",
+   "group": "Controls: Keyboard and mouse",
+   "help": "Show keys instead of controller buttons in prompts while you play with keyboard and mouse.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "kbm_prompts": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "kbm_prompts": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "kbm_prompts": "true"
+   }
+  },
+  {
+   "id": "user_signin_live",
+   "label": "LAN co-op",
+   "group": "Co-op: Over your network",
+   "help": "Play the story with another computer on your network. One player starts a story; the other picks Play Game, then Join COOP, and chooses it from the list. Both computers need this on. On Windows, allow Skullburglar through the firewall when asked, or games won't be found. If you use a VPN, Windows may treat it as a Public network, which the firewall setting doesn't cover.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "user_signin_live": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "user_signin_live": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "user_signin_live": "false"
+   }
+  },
+  {
+   "id": "split_screen",
+   "label": "Split-screen co-op (experimental)",
+   "group": "Co-op: On one computer",
+   "help": "One window, split top and bottom. During a story, press START on a second controller to join as player 2; player 2 leaves with Quit in their pause menu.",
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "split_screen": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "split_screen": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "split_screen": "false"
+   }
+  },
+  {
+   "id": "diagnostic_logging",
+   "label": "Diagnostic logging",
+   "group": "Diagnostics: Diagnostics",
+   "help": "A fuller log for bug reports: slow frames, a system report every few seconds and GPU timings. Costs a little speed and makes the log bigger. The normal log always has the essentials. Takes effect the next time the game starts.",
+   "advanced": true,
+   "choices": [
+    {
+     "label": "Off",
+     "set": {
+      "diagnostic_logging": "false"
+     }
+    },
+    {
+     "label": "On",
+     "set": {
+      "diagnostic_logging": "true"
+     }
+    }
+   ],
+   "defaults": {
+    "diagnostic_logging": "false"
+   }
+  },
+  {
+   "id": "keys",
+   "label": "Keyboard and mouse keys",
+   "group": "Controls: Key bindings",
+   "bindings": {
+    "separator": ",",
+    "max": 3,
+    "names": {
+     "Mouse Left": "LMB",
+     "Mouse Right": "RMB",
+     "Mouse Middle": "MMB",
+     "Wheel Up": "WheelUp",
+     "Wheel Down": "WheelDown",
+     "Ctrl": "Control",
+     "Page Up": "PageUp",
+     "Page Down": "PageDown"
+    },
+    "actions": [
+     {
+      "label": "Move forward",
+      "key": "kbm_move_forward"
+     },
+     {
+      "label": "Move back",
+      "key": "kbm_move_back"
+     },
+     {
+      "label": "Move left",
+      "key": "kbm_move_left"
+     },
+     {
+      "label": "Move right",
+      "key": "kbm_move_right"
+     },
+     {
+      "label": "Fire",
+      "key": "kbm_right_trigger"
+     },
+     {
+      "label": "Aim",
+      "key": "kbm_left_trigger"
+     },
+     {
+      "label": "Accelerate (driving)",
+      "key": "kbm_accelerate"
+     },
+     {
+      "label": "Brake / reverse (driving)",
+      "key": "kbm_brake"
+     },
+     {
+      "label": "Cover / use / confirm",
+      "key": "kbm_a"
+     },
+     {
+      "label": "Special move / counter-kill / back",
+      "key": "kbm_b"
+     },
+     {
+      "label": "Reload / pick up weapon",
+      "key": "kbm_x"
+     },
+     {
+      "label": "Gangsta Fury / skip",
+      "key": "kbm_y"
+     },
+     {
+      "label": "Throw grenade",
+      "key": "kbm_right_shoulder"
+     },
+     {
+      "label": "Next grenade",
+      "key": "kbm_left_shoulder"
+     },
+     {
+      "label": "Weapon slot up",
+      "key": "kbm_dpad_up"
+     },
+     {
+      "label": "Weapon slot right",
+      "key": "kbm_dpad_right"
+     },
+     {
+      "label": "Weapon slot down",
+      "key": "kbm_dpad_down"
+     },
+     {
+      "label": "Weapon slot left",
+      "key": "kbm_dpad_left"
+     },
+     {
+      "label": "Taunt",
+      "key": "kbm_left_thumb"
+     },
+     {
+      "label": "Right stick click",
+      "key": "kbm_right_thumb"
+     },
+     {
+      "label": "Objectives",
+      "key": "kbm_back"
+     },
+     {
+      "label": "Pause",
+      "key": "kbm_start"
+     },
+     {
+      "label": "Menu confirm / Press START",
+      "key": "kbm_confirm"
+     }
+    ]
+   },
+   "defaults": {
+    "kbm_move_forward": "\"W\"",
+    "kbm_move_back": "\"S\"",
+    "kbm_move_left": "\"A\"",
+    "kbm_move_right": "\"D\"",
+    "kbm_right_trigger": "\"LMB\"",
+    "kbm_left_trigger": "\"RMB,Shift\"",
+    "kbm_accelerate": "\"W\"",
+    "kbm_brake": "\"S\"",
+    "kbm_a": "\"Space\"",
+    "kbm_b": "\"E,F,Backspace\"",
+    "kbm_x": "\"R\"",
+    "kbm_y": "\"Q\"",
+    "kbm_right_shoulder": "\"G,MMB\"",
+    "kbm_left_shoulder": "\"T\"",
+    "kbm_dpad_up": "\"1,Up,WheelUp\"",
+    "kbm_dpad_right": "\"2,Right\"",
+    "kbm_dpad_down": "\"3,Down,WheelDown\"",
+    "kbm_dpad_left": "\"4,Left\"",
+    "kbm_left_thumb": "\"C\"",
+    "kbm_right_thumb": "\"V\"",
+    "kbm_back": "\"Tab\"",
+    "kbm_start": "\"Escape\"",
+    "kbm_confirm": "\"Return\""
+   }
+  }
+ ]
+}

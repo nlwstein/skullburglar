@@ -385,6 +385,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     st.saves_note = misplaced_note_;
     st.saves_note_is_error = misplaced_note_is_error_;
     st.update_available_feature = UpdateCheckAvailable();
+    st.updates_managed = UpdatesManagedElsewhere();
     if (update_) {
       UpdateState& u = *update_;
       st.update_checking = !u.done.load();

@@ -206,6 +206,7 @@ int main(int argc, char** argv) {
     return list;
   }();
   std::vector<Setting> settings = pristine;
+  if (state == "recomplauncher") std::erase_if(settings, [](const Setting& s) { return s.cvar == "check_updates"; });  // as LoadSettings
 
   char iso[1024] = "";
   LauncherStatus st;
@@ -219,6 +220,7 @@ int main(int argc, char** argv) {
   st.update_available_feature = true;
   st.firewall = 2;  // allowed
   st.local_addrs = bots::setup::DescribeAddresses({0xC0A80117u, 0x1A0E0203u, 0x64400C08u});  // 192.168.1.23, 26.14.2.3, 100.64.12.8
+  if (state == "recomplauncher") st.update_available_feature = false, st.updates_managed = true;
   if (state == "firewall-vpn") st.firewall = 7;  // allowed, but another active network is Public
   if (state == "first-run") st.installed = false;
   if (state == "misplaced" || state == "misplaced-repeat") {  // -repeat: "Move" and "Not now" leave the notice up, so a script can use it by keyboard, controller and mouse in turn

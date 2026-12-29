@@ -24,7 +24,8 @@ import urllib.request
 
 ARCHIVE_PROJECT = "https://gitlab.com/api/v4/projects/skullburglar%2Freleases"
 ARCHIVE_API = ARCHIVE_PROJECT + "/packages/generic/skullburglar"
-LABELS = (("windows", "Windows installer"), ("macos", "macOS"), ("AppImage", "Linux AppImage"),
+# First match wins.
+LABELS = (("windows_zip", "Windows .zip"), ("windows", "Windows installer"), ("macos", "macOS"), ("AppImage", "Linux AppImage"),
           ("tar.xz", "Linux .tar.xz"), ("ios", "iPhone/iPad (.ipa)"), ("tvos", "Apple TV (.ipa)"),
           ("android", "Android (.apk)"))
 

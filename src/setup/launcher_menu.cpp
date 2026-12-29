@@ -665,7 +665,8 @@ void LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const L
   {
     Card c{"UPDATES", "", color::kTextFaint, LauncherPage::kUpdates};
     const Setting check = value("check_updates");
-    if (!st.update_available_feature) c.text = "This build doesn't check for updates";
+    if (st.updates_managed) c.text = "RecompLauncher keeps this up to date", c.dot = color::kGood;
+    else if (!st.update_available_feature) c.text = "This build doesn't check for updates";
     else if (check.value == "false") c.text = "Checking is off";
     else if (st.update_busy) c.text = "Updating...", c.dot = color::kGold;
     else if (st.update_checking) c.text = "Checking...";
@@ -1522,6 +1523,10 @@ void LauncherMenu::DrawUpdatesRowsInner(std::vector<Setting>& settings, const La
       SettingRow(settings[i], settings, in, width, false, nullptr);
     }
   Note("You have version " + st.version + ".", color::kTextDim, width);
+  if (st.updates_managed) {
+    Note("RecompLauncher keeps this copy up to date. Update it there.", color::kTextDim, width);
+    return;
+  }
   if (!st.update_available_feature) {
     Note("This build doesn't check for updates (a development build).", color::kTextDim, width);
     return;

@@ -74,6 +74,7 @@ KEEP = 3
 # Player packages (tools/ci/package.sh names); debug symbols stay in the registry.
 PACKAGES = {
     "windows": f"skullburglar-{VERSION}-windows-x86_64-setup.exe",
+    "windows_zip": f"skullburglar-{VERSION}-windows-x86_64.zip",
     "macos": f"skullburglar-{VERSION}-macos-arm64.dmg",
     "linux_appimage": f"skullburglar-{VERSION}-linux-x86_64.AppImage",
     "linux_tar": f"skullburglar-{VERSION}-linux-x86_64.tar.xz",

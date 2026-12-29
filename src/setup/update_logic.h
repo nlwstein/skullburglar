@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bots::setup {
@@ -78,6 +79,11 @@ enum class InstallKind {
 // folder without it, never updates.
 InstallKind InstallKindFor(const std::string& os, const std::string& exe_dir, const std::string& appimage,
                            bool windows_setup_install = false, bool linux_tarball_marker = false);
+
+// Whether another launcher installs and updates this copy: RecompLauncher starts every game with RECOMPLAUNCHER=1 (pass
+// that variable's value, null when unset) and replaces the program files itself. This copy then neither checks for
+// updates nor installs them, which would change files under that launcher.
+inline bool ManagedByRecompLauncher(const char* value) { return value && std::string_view(value) == "1"; }
 
 // Checks the member list of a tarball before anything is unpacked. `names` is `tar -tJf` output (one name per line),
 // `verbose` is `tar -tvJf` output for the same archive (same number of lines). Refuses absolute names, a ".."
