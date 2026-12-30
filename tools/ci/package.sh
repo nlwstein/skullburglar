@@ -5,8 +5,8 @@
 #   linux    .tar.xz (the game folder, plus an install-kind marker file) and .AppImage (the same files, one executable), symbols .tar.xz
 #   windows  -setup.exe (NSIS, packaging/windows/installer.nsi; installs and updates), .zip (the same program files, no
 #            installer), symbols .zip (PDBs)
-#   macos    .dmg (Skullburglar.app, an Applications link and the README), symbols .zip (dSYMs)
-# The Linux packages and the Windows .zip carry packaging/recomplauncher.json (tools/recomplauncher/generate.py) at their top.
+#   macos    .dmg (Skullburglar.app, an Applications link, the README and recomplauncher.json), symbols .zip (dSYMs)
+# The Linux packages, the Windows .zip and the .dmg carry packaging/recomplauncher.json (tools/recomplauncher/generate.py) at their top.
 # The AppImage is built with appimagetool and the type 2 runtime, both pinned by checksum.
 set -eu
 PLATFORM=${1:?usage: tools/ci/package.sh <linux|windows|macos> <out dir>}
@@ -75,6 +75,8 @@ macos)
   codesign --force --deep --sign - "$APP"
   codesign --verify --deep --strict "$APP"
   cp "$NAME/README.txt" "$NAME/THIRD-PARTY-NOTICES.txt" "$PKG/dmg/"
+  # Beside the app, not in it: RecompLauncher copies the image's top level and reads the file there.
+  cp "$REPO/packaging/recomplauncher.json" "$PKG/dmg/"
   ln -s /Applications "$PKG/dmg/Applications"
   hdiutil create -quiet -volname "Skullburglar $VERSION" -srcfolder "$PKG/dmg" -fs HFS+ -format UDZO -ov \
     "$REL/$NAME.dmg"
