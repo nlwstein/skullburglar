@@ -30,6 +30,7 @@
  "start": {
   "program": [
    "bots.exe",
+   "Skullburglar.app",
    "Skullburglar.AppImage",
    "bots"
   ],

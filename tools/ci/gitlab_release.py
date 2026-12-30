@@ -31,6 +31,7 @@ FILES = [
     ("Windows x86_64 (zip)", f"skullburglar-{VERSION}-windows-x86_64.zip"),
     ("Windows x86_64 debug symbols", f"skullburglar-{VERSION}-windows-x86_64-symbols.zip"),
     ("macOS arm64", f"skullburglar-{VERSION}-macos-arm64.dmg"),
+    ("macOS arm64 (zip)", f"skullburglar-{VERSION}-macos-arm64.zip"),
     ("macOS arm64 debug symbols", f"skullburglar-{VERSION}-macos-arm64-symbols.zip"),
 ]
 # Experimental builds, linked when their job uploaded them (they're allowed to fail without holding up a release).

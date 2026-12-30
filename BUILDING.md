@@ -253,9 +253,9 @@ info split off), and `package.sh` packs them:
 |---|---|---|
 | Linux x86_64 | `docker/linux-steamrt` (glibc 2.31: runs on the Steam Deck and most distros) | `.tar.xz`, `.AppImage` |
 | Windows x86_64 | `docker/win-cross` (clang + lld, Windows SDK from xwin, NSIS) | `-setup.exe`, `.zip` |
-| macOS arm64 | Xcode or its command line tools, cmake, ninja | `.dmg` (`Skullburglar.app`) |
+| macOS arm64 | Xcode or its command line tools, cmake, ninja | `.dmg` (`Skullburglar.app`), `.zip` (the same app, for RecompLauncher) |
 
-The Linux packages and the Windows `.zip` carry `packaging/recomplauncher.json`, which
+The Linux packages and the Windows and Mac `.zip` files carry `packaging/recomplauncher.json`, which
 [RecompLauncher](https://github.com/elripalda/RecompLauncher) reads to set the game up, show its settings and start it. It
 is generated from the launcher's settings list: after changing a setting or its default, run
 `python3 tools/recomplauncher/generate.py` and commit the result (CI checks it).

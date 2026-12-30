@@ -82,7 +82,9 @@ settings in the places above until you follow [Portable mode](#portable-mode-kee
 Everything then lives in that one folder. The setup works too: pick the folder in it, and its Start menu and registry
 entries are then the only things outside the folder.
 
-## RecompLauncher (Windows and Linux)
+<a id="recomplauncher-windows-and-linux"></a>
+
+## RecompLauncher
 
 [RecompLauncher](https://github.com/elripalda/RecompLauncher) keeps everything inside the game's folder in its library:
 the program, the unpacked game files, and a folder named `recompdata` with `user` (saves and settings), `cache`, `logs`,
