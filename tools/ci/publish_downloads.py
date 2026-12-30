@@ -76,6 +76,7 @@ PACKAGES = {
     "windows": f"skullburglar-{VERSION}-windows-x86_64-setup.exe",
     "windows_zip": f"skullburglar-{VERSION}-windows-x86_64.zip",
     "macos": f"skullburglar-{VERSION}-macos-arm64.dmg",
+    "macos_zip": f"skullburglar-{VERSION}-macos-arm64.zip",
     "linux_appimage": f"skullburglar-{VERSION}-linux-x86_64.AppImage",
     "linux_tar": f"skullburglar-{VERSION}-linux-x86_64.tar.xz",
 }

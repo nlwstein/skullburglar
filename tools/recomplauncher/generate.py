@@ -7,7 +7,7 @@
 
 The settings come from the launcher's own list (src/setup/settings_catalog.cpp, through catalog_dump.cpp) and their
 defaults from the cvar definitions, so the two launchers can't drift apart. Run it after changing either; never edit the
-JSON by hand. tools/ci/package.sh puts the file in the Windows zip, the Mac disk image, the AppImage and the Linux tarball.
+JSON by hand. tools/ci/package.sh puts the file in the Windows and Mac zips, the AppImage and the Linux tarball.
 Format: https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md
 """
 import argparse

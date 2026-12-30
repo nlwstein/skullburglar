@@ -12,6 +12,7 @@ ENTRY = {"version": "1.2.0", "date": "2026-11-01", "notes": ["Fixed a thing", "A
          "downloads": {"windows": {"file": "skullburglar-1.2.0-windows-x86_64-setup.exe"},
                        "windows_zip": {"file": "skullburglar-1.2.0-windows-x86_64.zip"},
                        "macos": {"file": "skullburglar-1.2.0-macos-arm64.dmg"},
+                       "macos_zip": {"file": "skullburglar-1.2.0-macos-arm64.zip"},
                        "linux_appimage": {"file": "skullburglar-1.2.0-linux-x86_64.AppImage"},
                        "linux_tar": {"file": "skullburglar-1.2.0-linux-x86_64.tar.xz"}}}
 
@@ -26,7 +27,7 @@ class Plan(unittest.TestCase):
     def test_links(self):
         links = ra.release_links(ENTRY)
         self.assertEqual([lk["name"].split(":")[0] for lk in links],
-                         ["Windows installer", "Windows .zip", "macOS", "Linux AppImage", "Linux .tar.xz"])
+                         ["Windows installer", "Windows .zip", "macOS", "macOS .zip", "Linux AppImage", "Linux .tar.xz"])
         self.assertEqual(links[2]["url"], ra.archive_url("1.2.0", "skullburglar-1.2.0-macos-arm64.dmg"))
         self.assertTrue(all(lk["link_type"] == "package" for lk in links))
 
@@ -35,14 +36,14 @@ class Plan(unittest.TestCase):
         self.assertEqual(kind, "create")
         self.assertEqual(body["tag_name"], "v1.2.0")
         self.assertEqual(body["released_at"], "2026-11-01T12:00:00Z")
-        self.assertEqual(len(body["assets"]["links"]), 5)
+        self.assertEqual(len(body["assets"]["links"]), 6)
 
     def test_update_adds_only_missing_links(self):
         have = [ra.archive_url("1.2.0", "skullburglar-1.2.0-macos-arm64.dmg")]
         kind, body, missing = ra.release_plan(ENTRY, have)
         self.assertEqual(kind, "update")
         self.assertNotIn("tag_name", body)
-        self.assertEqual(len(missing), 4)
+        self.assertEqual(len(missing), 5)
         self.assertEqual(ra.release_plan(ENTRY, [lk["url"] for lk in ra.release_links(ENTRY)])[2], [])
 
 
