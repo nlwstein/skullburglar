@@ -15,6 +15,13 @@ from your own disc and updates itself. You don't need to build anything from thi
 A native PC, Mac and Steam Deck port of the 2009 Xbox 360 game *50 Cent: Blood on the Sand*, built by statically
 recompiling the game's executable with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
 
+| | |
+|---|---|
+| ![50 Cent watches an explosion at the canyon landing site](docs/screenshots/explosion.jpg) | ![Firing a minigun from a helicopter at another helicopter in the canyon](docs/screenshots/helicopter.jpg) |
+| ![A firefight in the covered market](docs/screenshots/market.jpg) | ![The palace hall, lit through a honeycomb window](docs/screenshots/palace.jpg) |
+
+<sub>Version 1.28.1 on a Mac, rendered at 4K with the highest graphics settings and scaled down to 1080p.</sub>
+
 **You need your own copy of the game.** Neither the downloads nor this repository contain any game data, game code
 or recompiled output. To play, get the launcher from [the download page](https://skullburglar.stz.sh). To build from
 source, see [BUILDING.md](BUILDING.md).
