@@ -901,23 +901,29 @@
    "id": "motion_blur",
    "label": "Motion blur",
    "group": "Game: Effects",
-   "help": "The smear when the camera turns or things move fast. Off keeps every other effect.",
+   "help": "Classic uses the game's blur. Enhanced blurs moving objects and animations while keeping camera turns sharp (new renderer). Off keeps every other effect.",
    "choices": [
     {
      "label": "Off",
      "set": {
-      "motion_blur": "false"
+      "motion_blur": "\"off\""
      }
     },
     {
-     "label": "On",
+     "label": "Classic",
      "set": {
-      "motion_blur": "true"
+      "motion_blur": "\"classic\""
+     }
+    },
+    {
+     "label": "Enhanced",
+     "set": {
+      "motion_blur": "\"enhanced\""
      }
     }
    ],
    "defaults": {
-    "motion_blur": "true"
+    "motion_blur": "\"off\""
    }
   },
   {
