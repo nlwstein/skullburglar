@@ -149,6 +149,7 @@ pub struct Instance {
     pub sun_excluded: u32,
     /// World-depth primitive eligible for the UE3 occluder prepass.
     pub occluder: u32,
+    pub motion_blur_scale: f32,
 }
 
 /// Interleaved vertex as both backends upload it.

@@ -22,6 +22,11 @@ const SKIN_WGSL: &str = r#"
 fn vs_skin(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) uv: vec2<f32>,
            @location(3) bi: vec4<u32>, @location(4) bw: vec4<f32>, @location(5) tn: vec4<f32>,
            @builtin(instance_index) ii: u32) -> VOut {
+    return skin_vertex(pos, nrm, uv, bi, bw, tn, ii);
+}
+
+fn skin_vertex(pos: vec3<f32>, nrm: vec3<f32>, uv: vec2<f32>, bi: vec4<u32>, bw: vec4<f32>,
+               tn: vec4<f32>, ii: u32) -> VOut {
     let inst = instances[ii];
     let base = inst.p1;
     let m = bones[base + bi.x] * bw.x + bones[base + bi.y] * bw.y + bones[base + bi.z] * bw.z + bones[base + bi.w] * bw.w;
@@ -591,6 +596,24 @@ mod tests {
         let keep: Vec<&str> = hdr.lines().filter(|l| sdr.lines().any(|s| s == *l)).collect();
         assert!(keep.len() > 500);
         spirv(&crate::ab::post_text_with(include_str!("post_legacy.wgsl"), false)).unwrap();
+    }
+
+    /// The composites a player with motion blur off runs never reach the motion blur code; the `_motion` ones do.
+    #[test]
+    fn plain_composites_carry_no_motion_blur() {
+        for hdr in [false, true] {
+            let module = naga::front::wgsl::parse_str(&post_source_hdr(hdr)).unwrap();
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), ab_caps()).validate(&module).unwrap();
+            let (velocity, _) = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some("velocity")).unwrap();
+            let reads_velocity = |name: &str| {
+                let i = module.entry_points.iter().position(|e| e.name == name).unwrap();
+                !info.get_entry_point(i)[velocity].is_empty()
+            };
+            for (plain, motion) in [("fs_comp", "fs_comp_motion"), ("fs_comp_lin", "fs_comp_lin_motion")] {
+                assert!(!reads_velocity(plain), "{plain} carries the motion blur code");
+                assert!(reads_velocity(motion), "{motion} lost the motion blur code");
+            }
+        }
     }
 
     /// The `postprobe` hook is in the previous post.wgsl (A/B on) and not in the shipping one, and both compile with it.

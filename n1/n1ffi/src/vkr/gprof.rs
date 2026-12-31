@@ -9,7 +9,8 @@ use ash::vk;
 /// Marks 0..=8 end the nine passes' segments; 9 and 10 sit inside the anti-aliasing segment, after SMAA's edge and weights passes
 /// (written together with 8 when SMAA doesn't run). They only split `aa+sharpen`, printed after the total as `aa edge`, `aa weights`.
 // Mark 11 splits the distortion passes from sprites (the whole segment still ends at 5).
-pub const MARKS: u32 = 12;
+// Mark 12 splits the velocity pass from the rest of post.
+pub const MARKS: u32 = 13;
 const SEGS: usize = 8;
 const RING: u32 = 4;
 const REPORT: u32 = 300;
@@ -30,7 +31,7 @@ pub struct GpuProf {
     valid_mask: u64,
     frame: u64,
     written: [bool; RING as usize],
-    acc: [f64; SEGS + 3],
+    acc: [f64; SEGS + 4],
     n: u32,
     cur: u32,
 }
@@ -82,7 +83,7 @@ impl GpuProf {
             },
             frame: 0,
             written: [false; RING as usize],
-            acc: [0.0; SEGS + 3],
+            acc: [0.0; SEGS + 4],
             n: 0,
             cur: 0,
         })
@@ -112,6 +113,7 @@ impl GpuProf {
                 self.acc[SEGS] += ms(7, 9);
                 self.acc[SEGS + 1] += ms(9, 10);
                 self.acc[SEGS + 2] += ms(4, 11);
+                self.acc[SEGS + 3] += ms(5, 12);
                 self.n += 1;
                 if self.n == REPORT {
                     let total: f64 = self.acc[..SEGS].iter().sum();
@@ -127,9 +129,9 @@ impl GpuProf {
                     } else {
                         String::new()
                     };
-                    eprintln!("n1 gpu prof: {} frames: {}, total {:.3} ms{}, distortion {:.3}",
-                        self.n, parts.join(", "), total / n, sub, self.acc[SEGS + 2] / n);
-                    self.acc = [0.0; SEGS + 3];
+                    eprintln!("n1 gpu prof: {} frames: {}, total {:.3} ms{}, distortion {:.3}, velocity {:.3}",
+                        self.n, parts.join(", "), total / n, sub, self.acc[SEGS + 2] / n, self.acc[SEGS + 3] / n);
+                    self.acc = [0.0; SEGS + 4];
                     self.n = 0;
                 }
             }
