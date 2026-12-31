@@ -35,8 +35,11 @@ inline std::string BadConfigMessage(unsigned line, const std::string& kept) {
 // The message for this run, empty when bots.toml was fine. Set by CheckConfig, read by the launcher and the game.
 inline std::string g_bad_config_message;
 
-// Call before anything reads bots.toml. When the file doesn't parse it is moved aside and g_bad_config_message is set;
-// if it can't be moved, `config_path` is changed to <file>.new so nothing reads or overwrites the player's file.
+// Moves a bots.toml that didn't parse aside and sets g_bad_config_message. False when it couldn't be moved.
+bool KeepBadConfig(const std::filesystem::path& config_path, unsigned line, const std::string& why);
+
+// Call before anything reads bots.toml. A file that doesn't parse goes through KeepBadConfig; if it can't be moved,
+// `config_path` is changed to <file>.new so nothing reads or overwrites the player's file.
 void CheckConfig(std::filesystem::path& config_path);
 
 }  // namespace bots::setup

@@ -31,6 +31,12 @@ if(BOTS_CCACHE)
     add_compile_options($<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Xclang=-fno-pch-timestamp>)
 endif()
 
+# Linux x86_64: keep C++ exceptions working with the SDK's large code model (cmake/linux_ltext.ld). Before the SDK, so
+# its libraries are linked the same way.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    add_link_options(-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/cmake/linux_ltext.ld)
+endif()
+
 include(generated/rexglue.cmake)
 
 # SDK built from source (REXSDK_DIR): its macOS helper stages MoltenVK's ICD file from paths that only the installed
