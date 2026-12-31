@@ -598,6 +598,24 @@ mod tests {
         spirv(&crate::ab::post_text_with(include_str!("post_legacy.wgsl"), false)).unwrap();
     }
 
+    /// The composites a player with motion blur off runs never reach the motion blur code; the `_motion` ones do.
+    #[test]
+    fn plain_composites_carry_no_motion_blur() {
+        for hdr in [false, true] {
+            let module = naga::front::wgsl::parse_str(&post_source_hdr(hdr)).unwrap();
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), ab_caps()).validate(&module).unwrap();
+            let (velocity, _) = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some("velocity")).unwrap();
+            let reads_velocity = |name: &str| {
+                let i = module.entry_points.iter().position(|e| e.name == name).unwrap();
+                !info.get_entry_point(i)[velocity].is_empty()
+            };
+            for (plain, motion) in [("fs_comp", "fs_comp_motion"), ("fs_comp_lin", "fs_comp_lin_motion")] {
+                assert!(!reads_velocity(plain), "{plain} carries the motion blur code");
+                assert!(reads_velocity(motion), "{motion} lost the motion blur code");
+            }
+        }
+    }
+
     /// The `postprobe` hook is in the previous post.wgsl (A/B on) and not in the shipping one, and both compile with it.
     #[test]
     fn postprobe_hook_is_only_in_the_previous_post() {

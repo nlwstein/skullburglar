@@ -408,8 +408,8 @@ fn motion_color(px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
     return c * 0.2;
 }
 
-fn composite(px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
-    var c = motion_color(px, uv);
+fn composite(scene: vec3<f32>, px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
+    var c = scene;
     if (p.comp.z > 0.5) {
         let u = blur_amount(px);
         let a = textureSample(bloom, smp, uv);
@@ -437,15 +437,31 @@ fn composite(px: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
     return c * p.inv_hi.rgb;
 }
 
+// The composites come in pairs. The plain ones never call the motion blur code, so a player with it off doesn't pay for it
+// (+0.3 ms of post on a UHD 620 when it sat behind a uniform branch). The `_motion` ones run only on frames that blur.
 @fragment
 fn fs_comp(i: VOut) -> @location(0) vec4<f32> {
-    return gamma_out(composite(vec2<i32>(i.pos.xy - vec2<f32>(p.dof.w, p.dof2.w)), i.uv), i.pos);
+    let px = vec2<i32>(i.pos.xy - vec2<f32>(p.dof.w, p.dof2.w));
+    return gamma_out(composite(textureLoad(src, px, 0).rgb, px, i.uv), i.pos);
 }
 
 @fragment
+fn fs_comp_motion(i: VOut) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(i.pos.xy - vec2<f32>(p.dof.w, p.dof2.w));
+    return gamma_out(composite(motion_color(px, i.uv), px, i.uv), i.pos);
+}
+
+// B-336: the outline joins the scene here, before the post materials (taps[5].w is set on this block only then).
+@fragment
 fn fs_comp_lin(i: VOut) -> @location(0) vec4<f32> {
-    // B-336: the outline joins the scene here, before the post materials (taps[5].w is set on this block only then).
-    return vec4<f32>(with_outline(composite(vec2<i32>(i.pos.xy), i.uv), i.pos), 1.0);
+    let px = vec2<i32>(i.pos.xy);
+    return vec4<f32>(with_outline(composite(textureLoad(src, px, 0).rgb, px, i.uv), i.pos), 1.0);
+}
+
+@fragment
+fn fs_comp_lin_motion(i: VOut) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(i.pos.xy);
+    return vec4<f32>(with_outline(composite(motion_color(px, i.uv), px, i.uv), i.pos), 1.0);
 }
 
 // ---- post materials (B-266 / B-267)

@@ -1204,6 +1204,9 @@ impl Renderer {
             // BOTS_N1_POST_PREWARM=0 leaves them to their first frame.
             if std::env::var("BOTS_N1_POST_PREWARM").map_or(true, |v| v != "0") {
                 r.post_pipe("fs_comp_lin", HDR_FORMAT)?;
+                // Motion blur can be turned on while playing.
+                r.post_pipe("fs_comp_motion", color_format)?;
+                r.post_pipe("fs_comp_lin_motion", HDR_FORMAT)?;
                 for k in crate::postmat::Kind::ALL {
                     r.post_pipe(k.fs(), HDR_FORMAT)?;
                     r.post_pipe(k.fs(), color_format)?;
@@ -1920,13 +1923,16 @@ impl Renderer {
         self.post_pipe_v(fs, out, false)
     }
 
-    /// Every post pipeline a frame can use, from the shipping post module or (`leg`) the previous one.
-    fn post_set(&mut self, leg: bool, pre: Option<&'static str>, pause: bool, mats: &[&'static str]) -> Result<PostSet> {
+    /// Every post pipeline a frame can use, from the shipping post module or (`leg`) the previous one. `motion`: this frame
+    /// blurs, so it takes the composites with the motion blur code (the previous module has none).
+    fn post_set(&mut self, leg: bool, motion: bool, pre: Option<&'static str>, pause: bool, mats: &[&'static str]) -> Result<PostSet> {
         let cf = self.color_format;
+        let (comp_fs, comp_lin_fs) =
+            if motion && !leg { ("fs_comp_motion", "fs_comp_lin_motion") } else { ("fs_comp", "fs_comp_lin") };
         let mut p = |fs: &'static str, f: vk::Format| self.post_pipe_v(fs, f, leg);
         let god = p("fs_god", HDR_FORMAT)?;
         let (grade, down, blur) = (p("fs_grade", HDR_FORMAT)?, p("fs_down", HDR_FORMAT)?, p("fs_blur", HDR_FORMAT)?);
-        let (comp, copy) = (p("fs_comp", cf)?, p("fs_copy", cf)?);
+        let (comp, copy) = (p(comp_fs, cf)?, p("fs_copy", cf)?);
         let pre = match pre {
             Some(m) => Some(p(m, HDR_FORMAT)?),
             None => None,
@@ -1934,7 +1940,7 @@ impl Renderer {
         let pause = if pause { Some((p("fs_pause_down", HDR_FORMAT)?, p("fs_pause_blur", HDR_FORMAT)?)) } else { None };
         let mut out = Vec::with_capacity(mats.len() + 1);
         if !mats.is_empty() {
-            out.push(p("fs_comp_lin", HDR_FORMAT)?);
+            out.push(p(comp_lin_fs, HDR_FORMAT)?);
             for (j, fs) in mats.iter().enumerate() {
                 out.push(p(fs, if j + 1 == mats.len() { cf } else { HDR_FORMAT })?);
             }
@@ -3591,9 +3597,9 @@ impl Renderer {
         let pre_fs = damage_pre.as_ref().map(|m| m.0);
         let mat_fs: Vec<&'static str> = mats.iter().map(|m| m.0).collect();
         let pause_fill = pause_step == crate::pause::PauseStep::Fill;
-        let set_n = self.post_set(false, pre_fs, pause_fill, &mat_fs)?;
+        let set_n = self.post_set(false, motion.is_some(), pre_fs, pause_fill, &mat_fs)?;
         // The A/B feature `post` runs variant A with the previous post.wgsl's pipelines.
-        let set_leg = if self.post_leg.is_some() { Some(self.post_set(true, pre_fs, pause_fill, &mat_fs)?) } else { None };
+        let set_leg = if self.post_leg.is_some() { Some(self.post_set(true, false, pre_fs, pause_fill, &mat_fs)?) } else { None };
         self.laps.lap("post_pipe");
 
         // B-189: shadow depth passes (before the scene pass samples them).
