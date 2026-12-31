@@ -49,6 +49,7 @@
 #include "portable_io.h"
 #include "portable_offer.h"
 #include "file_picker.h"
+#include "game_check_job.h"
 #include "../save_name.h"
 #include "iso_extract.h"
 #include "launcher_menu.h"
@@ -211,6 +212,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   void OnDraw(ImGuiIO& io) override {
     if (pad_) pad_->Update(io);
     PollWorker();
+    check_.Poll();
     CopyTestHooks();
     PortableTestHook();
     if (quit_requested_) return;  // the hook's Yes restarted the program: nothing more to draw
@@ -321,6 +323,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
       st.extract_file = text + progress_->Current();
     }
     st.game_dir = bots::PlainPathUtf8(game_dir_);
+    FillCheck(st);
     st.game_dir_locked = game_dir_locked_;
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     st.folder_choice = false;
@@ -457,6 +460,10 @@ class SetupDialog : public rex::ui::ImGuiDialog {
       case LauncherAction::kCancelInstall:
         if (Extracting()) progress_->cancel = true;
         return;
+      case LauncherAction::kCheckFiles:
+        if (!Extracting() && installed_) check_.Start(game_dir_);
+        return;
+      case LauncherAction::kCancelCheck: check_.Cancel(); return;
       case LauncherAction::kShowReinstall: show_reinstall_ = true; return;
       case LauncherAction::kHideReinstall: show_reinstall_ = false; return;
       case LauncherAction::kChooseFolder:
@@ -652,7 +659,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   //   until:<key><=|~><value>[:<timeout s>]   wait for a value (default 60 s; a FAIL line on timeout)
   //   expect-live:<key><=|~><value>   PASS/FAIL line; keys: installed extracting error folder-error game-dir iso page
   //       update-checking update-newer update-error update-busy update-finished update-stage update-can-install
-  //       update-note firewall action;  <key>~<text> means "contains"; expect:<cvar>=<value> checks a setting
+  //       update-note checking check (the last check's headline) firewall action;  <key>~<text> means "contains"; expect:<cvar>=<value> checks a setting
   //   exists:<path> absent:<path> size-gt:<path>:<bytes>    file checks, log:<text>, dump (every setting to the log), quit
   // Lines are logged as "setup: live: ..."; BOTS_SETUP_LIVE_QUIT=1 quits at the end.
   struct LiveScript {
@@ -679,6 +686,8 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     if (key == "offer") return b(offer_open_);
     if (key == "portable-offer") return b(portable_offer_open_);
     if (key == "copying") return b(copying_ && Extracting());
+    if (key == "checking") return b(check_.Running());
+    if (key == "check") return check_.report() ? CheckHeadline(*check_.report()) : "";
     if (key == "save-count") return std::to_string(save_count_);
     if (key == "save-error") return save_error_;
     if (key == "firewall") return std::to_string(firewall_->state.load());
@@ -1014,6 +1023,27 @@ class SetupDialog : public rex::ui::ImGuiDialog {
 #endif
   }
 
+  // "Check the game files" on the Game files page (game_check.h).
+  void FillCheck(LauncherStatus& st) const {
+    st.checking = check_.Running();
+    if (st.checking) {
+      const CheckProgress& p = *check_.progress();
+      const uint64_t done = p.bytes_done, total = p.bytes_total;
+      st.check_fraction = total ? float(double(done) / double(total)) : 0.0f;
+      char text[96];
+      std::snprintf(text, sizeof(text), "%.1f / %.1f GB", done / 1e9, total / 1e9);
+      st.check_progress = text;
+      st.check_file = p.Current();
+    } else if (const CheckReport* r = check_.report()) {
+      st.check_state = r->verdict == CheckVerdict::kGood   ? CheckState::kGood
+                       : r->verdict == CheckVerdict::kBad  ? CheckState::kBad
+                                                           : CheckState::kNote;
+      st.check_headline = CheckHeadline(*r);
+      st.check_advice = CheckAdvice(*r, check_.installed_now());
+      st.check_names = CheckNames(*r, 8);
+    }
+  }
+
   void UseGameDir(const std::filesystem::path& dir) {
     if (dir.empty()) {  // refused; folder_error_ says why
       if (!folder_error_.empty()) REXLOG_WARN("setup: {}", folder_error_);
@@ -1022,6 +1052,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     folder_error_.clear();
     error_.clear();
     error_is_cancel_ = false;
+    check_.Forget();
     game_dir_ = bots::LongPath(dir);  // a folder 260+ characters deep needs the extended-length form (path_utf8.h)
     installed_ = IsGameDir(game_dir_);
     REXLOG_INFO("setup: game folder {} ({})", bots::PathUtf8(game_dir_), installed_ ? "installed" : "missing");
@@ -1245,6 +1276,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
 
   void StartCopy() {
     error_.clear();
+    check_.Forget();
     std::error_code ec;
     if (std::filesystem::exists(game_dir_, ec) && !(std::filesystem::is_directory(game_dir_, ec) && std::filesystem::is_empty(game_dir_, ec))) {
       error_ = bots::PlainPathUtf8(game_dir_) + " already exists and doesn't hold the game's files. Move it away, or choose another folder.";
@@ -1362,6 +1394,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
 
   void StartExtract() {
     error_.clear();
+    check_.Forget();
     error_is_cancel_ = false;
     if (iso_path_[0] == 0) return;
     // Never spread the game's files into a folder that holds something else (only a chosen or configured folder
@@ -1401,6 +1434,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
       show_reinstall_ = false;
       if (!installed_) error_ = "Extraction finished but default.xex or C1Game is missing.";
       else if (!game_dir_locked_) RememberGameDir();
+      if (installed_) check_.FromInstall(progress_->facts, progress_->xex);
     } else {
       error_ = result_->error;
       error_is_cancel_ = result_->cancelled;
@@ -1488,6 +1522,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   std::string error_;
   bool error_is_cancel_ = false;  // error_ is "Cancelled.": shown as a plain note
   std::thread worker_;
+  GameCheckJob check_;
   std::shared_ptr<ExtractProgress> progress_;
   std::shared_ptr<ExtractResult> result_;
   std::shared_ptr<std::atomic<bool>> done_;

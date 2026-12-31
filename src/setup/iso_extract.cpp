@@ -43,8 +43,8 @@ void Count(const Entry* dir, uint64_t& bytes, uint32_t& files) {
 }
 
 // Copies one file in 4 MB chunks so progress and cancel stay responsive.
-bool CopyEntry(const DiscImageEntry* e, const fs::path& out_path, ExtractProgress& progress,
-               std::string& error) {
+bool CopyEntry(const DiscImageEntry* e, const fs::path& out_path, const std::string& name,
+               ExtractProgress& progress, std::string& error) {
   const uint8_t* src = e->mmap()->data() + e->data_offset();
   size_t size = e->data_size();
   if (e->data_offset() + size > e->mmap()->size()) {
@@ -58,6 +58,7 @@ bool CopyEntry(const DiscImageEntry* e, const fs::path& out_path, ExtractProgres
     return false;
   }
   constexpr size_t kChunk = 4 << 20;
+  FileHasher hash;
   for (size_t pos = 0; pos < size; pos += kChunk) {
     if (progress.cancel.load()) return false;
     size_t n = std::min(kChunk, size - pos);
@@ -66,12 +67,15 @@ bool CopyEntry(const DiscImageEntry* e, const fs::path& out_path, ExtractProgres
       error = fmt::format("Write failed for {} (disk full?)", bots::PathUtf8(out_path));
       return false;
     }
+    hash.Update(src + pos, n);
     progress.bytes_done += n;
   }
+  progress.facts[CheckKey(name)] = {size, hash.Final(), true, false};
   return true;
 }
 
-bool ExtractDir(const Entry* dir, const fs::path& out_dir, ExtractProgress& progress,
+// `prefix`: the directory's path on the disc, "" or ending in '/'.
+bool ExtractDir(const Entry* dir, const fs::path& out_dir, const std::string& prefix, ExtractProgress& progress,
                 std::string& error) {
   std::error_code ec;
   fs::create_directories(out_dir, ec);
@@ -83,11 +87,11 @@ bool ExtractDir(const Entry* dir, const fs::path& out_dir, ExtractProgress& prog
     if (progress.cancel.load()) return false;
     fs::path out_path = out_dir / child->name();
     if (IsDirectory(child.get())) {
-      if (!ExtractDir(child.get(), out_path, progress, error)) return false;
+      if (!ExtractDir(child.get(), out_path, prefix + child->name() + "/", progress, error)) return false;
       continue;
     }
     progress.SetCurrent(child->path());
-    if (!CopyEntry(static_cast<const DiscImageEntry*>(child.get()), out_path, progress, error)) {
+    if (!CopyEntry(static_cast<const DiscImageEntry*>(child.get()), out_path, prefix + child->name(), progress, error)) {
       return false;
     }
     ++progress.files_done;
@@ -138,6 +142,8 @@ ExtractResult ExtractIso(const fs::path& iso, const fs::path& dest, ExtractProgr
     return result;
   }
   auto* xex_entry = static_cast<DiscImageEntry*>(xex);
+  progress.xex = ReadXexIdentity(xex_entry->mmap()->data() + xex_entry->data_offset(),
+                                 std::min<size_t>(xex_entry->data_size(), 0x10000));
   uint32_t title = XexTitleId(xex_entry->mmap()->data() + xex_entry->data_offset(),
                               std::min<size_t>(xex_entry->data_size(), 0x10000));
   if (title != kTitleId) {
@@ -166,7 +172,7 @@ ExtractResult ExtractIso(const fs::path& iso, const fs::path& dest, ExtractProgr
   fs::path partial = dest;
   partial += ".partial";
   fs::remove_all(partial, ec);
-  if (!ExtractDir(root, partial, progress, result.error)) {
+  if (!ExtractDir(root, partial, "", progress, result.error)) {
     fs::remove_all(partial, ec);
     if (progress.cancel.load()) result.error = "Cancelled.", result.cancelled = true;
     REXLOG_WARN("setup: extraction stopped: {}", result.error);

@@ -310,6 +310,8 @@ const char* ActionName(LauncherAction a) {
     case LauncherAction::kBrowseIso: return "browse";
     case LauncherAction::kInstall: return "install";
     case LauncherAction::kCancelInstall: return "cancel-install";
+    case LauncherAction::kCheckFiles: return "check-files";
+    case LauncherAction::kCancelCheck: return "cancel-check";
     case LauncherAction::kShowReinstall: return "reinstall";
     case LauncherAction::kHideReinstall: return "keep";
     case LauncherAction::kChooseFolder: return "choose-folder";

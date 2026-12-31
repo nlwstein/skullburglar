@@ -37,6 +37,8 @@ enum class LauncherAction {
   kBrowseIso,       // open the file picker for the disc image
   kInstall,         // install (or reinstall) from the disc image path
   kCancelInstall,
+  kCheckFiles,      // Game files: check them against the supported disc's sizes and hashes (game_check.h)
+  kCancelCheck,
   kShowReinstall,   // the installed game files page offers a reinstall
   kHideReinstall,
   kChooseFolder,    // pick another folder for the game files
@@ -68,6 +70,9 @@ enum class LauncherAction {
   kGyroCustom,      // a sensitivity was edited while On: it reads Off, the saved values are discarded
 };
 
+// The last check of the game files: none, all good, damaged or missing files, or a plain note (cancelled, unknown disc).
+enum class CheckState { kNone, kGood, kBad, kNote };
+
 // One line of the Achievements page.
 struct AchievementLine {
   std::string name;
@@ -98,6 +103,14 @@ struct LauncherStatus {
   std::string install_error;
   bool install_error_is_info = false;  // "Cancelled.": drawn plain, not as an error
   std::string folder_error;
+  // Check the game files
+  bool checking = false;
+  float check_fraction = 0.0f;
+  std::string check_progress;  // "1.2 / 6.8 GB"
+  std::string check_file;
+  CheckState check_state = CheckState::kNone;
+  std::string check_headline, check_advice;
+  std::vector<std::string> check_names;  // "Damaged: C1Game/..."
   // Portable mode (B-400): the game files live in the portable folder; the shared install can be copied into it.
   bool copying = false;                 // the running install is the copy from the shared folder
   std::string portable_game_note;       // where the portable game files are kept (or the shared folder isn't)
@@ -224,6 +237,7 @@ class LauncherMenu {
   void DrawPage(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in);
   void DrawPageRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);
   void DrawGameFilesRows(const LauncherStatus& st, Intent& in, float width);
+  void DrawGameCheckRows(const LauncherStatus& st, Intent& in, float width);
   void DrawAchievementsRows(const LauncherStatus& st, Intent& in, float width);
   void AchievementRow(const AchievementLine& a, int index, float width);
   void DrawUpdatesRows(std::vector<Setting>& settings, const LauncherStatus& st, Intent& in, float width);

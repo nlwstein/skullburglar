@@ -60,6 +60,7 @@
 #include <rex/filesystem/read_filter.h>
 
 #include "app_quit.h"
+#include "disc_error.h"
 #include "mnk_input.h"
 #include "coop.h"
 #include "coop_text.h"
@@ -663,6 +664,8 @@ class BotsApp : public rex::ReXApp {
     if (rex::cvar::Query<bool>("fps_counter")) new FpsCounterDialog(drawer);  // B-279; lives for the whole run
     new bots::address_box::AddressDialog(drawer);  // "Join by address..." on Play Game (address_box.h)
     new bots::notice::NoticeDialog(drawer);        // short notices over the game's menus (menu_notice.h)
+    new bots::disc_error::Dialog(drawer);          // "a game file is damaged" (disc_error.h); idle until then
+    bots::disc_error::StartTestHook();
     new bots::lan_search::SearchHintDialog(drawer);  // the Join COOP list's "Searching..." / "No games found" (draws nothing otherwise)
   }
 

@@ -11,6 +11,8 @@
 #include <mutex>
 #include <string>
 
+#include "game_check.h"
+
 namespace bots::setup {
 
 constexpr uint32_t kTitleId = 0x5451083B;
@@ -21,6 +23,10 @@ struct ExtractProgress {
   std::atomic<uint32_t> files_done{0};
   std::atomic<uint32_t> files_total{0};
   std::atomic<bool> cancel{false};
+  // Hashed while it is written, for the check after an install (game_check.h). The worker fills them; read them only
+  // once it has finished.
+  FileFacts facts;
+  XexIdentity xex;
 
   void SetCurrent(std::string name) {
     std::lock_guard lock(mutex_);
