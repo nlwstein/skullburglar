@@ -153,7 +153,11 @@ class SetupDialog : public rex::ui::ImGuiDialog {
         game_dir_locked_(game_dir_locked),
         config_path_(std::move(config_path)),
         play_(std::move(play)),
-        quit_(std::move(quit)),
+        // Every way out of the window goes through here: the program may end without destroying the dialog.
+        quit_([this, quit = std::move(quit)] {
+          DropHeld();
+          quit();
+        }),
         settings_(LoadSettings()),
         pad_(std::make_unique<PadNav>()) {
     Instance() = this;
@@ -1356,6 +1360,12 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   // Writes whatever is pending to bots.toml now (Play, Quit, the window closing, an update restarting the program).
   void FlushSettings() { AutosaveTick(true); }
 
+  // The window is closing. The program may end without destroying this dialog, so a held install is declined here.
+  void Closing() {
+    DropHeld();
+    FlushSettings();
+  }
+
  private:
   void NoteSaved() {
     saved_ = settings_;
@@ -1689,9 +1699,10 @@ class DisplayDialog : public rex::ui::ImGuiDialog {
 // True while the launcher window is up: the loading screen (shader_progress.h) waits until it closes.
 inline bool LauncherOpen() { return SetupDialog::Instance() != nullptr; }
 
-// The window is closing (the X, Cmd-Q, Alt-F4) while the launcher is up: write any change still pending first.
+// The window is closing (the X, Cmd-Q, Alt-F4, Quit) while the launcher is up: write any change still pending first,
+// and remove a copy that was held back and not accepted.
 inline void FlushLauncherSettings() {
-  if (SetupDialog* dialog = SetupDialog::Instance()) dialog->FlushSettings();
+  if (SetupDialog* dialog = SetupDialog::Instance()) dialog->Closing();
 }
 
 }  // namespace bots::setup
