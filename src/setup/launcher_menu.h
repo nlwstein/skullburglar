@@ -121,6 +121,7 @@ struct LauncherStatus {
 
   // Settings file, data and logs
   std::string config_path;
+  std::string config_warning;  // bots.toml didn't parse (config_recover.h): shown on About & logs, with a card
   std::string portable_note;  // portable mode: where everything is kept
   std::string log_folder;
   std::string diagnostics_note;  // after Save a diagnostics file: where it went, or what failed

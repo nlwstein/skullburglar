@@ -77,6 +77,7 @@ set(BOTS_SOURCES
     ${CMAKE_CURRENT_BINARY_DIR}/launcher_font_data.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/analytics_text.cpp
     src/setup/config_migrate.cpp
+    src/setup/config_recover.cpp
     src/setup/update_check.cpp
     src/setup/local_addrs.cpp
     src/setup/ed25519.cpp

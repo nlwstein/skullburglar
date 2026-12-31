@@ -685,6 +685,8 @@ void LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const L
     if (!scale.cvar.empty()) t += "  \xC2\xB7  " + ValueLabel(scale, scale.value);
     cards.push_back({"RENDERER", t, split_pre1 ? color::kWarn : color::kGood, LauncherPage::kGraphics});
   }
+  if (!st.config_warning.empty())
+    cards.push_back({"SETTINGS", "File had a mistake: open About & logs", color::kWarn, LauncherPage::kAbout});
   if (SavesNotice(st)) {
     const bool can_move = st.saves_can_move && !st.saves_warning.empty();
     cards.push_back({"SAVES", !st.saves_warning.empty() ? (can_move ? "In the wrong folder: open About & logs to move them" : "In the wrong folder")
@@ -1574,6 +1576,7 @@ void LauncherMenu::DrawAboutRows(std::vector<Setting>& settings, const LauncherS
   Note("Settings are saved as you change them, in " + st.config_path, color::kTextDim, width, FontRole::kSmall);
   if (!st.save_failed_full.empty())
     Note(st.save_failed_full + " Your changes stay in effect until you quit.", color::kBad, width);
+  if (!st.config_warning.empty()) Note(st.config_warning, color::kWarn, width);
   if (!st.portable_note.empty()) Note(st.portable_note, color::kWarn, width, FontRole::kSmall);
   if (SavesNotice(st)) {
     GroupHeading("Your saves", width);
