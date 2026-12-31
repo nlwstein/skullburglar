@@ -805,6 +805,8 @@ fn cpath<'a>(p: *const c_char) -> Option<&'a Path> {
 /// `init` must point to a valid `N1Init` whose handles outlive the renderer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn n1_create(init: *const N1Init) -> *mut N1Renderer {
+    // Loader threads' panics (scenekit) go to the game log too.
+    scenekit::set_error_log(|m| log::emit(log::ERROR, m));
     let r = std::panic::catch_unwind(|| -> anyhow::Result<Box<N1Renderer>> {
         let init = unsafe { init.as_ref() }.ok_or_else(|| anyhow::anyhow!("null init"))?;
         let cooked = cpath(init.cooked_dir).ok_or_else(|| anyhow::anyhow!("cooked_dir"))?;

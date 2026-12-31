@@ -393,7 +393,10 @@ impl Store {
                     q = self.wake.wait(q).unwrap();
                 }
             };
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task(&self)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scenekit::test_panic("compile");
+                task(&self)
+            }));
             if r.is_err() {
                 self.ctr.failed.fetch_add(1, Relaxed);
                 n1log!(log::WARN, "n1ffi: compile worker task panicked");
@@ -414,6 +417,12 @@ impl Store {
             q.normal.push_back(t);
         }
         self.wake.notify_one();
+    }
+
+    /// Nothing queued and no worker busy.
+    pub fn is_idle(&self) -> bool {
+        let q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        q.running == 0 && q.urgent.is_empty() && q.normal.is_empty()
     }
 
     /// (shader modules, pipelines) built.

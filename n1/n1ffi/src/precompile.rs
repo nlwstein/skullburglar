@@ -29,6 +29,8 @@ pub struct Progress {
     pub finished: AtomicBool,
     /// Wall time of the whole step, ms, once finished.
     pub ms: AtomicU32,
+    /// Work units a panic lost: non-zero means the set of built shaders is incomplete.
+    pub lost: AtomicU32,
     pub phase: Mutex<String>,
 }
 
@@ -469,6 +471,39 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_in_the_step_still_finishes_it() {
+        // On the step's own thread, and on a thread it scoped.
+        for scoped in [false, true] {
+            let prog = Progress::default();
+            let mut why = String::new();
+            run_step(
+                &prog,
+                || {
+                    if scoped {
+                        std::thread::scope(|s| {
+                            s.spawn(|| panic!("in a scoped thread"));
+                        });
+                    } else {
+                        panic!("on the step thread");
+                    }
+                },
+                |w| why = w.to_string(),
+            );
+            assert!(prog.finished.load(Relaxed), "scoped={scoped}");
+            assert!(!why.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_wait_ends_when_a_panicked_job_never_counts() {
+        let (done, total) = (AtomicU32::new(3), AtomicU32::new(5));
+        assert_eq!(wait_units(&done, &total, || false, || true), 2);
+        assert_eq!(wait_units(&done, &total, || true, || false), 0, "told to stop");
+        done.store(5, Relaxed);
+        assert_eq!(wait_units(&done, &total, || false, || true), 0);
+    }
+
+    #[test]
     fn static_pipelines_are_built_with_and_without_the_cached_light_code() {
         assert_eq!(static_light_variants(false), &[false, true]);
         assert_eq!(static_light_variants(true), &[false]);
@@ -591,6 +626,7 @@ fn enumerate_and_build(store: &Arc<Store>, db: &AssetDb, o: &Opts, prog: &Arc<Pr
             });
             let h2 = sc.spawn(|| enumerate_particles(db, &st));
             plan::enumerate(db, o.features, o.bc5_ok, o.threads, &bar, &|path, p| {
+                scenekit::test_panic("precompile-scoped");
                 let b = blend_of(p.blend);
                 st.want_scene(p.key, p, b, false);
                 seen.lock().unwrap().push((path.to_string(), p.key, b));
@@ -599,8 +635,12 @@ fn enumerate_and_build(store: &Arc<Store>, db: &AssetDb, o: &Opts, prog: &Arc<Pr
                 "n1ffi: enumerate: materials done at +{:.1} s",
                 t.elapsed().as_secs_f64()
             );
-            let _ = h1.join();
-            let _ = h2.join();
+            for (what, h) in [("skeletal mesh", h1), ("particle material", h2)] {
+                if h.join().is_err() {
+                    scenekit::error_log(&format!("n1ffi: precompile: the {what} pass panicked"));
+                    prog.lost.fetch_add(1, Relaxed);
+                }
+            }
         });
         eprintln!(
             "n1ffi: enumerate: {name} done at +{:.1} s",
@@ -741,14 +781,35 @@ fn run(store: &Arc<Store>, jobs: Jobs, prog: &Arc<Progress>) -> u32 {
     missing.load(Relaxed)
 }
 
-/// Waits until every queued unit is done.
+/// Waits until every queued unit is done, or until no job is left that could still count one (a job that panicked
+/// never counts its units, and the step used to wait for them forever).
 fn wait_done(store: &Arc<Store>, prog: &Arc<Progress>) {
-    while prog.done.load(Relaxed) < prog.total.load(Relaxed) {
-        // The renderer is going away (B-223): its workers are stopped and the queued jobs dropped.
-        if store.stopping() {
-            break;
+    // `stopping`: the renderer is going away (B-223), its workers are stopped and the queued jobs dropped.
+    let lost = wait_units(&prog.done, &prog.total, || store.stopping(), || store.is_idle());
+    if lost > 0 {
+        scenekit::error_log(&format!("n1ffi: precompile: {lost} work items were lost to a panic; going on without them"));
+        prog.lost.fetch_add(lost, Relaxed);
+    }
+}
+
+/// Returns how many units will never be counted: 0 when `done` reached `total`, or when told to stop.
+fn wait_units(done: &AtomicU32, total: &AtomicU32, stopping: impl Fn() -> bool, idle: impl Fn() -> bool) -> u32 {
+    while done.load(Relaxed) < total.load(Relaxed) && !stopping() {
+        // `idle` first: once no job is left, `done` can't move any more, so what is missing then is lost.
+        if idle() {
+            return total.load(Relaxed).saturating_sub(done.load(Relaxed));
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    0
+}
+
+/// Runs the startup step. A panic in it, or in a thread it scoped, is handed to `failed` and the step still finishes:
+/// the host holds the shader screen until `finished`, and a panic only ends its thread.
+fn run_step(prog: &Progress, step: impl FnOnce(), failed: impl FnOnce(&str)) {
+    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {
+        failed(scenekit::panic_text(e.as_ref()));
+        prog.finished.store(true, Relaxed);
     }
 }
 
@@ -760,119 +821,135 @@ pub fn start(store: Arc<Store>, db: Arc<AssetDb>, mut o: Opts) -> Arc<Progress> 
     std::thread::Builder::new()
         .name("n1-precompile".into())
         .spawn(move || {
-            let t0 = Instant::now();
-            let h = header(&db, &o, &store);
-            // B-248: each phase's start time, so a slow first launch says where it went.
-            let set = |s: &str| {
-                n1log!(log::INFO, "n1ffi: precompile phase '{s}' at {:.1} s", t0.elapsed().as_secs_f64());
-                *p.phase.lock().unwrap() = s.to_string();
-            };
-            // B-248 (b): the compile workers start first and the persisted cache loads on its own thread beside them. On
-            // MoltenVK the load recompiles every cached library: 211.7 s for a 62 MB cache with a cold OS shader cache
-            // (int-2f7d-s8), and the workers used to wait for all of it. Off by default until a truly cold load has been
-            // tested: if MoltenVK's slow part is the merge itself, holding `cache_use` for writing would block pipeline
-            // creation for that long. BOTS_N1_LOAD_OVERLAP=1 turns it on.
-            let overlap = std::env::var("BOTS_N1_LOAD_OVERLAP").is_ok_and(|v| v != "0");
-            let loader = overlap.then(|| {
-                let s = store.clone();
-                let before = s.ctr.pipes_startup.load(Relaxed);
-                std::thread::Builder::new()
-                    .name("n1-cache-load".into())
-                    .spawn(move || {
-                        let r = s.load_persisted_cache();
-                        (r, s.ctr.pipes_startup.load(Relaxed) - before)
-                    })
-                    .expect("spawn n1 cache load")
-            });
-            let (bytes, secs) = if overlap {
-                // A warm load takes well under a second and the manifest's pipelines then come out of the cache it
-                // fills, so give it a moment to finish alone; only a slow one (cold OS shader cache) is overlapped.
-                let wait_ms: u64 = std::env::var("BOTS_N1_LOAD_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
-                let t = Instant::now();
-                while loader.as_ref().is_some_and(|h| !h.is_finished()) && t.elapsed().as_millis() < wait_ms as u128 {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+            let (fail_store, fail_prog, play_threads) = (store.clone(), p.clone(), o.play_threads.max(1));
+            run_step(&fail_prog, move || {
+                let t0 = Instant::now();
+                let h = header(&db, &o, &store);
+                // B-248: each phase's start time, so a slow first launch says where it went.
+                let set = |s: &str| {
+                    n1log!(log::INFO, "n1ffi: precompile phase '{s}' at {:.1} s", t0.elapsed().as_secs_f64());
+                    *p.phase.lock().unwrap() = s.to_string();
+                };
+                // B-248 (b): the compile workers start first and the persisted cache loads on its own thread beside them. On
+                // MoltenVK the load recompiles every cached library: 211.7 s for a 62 MB cache with a cold OS shader cache
+                // (int-2f7d-s8), and the workers used to wait for all of it. Off by default until a truly cold load has been
+                // tested: if MoltenVK's slow part is the merge itself, holding `cache_use` for writing would block pipeline
+                // creation for that long. BOTS_N1_LOAD_OVERLAP=1 turns it on.
+                let overlap = std::env::var("BOTS_N1_LOAD_OVERLAP").is_ok_and(|v| v != "0");
+                let loader = overlap.then(|| {
+                    let s = store.clone();
+                    let before = s.ctr.pipes_startup.load(Relaxed);
+                    std::thread::Builder::new()
+                        .name("n1-cache-load".into())
+                        .spawn(move || {
+                            let r = s.load_persisted_cache();
+                            (r, s.ctr.pipes_startup.load(Relaxed) - before)
+                        })
+                        .expect("spawn n1 cache load")
+                });
+                let (bytes, secs) = if overlap {
+                    // A warm load takes well under a second and the manifest's pipelines then come out of the cache it
+                    // fills, so give it a moment to finish alone; only a slow one (cold OS shader cache) is overlapped.
+                    let wait_ms: u64 = std::env::var("BOTS_N1_LOAD_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
+                    let t = Instant::now();
+                    while loader.as_ref().is_some_and(|h| !h.is_finished()) && t.elapsed().as_millis() < wait_ms as u128 {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    store.start_workers(o.threads.max(1));
+                    (0, 0.0)
+                } else {
+                    store.load_persisted_cache()
+                };
+                store.precompile_ao();
+                // B-223: the host may destroy the renderer while this thread runs (hybrid dual mode remakes it at startup).
+                // The store's Vulkan calls are safe after that (see `Store::gate`); here we just stop early.
+                let gone = || {
+                    if store.stopping() {
+                        n1log!(log::WARN, "n1ffi: precompile abandoned: the renderer was destroyed");
+                    }
+                    store.stopping()
+                };
+                if gone() {
+                    return;
                 }
-                store.start_workers(o.threads.max(1));
-                (0, 0.0)
-            } else {
-                store.load_persisted_cache()
-            };
-            store.precompile_ao();
-            // B-223: the host may destroy the renderer while this thread runs (hybrid dual mode remakes it at startup).
-            // The store's Vulkan calls are safe after that (see `Store::gate`); here we just stop early.
-            let gone = || {
-                if store.stopping() {
-                    n1log!(log::WARN, "n1ffi: precompile abandoned: the renderer was destroyed");
+                if !overlap {
+                    store.start_workers(o.threads.max(1));
                 }
-                store.stopping()
-            };
-            if gone() {
-                return;
-            }
-            if !overlap {
-                store.start_workers(o.threads.max(1));
-            }
-            let mut from_manifest = false;
-            let mut missing = 0;
-            if let Some(d) = store.dir()
-                && std::env::var("BOTS_N1_MANIFEST").map(|v| v != "0").unwrap_or(true)
-                && let Ok(text) = std::fs::read_to_string(d.join(crate::cachekey::manifest_name(&h)))
-                && let Some(sn) = parse_manifest(&text, &h)
-            {
-                set("compiling");
-                missing = run(&store, Jobs::from_snapshot(&sn), &p);
-                from_manifest = true;
-            }
-            if !from_manifest || missing > 0 {
-                if missing > 0 {
-                    n1log!(log::INFO, "n1ffi: precompile: {missing} manifest entries missing from the cache; enumerating");
+                scenekit::test_panic("precompile");
+                let mut from_manifest = false;
+                let mut missing = 0;
+                if let Some(d) = store.dir()
+                    && std::env::var("BOTS_N1_MANIFEST").map(|v| v != "0").unwrap_or(true)
+                    && let Ok(text) = std::fs::read_to_string(d.join(crate::cachekey::manifest_name(&h)))
+                    && let Some(sn) = parse_manifest(&text, &h)
+                {
+                    set("compiling");
+                    missing = run(&store, Jobs::from_snapshot(&sn), &p);
+                    from_manifest = true;
+                }
+                if !from_manifest || missing > 0 {
+                    if missing > 0 {
+                        n1log!(log::INFO, "n1ffi: precompile: {missing} manifest entries missing from the cache; enumerating");
+                    }
+                    if gone() {
+                        return;
+                    }
+                    enumerate_and_build(&store, &db, &o, &p);
+                }
+                let (bytes, secs) = match loader.map(|h| h.join()) {
+                    Some(Ok(((b, s), built))) => {
+                        eprintln!("n1ffi: pipeline cache load overlapped with the compiles: {built} pipelines built during the load");
+                        (b, s)
+                    }
+                    _ => (bytes, secs),
+                };
+                if let Some(h) = o.pregrade.take() {
+                    set("grades");
+                    let _ = h.join();
+                    set("grades done");
                 }
                 if gone() {
                     return;
                 }
-                enumerate_and_build(&store, &db, &o, &p);
-            }
-            let (bytes, secs) = match loader.map(|h| h.join()) {
-                Some(Ok(((b, s), built))) => {
-                    eprintln!("n1ffi: pipeline cache load overlapped with the compiles: {built} pipelines built during the load");
-                    (b, s)
+                store.startup_done.store(true, Relaxed);
+                crate::compile_log::startup_done();
+                store.set_max_active(o.play_threads.max(1));
+                // An incomplete set must not become the manifest: the next boot would replay it and never build the rest.
+                if p.lost.load(Relaxed) == 0 {
+                    save_manifest(&store, &h);
+                    store.set_manifest_header(h);
                 }
-                _ => (bytes, secs),
-            };
-            if let Some(h) = o.pregrade.take() {
-                set("grades");
-                let _ = h.join();
-                set("grades done");
-            }
-            if gone() {
-                return;
-            }
-            store.startup_done.store(true, Relaxed);
-            crate::compile_log::startup_done();
-            store.set_max_active(o.play_threads.max(1));
-            save_manifest(&store, &h);
-            store.save_cache();
-            store.set_manifest_header(h);
-            p.ms.store(t0.elapsed().as_millis() as u32, Relaxed);
-            set("done");
-            p.finished.store(true, Relaxed);
-            let c = &store.ctr;
-            let (sc, pa, sh) = store.shader_set();
-            n1log!(log::INFO, "summary: n1: shaders after the startup step: {sc} scene + {pa} particle, text hash {sh:016x}");
-            n1log!(log::INFO, "summary: n1: pipeline cache: {:.1} MB loaded in {secs:.1} s", bytes as f64 / 1e6);
-            n1log!(log::INFO,
-                "summary: n1: precompile done in {:.1} s ({}): {} shaders, {} pipelines ({} spv cache hits, {} naga builds, {:.1} s naga, {:.1} s in the driver, worst pipeline {:.0} ms), {} failed",
-                t0.elapsed().as_secs_f64(),
-                if from_manifest { "manifest" } else { "enumerated" },
-                c.shaders_startup.load(Relaxed),
-                c.pipes_startup.load(Relaxed),
-                c.spv_hits.load(Relaxed),
-                c.spv_misses.load(Relaxed),
-                c.naga_us.load(Relaxed) as f64 / 1e6,
-                c.pipe_us.load(Relaxed) as f64 / 1e6,
-                c.pipe_max_us.load(Relaxed) as f64 / 1e3,
-                c.failed.load(Relaxed),
-            );
+                store.save_cache();
+                p.ms.store(t0.elapsed().as_millis() as u32, Relaxed);
+                set("done");
+                p.finished.store(true, Relaxed);
+                let c = &store.ctr;
+                let (sc, pa, sh) = store.shader_set();
+                n1log!(log::INFO, "summary: n1: shaders after the startup step: {sc} scene + {pa} particle, text hash {sh:016x}");
+                n1log!(log::INFO, "summary: n1: pipeline cache: {:.1} MB loaded in {secs:.1} s", bytes as f64 / 1e6);
+                n1log!(log::INFO,
+                    "summary: n1: precompile done in {:.1} s ({}): {} shaders, {} pipelines ({} spv cache hits, {} naga builds, {:.1} s naga, {:.1} s in the driver, worst pipeline {:.0} ms), {} failed",
+                    t0.elapsed().as_secs_f64(),
+                    if from_manifest { "manifest" } else { "enumerated" },
+                    c.shaders_startup.load(Relaxed),
+                    c.pipes_startup.load(Relaxed),
+                    c.spv_hits.load(Relaxed),
+                    c.spv_misses.load(Relaxed),
+                    c.naga_us.load(Relaxed) as f64 / 1e6,
+                    c.pipe_us.load(Relaxed) as f64 / 1e6,
+                    c.pipe_max_us.load(Relaxed) as f64 / 1e3,
+                    c.failed.load(Relaxed),
+                );
+            }, |why| {
+                scenekit::error_log(&format!(
+                    "summary: n1: the startup step failed ({why}); the game goes on and builds what is missing during play"
+                ));
+                // As at the end of a good step, minus the manifest.
+                fail_store.start_workers(play_threads);
+                fail_store.set_max_active(play_threads);
+                fail_store.startup_done.store(true, Relaxed);
+                crate::compile_log::startup_done();
+            });
         })
         .expect("spawn n1 precompile");
     prog
