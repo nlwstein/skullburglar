@@ -97,7 +97,12 @@ impl Skins {
             .name("n1 skel loader".into())
             .spawn(move || {
                 while let Ok((h, path)) = jobs.recv() {
-                    if done.send((h, db.skeletal(&path))).is_err() {
+                    // A panic (a damaged asset) leaves this mesh missing and the thread alive for the ones behind it.
+                    let asset = scenekit::guarded(&format!("loading the skeletal mesh {path}"), || None, || {
+                        scenekit::test_panic("skel");
+                        db.skeletal(&path)
+                    });
+                    if done.send((h, asset)).is_err() {
                         break;
                     }
                 }

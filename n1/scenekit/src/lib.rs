@@ -14,6 +14,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
+mod guard;
+pub use guard::*;
 mod resolver;
 pub use resolver::*;
 
