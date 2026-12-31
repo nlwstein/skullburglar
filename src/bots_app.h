@@ -69,6 +69,7 @@
 #include "script_input.h"
 #include "achievement_toast.h"
 #include "setup/achievements_store.h"
+#include "setup/config_recover.h"
 #include "setup/portable.h"
 #include "setup/portable_io.h"
 #include "setup/game_location.h"
@@ -237,6 +238,7 @@ class BotsApp : public rex::ReXApp {
       if (rex::cvar::Query<std::string>("user_data_root").empty()) paths.user_data_root = docs / "user";
       if (rex::cvar::Query<std::string>("cache_root").empty()) paths.cache_root = bots::ios::CachesDir() / "bots";
       paths.config_path = paths.user_data_root / "bots.toml";
+      bots::setup::CheckConfig(paths.config_path);  // B-409
       config_path_ = paths.config_path;
       game_root_given_ = true;
       OfferPre1Pick(config_path_);
@@ -265,6 +267,7 @@ class BotsApp : public rex::ReXApp {
       if (rex::cvar::Query<std::string>("cache_root").empty())
         paths.cache_root = fs::path(internal ? internal : data.c_str()) / "cache";
       paths.config_path = paths.user_data_root / "bots.toml";
+      bots::setup::CheckConfig(paths.config_path);  // B-409
       config_path_ = paths.config_path;
       game_root_given_ = true;
       OfferPre1Pick(config_path_);
@@ -287,6 +290,7 @@ class BotsApp : public rex::ReXApp {
     paths.cache_root = bots::LongPath(paths.cache_root);
     paths.config_path = bots::LongPath(paths.config_path);
     if (!fs::exists(paths.config_path, ec)) paths.config_path = paths.user_data_root / "bots.toml";
+    bots::setup::CheckConfig(paths.config_path);  // a file that doesn't parse is moved aside, not read (B-409)
     config_path_ = paths.config_path;
     bots::address_box::SetConfigPath(config_path_);
     bots::setup::MigrateOldDefaults(config_path_);  // before the SDK reads the file (B-360)
@@ -527,6 +531,8 @@ class BotsApp : public rex::ReXApp {
     MigrateSaveNames(defaults.user_data_root);
     return defaults;
 #endif
+    // Logging wasn't up yet when CheckConfig ran, so the log says it here.
+    if (!bots::setup::g_bad_config_message.empty()) REXLOG_WARN("setup: {}", bots::setup::g_bad_config_message);
     BackUpSaves(defaults.user_data_root);
     MigrateSaveNames(defaults.user_data_root);
     bool requested = !game_root_given_;
@@ -663,6 +669,7 @@ class BotsApp : public rex::ReXApp {
     if (rex::cvar::Query<bool>("fps_counter")) new FpsCounterDialog(drawer);  // B-279; lives for the whole run
     new bots::address_box::AddressDialog(drawer);  // "Join by address..." on Play Game (address_box.h)
     new bots::notice::NoticeDialog(drawer);        // short notices over the game's menus (menu_notice.h)
+    if (!bots::setup::g_bad_config_message.empty()) bots::notice::Show(bots::setup::g_bad_config_message, 20.0, bots::notice::Place::kTopRight);  // B-409
     new bots::lan_search::SearchHintDialog(drawer);  // the Join COOP list's "Searching..." / "No games found" (draws nothing otherwise)
   }
 

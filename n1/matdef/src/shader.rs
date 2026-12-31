@@ -25,23 +25,23 @@ fn fs_distortion(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<
 "#;
 
 const GOD_MASK: &str = r#"
-fn god_mask_alpha(i: VOut, ff: bool) -> f32 {
+fn clip_material_mask(i: VOut, ff: bool) {
     let N = select(-normalize(i.nrm), normalize(i.nrm), ff);
     let T = normalize(i.tan.xyz - N * dot(N, i.tan.xyz));
     let B = cross(N, T) * i.tan.w;
     let V = normalize(g.cam_pos.xyz - i.wpos);
-    return eval_material(material_input(i, N, T, B, V)).mask;
+    if (eval_material(material_input(i, N, T, B, V)).mask < CLIP) { discard; }
 }
 
 @fragment
 fn fs_god_block(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) f32 {
-    if (god_mask_alpha(i, ff) < CLIP) { discard; }
+    clip_material_mask(i, ff);
     return 0.0;
 }
 
 @fragment
 fn fs_god_sky(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) f32 {
-    if (god_mask_alpha(i, ff) < CLIP) { discard; }
+    clip_material_mask(i, ff);
     return 1.0;
 }
 

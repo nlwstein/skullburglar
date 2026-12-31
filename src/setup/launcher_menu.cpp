@@ -619,10 +619,10 @@ void LauncherMenu::DrawMain(std::vector<Setting>& settings, const LauncherStatus
   if (side) {
     const float cards_w = std::min(right_w, S(440));
     const float cards_x = size.x - mx - cards_w;
-    DrawStatusCards(settings, st, ImVec2(cards_x, list_top), cards_w, footer_top - S(12));
-    // The description sits under the cards.
-    const float about_y = list_top + (SavesNotice(st) ? 4 : 3) * (S(60) + S(10));
+    // The description sits under the cards, however many there are: they give up a little height to leave it room.
     const float about_h = Measure(FontRole::kBody, about, cards_w - S(28)).y + S(24);
+    const float about_y =
+        DrawStatusCards(settings, st, ImVec2(cards_x, list_top), cards_w, footer_top - S(12) - about_h);
     if (about_y + about_h < footer_top) {
       dl->AddRectFilled(ImVec2(cards_x, about_y), ImVec2(cards_x + cards_w, about_y + about_h), color::kPanel, S(4));
       TextWrapped(dl, FontRole::kBody, ImVec2(cards_x + S(14), about_y + S(12)), color::kText, about, cards_w - S(28));
@@ -636,8 +636,8 @@ void LauncherMenu::DrawMain(std::vector<Setting>& settings, const LauncherStatus
   DrawFooter(st, in, footer_top);
 }
 
-void LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const LauncherStatus& st, ImVec2 pos,
-                                   float width, float max_y) {
+float LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const LauncherStatus& st, ImVec2 pos,
+                                    float width, float max_y) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   auto value = [&](const char* cvar) {
     for (const auto& s : settings)
@@ -685,13 +685,16 @@ void LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const L
     if (!scale.cvar.empty()) t += "  \xC2\xB7  " + ValueLabel(scale, scale.value);
     cards.push_back({"RENDERER", t, split_pre1 ? color::kWarn : color::kGood, LauncherPage::kGraphics});
   }
+  if (!st.config_warning.empty())
+    cards.push_back({"SETTINGS", "File had a mistake: open About & logs", color::kWarn, LauncherPage::kAbout});
   if (SavesNotice(st)) {
     const bool can_move = st.saves_can_move && !st.saves_warning.empty();
     cards.push_back({"SAVES", !st.saves_warning.empty() ? (can_move ? "In the wrong folder: open About & logs to move them" : "In the wrong folder")
                               : st.saves_note_is_error ? "Needs a look: open About & logs" : "Moved: see About & logs",
                      st.saves_warning.empty() && !st.saves_note_is_error ? color::kGood : color::kWarn, LauncherPage::kAbout});
   }
-  const float h = S(60);
+  const float gap = S(10);
+  const float h = std::clamp((max_y - pos.y) / float(cards.size()) - gap, S(50), S(60));
   float y = pos.y;
   for (size_t i = 0; i < cards.size(); ++i) {
     const Card& c = cards[i];
@@ -710,11 +713,13 @@ void LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const L
     dl->AddRect(a, b, hovered ? color::kGold : (c.dot == color::kGold ? color::kGoldDim : color::kPanelBorder), S(4), 0,
                 std::max(1.0f, S(1)));
     Text(dl, FontRole::kSubhead, ImVec2(a.x + S(14), a.y + S(7)), color::kTextDim, c.caption);
-    dl->AddCircleFilled(ImVec2(a.x + S(19), a.y + S(40)), S(4.5f), c.dot, 16);
-    Text(dl, FontRole::kLabel, ImVec2(a.x + S(30), a.y + S(40) - Size(FontRole::kLabel) * 0.62f), color::kText, c.text,
+    const float value_y = a.y + h - S(20);
+    dl->AddCircleFilled(ImVec2(a.x + S(19), value_y), S(4.5f), c.dot, 16);
+    Text(dl, FontRole::kLabel, ImVec2(a.x + S(30), value_y - Size(FontRole::kLabel) * 0.62f), color::kText, c.text,
          width - S(44));
-    y += h + S(10);
+    y += h + gap;
   }
+  return y;
 }
 
 // ---- Settings pages ----
@@ -1574,6 +1579,7 @@ void LauncherMenu::DrawAboutRows(std::vector<Setting>& settings, const LauncherS
   Note("Settings are saved as you change them, in " + st.config_path, color::kTextDim, width, FontRole::kSmall);
   if (!st.save_failed_full.empty())
     Note(st.save_failed_full + " Your changes stay in effect until you quit.", color::kBad, width);
+  if (!st.config_warning.empty()) Note(st.config_warning, color::kWarn, width);
   if (!st.portable_note.empty()) Note(st.portable_note, color::kWarn, width, FontRole::kSmall);
   if (SavesNotice(st)) {
     GroupHeading("Your saves", width);

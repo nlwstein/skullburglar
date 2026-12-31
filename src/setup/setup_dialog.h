@@ -44,6 +44,7 @@
 #include "../diagnostics.h"
 #include "achievements_store.h"
 #include "app_paths.h"
+#include "config_recover.h"
 #include "game_location.h"
 #include "portable.h"
 #include "portable_io.h"
@@ -383,6 +384,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
                            "user folder is replaced.";
     }
     st.saves_note = misplaced_note_;
+    st.config_warning = g_bad_config_message;  // B-409
     st.saves_note_is_error = misplaced_note_is_error_;
     st.update_available_feature = UpdateCheckAvailable();
     st.updates_managed = UpdatesManagedElsewhere();

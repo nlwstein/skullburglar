@@ -208,7 +208,13 @@ struct Index {
     /// `INDEX_REV` when built: the index is stale when the set of indexed classes changes.
     #[serde(default)]
     rev: u32,
+    /// (file stem, why) of every package that could not be read; nothing in it is indexed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bad: Vec<(String, String)>,
 }
+
+/// Told the file name of a package that can't be read, and why: once per package.
+pub type BadPackageReport = fn(file: &str, reason: &str);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Stats {
@@ -227,6 +233,8 @@ pub struct AssetDb {
     cooked: PathBuf,
     cache: PathBuf,
     index: Index,
+    report: BadPackageReport,
+    reported: Mutex<HashSet<String>>,
     open: Mutex<Vec<(String, Arc<Package>)>>, // most recently used last
     max_open: usize,
     /// How many packages `package` has opened (decompressed) and the wall ms that took, summed over threads.
@@ -311,6 +319,11 @@ const INDEX_REV: u32 = 4;
 impl AssetDb {
     /// Opens (or builds) the index. `cooked` is `game/C1Game/CookedXenon`.
     pub fn open(cooked: &Path, cache: &Path) -> Result<Self> {
+        Self::open_reporting(cooked, cache, |file, reason| eprintln!("assetdb: could not read {file}: {reason}"))
+    }
+
+    /// `open`, with damaged or unreadable packages told to `report` (now, or when first needed).
+    pub fn open_reporting(cooked: &Path, cache: &Path, report: BadPackageReport) -> Result<Self> {
         std::fs::create_dir_all(cache).with_context(|| format!("create {}", cache.display()))?;
         let files = list_packages(cooked)?;
         let key: Vec<(String, u64)> = files.iter().map(|(n, s, _)| (n.clone(), *s)).collect();
@@ -319,7 +332,8 @@ impl AssetDb {
             .ok()
             .and_then(|b| serde_json::from_slice::<Index>(&b).ok())
         {
-            Some(ix) if ix.packages == key && ix.rev == INDEX_REV => ix,
+            // An index with unreadable packages is built again each time: a reinstalled file can have the same size.
+            Some(ix) if ix.packages == key && ix.rev == INDEX_REV && ix.bad.is_empty() => ix,
             _ => {
                 let t0 = std::time::Instant::now();
                 let ix = build_index(&files)?;
@@ -334,6 +348,11 @@ impl AssetDb {
                 ix
             }
         };
+        let mut reported = HashSet::new();
+        for (name, reason) in &index.bad {
+            report(&format!("{name}.xxx"), reason);
+            reported.insert(name.clone());
+        }
         for d in ["mesh", "tex", "light", "light2", "light3", "treelight"] {
             std::fs::create_dir_all(cache.join(d))?;
         }
@@ -341,6 +360,8 @@ impl AssetDb {
             cooked: cooked.to_path_buf(),
             cache: cache.to_path_buf(),
             index,
+            report,
+            reported: Mutex::new(reported),
             open: Mutex::new(Vec::new()),
             max_open: std::env::var("BOTS_N1_MAX_OPEN")
                 .ok()
@@ -528,7 +549,11 @@ impl AssetDb {
         }
         let path = self.cooked.join(format!("{name}.xxx"));
         let t = std::time::Instant::now();
-        let p = Arc::new(Package::open(&path)?);
+        let p = Arc::new(Package::open(&path).inspect_err(|e| {
+            if self.reported.lock().unwrap().insert(name.to_string()) {
+                (self.report)(&format!("{name}.xxx"), &format!("{e:#}"));
+            }
+        })?);
         self.opens
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.open_ms.fetch_add(
@@ -1293,7 +1318,11 @@ fn pick_diffuse(cands: &[String]) -> Option<String> {
 fn export_paths(pkg: &Package, i: i32) -> Vec<String> {
     let p = pkg.obj_path(i);
     let mut top = i;
-    while pkg.outer_of(top) != 0 {
+    // `Package` refuses a looping chain when it loads; the bound is so this can't hang whatever it is given.
+    for _ in 0..64 {
+        if pkg.outer_of(top) == 0 {
+            break;
+        }
         top = pkg.outer_of(top);
     }
     if top == i || pkg.class_name(top) != "Package" {
@@ -1303,13 +1332,27 @@ fn export_paths(pkg: &Package, i: i32) -> Vec<String> {
     }
 }
 
+fn index_package(path: &Path) -> Result<Vec<(String, String)>> {
+    let pkg = Package::open(path)?;
+    let mut objs = Vec::new();
+    for e in 1..=pkg.exports.len() as i32 {
+        let cls = pkg.class_name(e);
+        if cls == "Texture2D" || INDEX_CLASSES.contains(&cls) {
+            for p in export_paths(&pkg, e) {
+                objs.push((p, cls.to_string()));
+            }
+        }
+    }
+    Ok(objs)
+}
+
 fn build_index(files: &[(String, u64, PathBuf)]) -> Result<Index> {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .min(8);
     let next = std::sync::atomic::AtomicUsize::new(0);
-    type Part = Vec<(u32, Vec<(String, String)>)>;
+    type Part = Vec<(u32, Result<Vec<(String, String)>, String>)>;
     let parts: Vec<Part> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..threads)
             .map(|_| {
@@ -1321,18 +1364,10 @@ fn build_index(files: &[(String, u64, PathBuf)]) -> Result<Index> {
                         let Some((_, _, path)) = files.get(i) else {
                             break;
                         };
-                        let Ok(pkg) = Package::open(path) else {
-                            continue;
-                        };
-                        let mut objs = Vec::new();
-                        for e in 1..=pkg.exports.len() as i32 {
-                            let cls = pkg.class_name(e);
-                            if cls == "Texture2D" || INDEX_CLASSES.contains(&cls) {
-                                for p in export_paths(&pkg, e) {
-                                    objs.push((p, cls.to_string()));
-                                }
-                            }
-                        }
+                        // The reader returns errors for damaged files; a panic it still has costs this package only.
+                        let objs = std::panic::catch_unwind(|| index_package(path))
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("the package reader failed")))
+                            .map_err(|e| format!("{e:#}"));
                         out.push((i as u32, objs));
                     }
                     out
@@ -1349,6 +1384,13 @@ fn build_index(files: &[(String, u64, PathBuf)]) -> Result<Index> {
     let mut parts: Vec<_> = parts.into_iter().flatten().collect();
     parts.sort_by_key(|p| p.0);
     for (pi, objs) in parts {
+        let objs = match objs {
+            Ok(objs) => objs,
+            Err(reason) => {
+                ix.bad.push((files[pi as usize].0.clone(), reason));
+                continue;
+            }
+        };
         for (path, cls) in objs {
             let map = if cls == "Texture2D" {
                 &mut ix.textures

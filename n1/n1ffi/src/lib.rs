@@ -83,6 +83,14 @@ pub struct N1Camera {
     pub near_plane: f32,
     pub god_exposure: f32,
     pub god_screen: [f32; 2],
+    pub motion_seq: u32,
+    pub motion_state: u32,
+    pub motion_scene: u32,
+    pub motion_time: f32,
+    pub motion_world_time: f32,
+    pub motion_blur: [f32; 4],
+    pub motion_stretch: u32,
+    pub motion_mode: u32,
 }
 
 #[repr(C)]
@@ -797,11 +805,16 @@ fn cpath<'a>(p: *const c_char) -> Option<&'a Path> {
 /// `init` must point to a valid `N1Init` whose handles outlive the renderer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn n1_create(init: *const N1Init) -> *mut N1Renderer {
+    // Loader threads' panics (scenekit) go to the game log too.
+    scenekit::set_error_log(|m| log::emit(log::ERROR, m));
     let r = std::panic::catch_unwind(|| -> anyhow::Result<Box<N1Renderer>> {
         let init = unsafe { init.as_ref() }.ok_or_else(|| anyhow::anyhow!("null init"))?;
         let cooked = cpath(init.cooked_dir).ok_or_else(|| anyhow::anyhow!("cooked_dir"))?;
         let cache = cpath(init.cache_dir).ok_or_else(|| anyhow::anyhow!("cache_dir"))?;
-        let db = Arc::new(AssetDb::open(cooked, cache)?);
+        // In the game's log, so it is in the player's diagnostics file.
+        let db = Arc::new(AssetDb::open_reporting(cooked, cache, |file, reason| {
+            crate::log::n1log!(crate::log::WARN, "n1ffi: damaged game file CookedXenon/{file}: {reason}. Install the game files again.")
+        })?);
         let ctx = VkContext {
             get_instance_proc_addr: init.get_instance_proc_addr,
             instance: init.instance,
@@ -1369,6 +1382,12 @@ pub unsafe extern "C" fn n1_set_fade(r: *const N1Renderer, scale: *const f32, ov
     with(r, (), |i| i.renderer.fade = fade);
 }
 
+/// B-446: the game's display gamma (its Brightness slider) for the next frames' composite.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn n1_set_display_gamma(r: *const N1Renderer, display_gamma: f32) {
+    with(r, (), |i| i.renderer.display_gamma = light::display_gamma(display_gamma));
+}
+
 /// The launcher's "Distortion" setting: water refraction, heat haze and blast shimmer (the distortion pass) and the
 /// scene-color materials. On (the default) is what the pull request does; off is exactly the picture and cost of 1.24.0
 /// (`BOTS_N1_DISTORTION=0 BOTS_N1_DEST_COLOR=0`). Takes effect at the next start: the host calls it once, before
@@ -1854,6 +1873,7 @@ pub unsafe extern "C" fn n1_record(
             bloom: t.bloom != 0,
             depth_of_field: t.depth_of_field != 0,
             god_rays: t.god_rays != 0,
+            motion: vkr::motion::View::from_camera(c, vp),
         };
         vkr::god_mask::set_setting(target.god_rays);
         i.env_map.clear();

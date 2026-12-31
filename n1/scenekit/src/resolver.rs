@@ -122,6 +122,61 @@ struct MatLoad {
     textures: Vec<Option<Arc<TextureAsset>>>,
 }
 
+impl Request {
+    fn parts(&self) -> (&'static str, u32, &str) {
+        match self {
+            Request::Mesh(h, p) => ("mesh", *h, p),
+            Request::Material(h, p) => ("material", *h, p),
+            Request::Light(h, p) => ("light", *h, p),
+        }
+    }
+
+    /// The answer when loading it failed for good: the mesh or light is missing, the material is the plain grey one.
+    fn nothing(kind: &str, handle: u32) -> Loaded {
+        match kind {
+            "mesh" => Loaded::Mesh { handle, mesh: None, materials: Vec::new() },
+            "material" => Loaded::Material {
+                handle,
+                material: MatLoad { material: Default::default(), diffuse: None, textures: Vec::new() },
+            },
+            _ => Loaded::Light {
+                handle,
+                light: None,
+                lightmaps: Default::default(),
+                shadows: None,
+                shadowmaps: Vec::new(),
+            },
+        }
+    }
+}
+
+/// One request on a loader thread. A panic in it (a damaged asset) answers "nothing" and the thread goes on: it used to
+/// end the thread, and everything queued behind it stayed "loading" for the rest of the run.
+fn load(db: &AssetDb, req: Request) -> Loaded {
+    let (kind, handle, path) = req.parts();
+    let path = path.to_string();
+    crate::guarded(&format!("loading the {kind} {path}"), || Request::nothing(kind, handle), || {
+        crate::test_panic("livescene");
+        match req {
+            Request::Mesh(h, p) => {
+                let mesh = db.mesh(&p);
+                let materials = mesh
+                    .iter()
+                    .flat_map(|m| m.sections.iter().map(|s| s.material.clone()))
+                    .filter(|m| !m.is_empty())
+                    .map(|mp| {
+                        let m = load_material_assets(db, &mp);
+                        (mp, m)
+                    })
+                    .collect();
+                Loaded::Mesh { handle: h, mesh, materials }
+            }
+            Request::Material(h, p) => Loaded::Material { handle: h, material: load_material_assets(db, &p) },
+            Request::Light(h, p) => load_light(db, h, &p),
+        }
+    })
+}
+
 /// What `Resolver::preload` loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreloadKind {
@@ -446,30 +501,7 @@ impl Resolver {
                 .name("livescene-loader".into())
                 .spawn(move || {
                     while let Some((req, urgent)) = queue.pop() {
-                        let out = match req {
-                            Request::Mesh(h, p) => {
-                                let mesh = db.mesh(&p);
-                                let materials = mesh
-                                    .iter()
-                                    .flat_map(|m| m.sections.iter().map(|s| s.material.clone()))
-                                    .filter(|m| !m.is_empty())
-                                    .map(|mp| {
-                                        let m = load_material_assets(&db, &mp);
-                                        (mp, m)
-                                    })
-                                    .collect();
-                                Loaded::Mesh {
-                                    handle: h,
-                                    mesh,
-                                    materials,
-                                }
-                            }
-                            Request::Material(h, p) => Loaded::Material {
-                                handle: h,
-                                material: load_material_assets(&db, &p),
-                            },
-                            Request::Light(h, p) => load_light(&db, h, &p),
-                        };
+                        let out = load(&db, req);
                         if ltx.send((out, urgent)).is_err() {
                             break;
                         }

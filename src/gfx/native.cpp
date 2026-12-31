@@ -24,6 +24,13 @@
 
 #include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_misc.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_init.h>
+#include <pthread.h>
+#include <time.h>
+#endif
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -47,6 +54,7 @@
 #include "../hybrid_state.h"
 #include "host_stats.h"
 #include "start_failure.h"
+#include "start_failure_text.h"
 #include "pm4.h"
 #include "upk.h"
 #include "vk/memory_sync.h"
@@ -54,11 +62,74 @@
 
 namespace bots::gfx {
 
-// The renderer couldn't start: tell the player which GPU and why (the reason is in the log too), with the log one
-// click away, then quit. Nothing else would show: without a renderer the window stays black. BOTS_NO_DIALOGS=1
-// skips the box (unattended runs).
+#if defined(__linux__) && !defined(__ANDROID__)
+namespace {
+
+// Ends the process from the box's watchdog thread, with the reason in the log and on stderr.
+[[noreturn]] void CloseStartFailure(const char* why) {
+  REXLOG_ERROR("start failure: {}; quitting", why);
+  rex::FlushLogging();
+  std::fprintf(stderr, "Skullburglar: %s; quitting.\n", why);
+  std::fflush(stderr);
+  std::_Exit(1);
+}
+
+// The box here is SDL's own X11 dialog, drawn by the calling thread. It can fail to appear (it has looped forever
+// while laying out its text) and it takes no controller, so a second thread watches it: it quits if the box's thread
+// keeps a core busy (a box that is up just waits), quits after ten minutes whatever happened, and lets A or B on a
+// controller close the box.
+void WatchStartFailureBox(clockid_t box_cpu) {
+  using namespace std::chrono_literals;
+  auto cpu_seconds = [box_cpu] {
+    timespec t{};
+    return clock_gettime(box_cpu, &t) == 0 ? double(t.tv_sec) + double(t.tv_nsec) * 1e-9 : 0.0;
+  };
+  // The box isn't one of SDL's windows, so while it has the focus SDL would drop the controller's buttons.
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  const double cpu_before = cpu_seconds();
+  const auto shown = std::chrono::steady_clock::now();
+  std::vector<SDL_Gamepad*> pads;
+  bool busy_checked = false, released = false;
+  for (;;) {
+    std::this_thread::sleep_for(30ms);
+    const auto up = std::chrono::steady_clock::now() - shown;
+    if (!busy_checked && up >= 15s) {
+      busy_checked = true;
+      if (cpu_seconds() - cpu_before > 5.0) CloseStartFailure("the error box didn't appear");
+    }
+    if (up >= 10min) CloseStartFailure("the error box wasn't answered in 10 minutes");
+    if (!SDL_WasInit(SDL_INIT_GAMEPAD)) continue;
+    SDL_UpdateGamepads();
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    for (int i = 0; ids && i < count; ++i) {
+      if (!SDL_GetGamepadFromID(ids[i])) SDL_OpenGamepad(ids[i]);
+      SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
+      if (pad && std::find(pads.begin(), pads.end(), pad) == pads.end()) pads.push_back(pad);
+    }
+    SDL_free(ids);
+    const bool pressed = std::any_of(pads.begin(), pads.end(), [](SDL_Gamepad* pad) {
+      return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH) || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST);
+    });
+    // Only a press that starts while the box is up: the button that pressed Play may still be down.
+    if (!pressed) released = true;
+    else if (released && up >= 1s) CloseStartFailure("the error box was closed with the controller");
+  }
+}
+
+}  // namespace
+#endif
+
+// The renderer couldn't start: tell the player which GPU and why, with the log one click away, then quit. Nothing else
+// would show: without a renderer the window stays black. The reason goes to the log and stderr first, so it is there
+// even if the box never comes up. BOTS_NO_DIALOGS=1 skips the box (unattended runs).
 [[noreturn]] void ShowStartFailure(const std::string& gpu, const std::string& reason, const std::string& advice) {
   const std::string log = rex::cvar::GetFlagByName("log_file");
+  REXLOG_ERROR("start failure: {} (graphics card: {})", reason, gpu);
+  rex::FlushLogging();
+  std::fprintf(stderr, "Skullburglar couldn't start its graphics: %s (graphics card: %s)\n", reason.c_str(), gpu.c_str());
+  if (!log.empty()) std::fprintf(stderr, "Log: %s\n", log.c_str());
+  std::fflush(stderr);
   if (const char* v = std::getenv("BOTS_NO_DIALOGS"); !(v && *v == '1')) {
     std::string text = "Skullburglar couldn't start its graphics.\n\nGraphics card: " + gpu + "\nReason: " + reason +
                        (advice.empty() ? "\n\nThis usually means the graphics driver is out of date, or the game picked a "
@@ -66,6 +137,13 @@ namespace bots::gfx {
                                          "the processor). Updating the driver from the maker's website often fixes it."
                                        : "\n\n" + advice);
     if (!log.empty()) text += "\n\nThe log, with more detail, is at:\n" + log;
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (SDL_HasGamepad()) text += "\n\nOn a controller, press A or B to quit.";
+    // BOTS_TEST_BOX_NO_WRAP=1 (tests) leaves the long lines in, which SDL loops on: the watchdog below must end it.
+    if (const char* v = std::getenv("BOTS_TEST_BOX_NO_WRAP"); !(v && *v == '1')) text = WrapLines(text, 72);
+    clockid_t box_cpu;
+    if (pthread_getcpuclockid(pthread_self(), &box_cpu) == 0) std::thread(WatchStartFailureBox, box_cpu).detach();
+#endif
     // No launcher (iOS, tvOS, Android): the box itself offers the pre-1.0 renderer (HybridState::pick_pre1), and there
     // is no program to open the log with.
     const HybridState* hs = FindHybridState();

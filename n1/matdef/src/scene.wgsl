@@ -139,6 +139,11 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) tan
       @location(3) uv0: vec2<f32>, @location(4) lm_uv: vec2<f32>, @location(5) col: vec4<f32>,
       @location(6) uv_sets: vec4<f32>,
       @builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    return scene_vertex(pos, nrm, tan, uv0, lm_uv, col, uv_sets, vi, ii);
+}
+
+fn scene_vertex(pos: vec3<f32>, nrm: vec3<f32>, tan: vec4<f32>, uv0: vec2<f32>, lm_uv: vec2<f32>,
+                col: vec4<f32>, uv_sets: vec4<f32>, vi: u32, ii: u32) -> VOut {
     let inst = instances[ii];
     var o: VOut;
     let wp = inst.model * vec4<f32>(pos, 1.0);
