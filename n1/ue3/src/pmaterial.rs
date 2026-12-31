@@ -12,7 +12,7 @@ fn is_input_struct(n: &str) -> bool {
     n.ends_with("MaterialInput") || n == "ExpressionInput"
 }
 
-fn prop_value(p: &Package, pr: &Prop) -> Value {
+fn prop_value(p: &Package, pr: &Prop, depth: u32) -> Value {
     match pr.ty.as_str() {
         "ObjectProperty" | "ComponentProperty" => {
             let o = pr.as_obj();
@@ -25,13 +25,13 @@ fn prop_value(p: &Package, pr: &Prop) -> Value {
         "ByteProperty" if pr.data.len() == 8 => json!(read_fname(p, &mut pr.r()).unwrap_or_default()),
         "ByteProperty" => json!(pr.data.first().copied().unwrap_or(0)),
         "StrProperty" => json!(pr.r().fstring().unwrap_or_default()),
-        "StructProperty" if is_input_struct(&pr.struct_name) => {
+        "StructProperty" if is_input_struct(&pr.struct_name) && depth < 8 => {
             let mut r = Reader::new(pr.data, 0);
             match read_props(p, &mut r) {
                 Ok(inner) => {
                     let mut m = serde_json::Map::new();
                     for ip in &inner.list {
-                        m.insert(ip.name.clone(), prop_value(p, ip));
+                        m.insert(ip.name.clone(), prop_value(p, ip, depth + 1));
                     }
                     Value::Object(m)
                 }
@@ -61,7 +61,7 @@ pub fn export_json(p: &Package, idx: i32) -> Result<Value> {
     let mut m = serde_json::Map::new();
     for pr in &props.list {
         let key = if pr.array_index > 0 { format!("{}[{}]", pr.name, pr.array_index) } else { pr.name.clone() };
-        m.insert(key, prop_value(p, pr));
+        m.insert(key, prop_value(p, pr, 0));
     }
     Ok(json!({"class": p.class_name(idx), "name": p.obj_path(idx), "props": m}))
 }

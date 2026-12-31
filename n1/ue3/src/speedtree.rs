@@ -93,7 +93,7 @@ fn read_light_1d(r: &mut Reader, abs: usize) -> Result<Option<VertexLight>> {
             let size = r.i32()?;
             let off = r.i32()?;
             ensure!(flags & 0x21 == 0 && off as usize == abs + r.o, "samples not inline (flags {flags:#x})");
-            ensure!(size == count * 12, "sample size {size} for {count}");
+            ensure!(count >= 0 && size as i64 == count as i64 * 12, "sample size {size} for {count}");
             let d = r.bytes(size as usize)?;
             // This build: 4 scale vectors (3 directional coefficients + simple), then the SimpleSamples bulk array.
             let mut scale = [[0f32; 3]; 3];

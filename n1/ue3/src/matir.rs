@@ -451,6 +451,7 @@ struct Comp<'a> {
     def: MatDef,
     memo: HashMap<(i32, i32, Option<[bool; 4]>), u32>,
     depth: u32,
+    building: std::collections::HashSet<(i32, i32)>,
 }
 
 const DEFAULT_COL: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
@@ -503,9 +504,15 @@ impl Comp<'_> {
         if let Some(&n) = self.memo.get(&(ei, out, None)) {
             return n;
         }
+        // Met again while being built: the graph loops (a damaged file). Without this the depth limit alone still lets
+        // every branch run to the bottom.
+        if !self.building.insert((ei, out)) {
+            return self.cst(0.0);
+        }
         self.depth += 1;
         let r = if self.depth > 64 { self.cst(0.0) } else { self.expr_inner(ei, out) };
         self.depth -= 1;
+        self.building.remove(&(ei, out));
         self.memo.insert((ei, out, None), r);
         r
     }
@@ -728,6 +735,7 @@ fn compile(pkg: &Package, g: &MatGraph, params: &Params) -> MatDef {
         },
         memo: HashMap::new(),
         depth: 0,
+        building: Default::default(),
     };
     let get = |c: &mut Comp, n: &str| -> Option<u32> {
         let i = g.input(n)?.clone();

@@ -136,6 +136,7 @@ fn read_lod(pkg: &Package, r: &mut Reader, abs: usize) -> Result<Lod> {
         .collect();
     // UV/tangent stream
     let ntc = r.i32()? as usize;
+    ensure!(ntc <= 8, "bad texture coordinate count {ntc}");
     let _item = r.i32()?;
     let _nv = r.i32()?;
     let full = r.i32()? != 0;
@@ -179,6 +180,9 @@ fn read_lod(pkg: &Package, r: &mut Reader, abs: usize) -> Result<Lod> {
     let (es, _n, d) = r.bulk_array().context("indices")?;
     ensure!(es == 2, "index size {es}");
     lod.indices = d.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    ensure!(lod.indices.iter().all(|&i| (i as usize) < lod.positions.len()), "index past the {} vertices", lod.positions.len());
+    let tris = lod.indices.len() as u64;
+    ensure!(lod.sections.iter().all(|s| s.first_index as u64 + s.num_tris as u64 * 3 <= tris), "section past the {tris} indices");
     r.bulk_array().context("wire indices")?;
     r.bulk_array().context("edges")?;
     r.tarray_raw(1).context("fEC")?;
