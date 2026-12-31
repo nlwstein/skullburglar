@@ -237,7 +237,7 @@ class LauncherMenu {
   void OpenAnalytics();             // the page that shows ANALYTICS.md, from the current page
   void DrawHelp(const ImVec2& min, const ImVec2& max);
   void DrawBackground(ImDrawList* dl, const ImVec2& size, bool page);
-  void DrawStatusCards(const std::vector<Setting>& settings, const LauncherStatus& st, ImVec2 pos, float width,
+  float DrawStatusCards(const std::vector<Setting>& settings, const LauncherStatus& st, ImVec2 pos, float width,
                        float max_y);
   void DrawFooter(const LauncherStatus& st, Intent& in, float top);
   void DrawConfirm(const LauncherStatus& st, Intent& in);  // Reset to defaults, or Move the saves

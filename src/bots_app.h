@@ -669,7 +669,7 @@ class BotsApp : public rex::ReXApp {
     if (rex::cvar::Query<bool>("fps_counter")) new FpsCounterDialog(drawer);  // B-279; lives for the whole run
     new bots::address_box::AddressDialog(drawer);  // "Join by address..." on Play Game (address_box.h)
     new bots::notice::NoticeDialog(drawer);        // short notices over the game's menus (menu_notice.h)
-    if (!bots::setup::g_bad_config_message.empty()) bots::notice::Show(bots::setup::g_bad_config_message, 20.0);  // B-409
+    if (!bots::setup::g_bad_config_message.empty()) bots::notice::Show(bots::setup::g_bad_config_message, 20.0, bots::notice::Place::kTopRight);  // B-409
     new bots::lan_search::SearchHintDialog(drawer);  // the Join COOP list's "Searching..." / "No games found" (draws nothing otherwise)
   }
 
