@@ -294,9 +294,13 @@ int32_t n1_set_feed(N1Renderer* r, const char* json, uint32_t len);
  * it with times the game wrote (a tracer's EffectStartTime). Until it is called, n1 uses seconds since it started. */
 void n1_set_time(N1Renderer* r, float seconds);
 /* B-240: the view's screen fade (UE3 camera and cinematic fades), as the port's composite applies it:
- * out = pow(saturate(c * scale), 1 / 2.2) + overlay, where scale = ColorScale * (1 - OverlayColor.a) (the composite's
+ * out = pow(saturate(c * scale), 1 / display_gamma (2.2 by default)) + overlay, where scale = ColorScale * (1 - OverlayColor.a) (the composite's
  * c5.rgb) and overlay = OverlayColor.rgb * OverlayColor.a. Kept until the next call; null pointers reset to no fade. */
 void n1_set_fade(N1Renderer* r, const float* scale, const float* overlay);
+
+/* B-446: the game's display gamma (its Brightness slider; default 2.2) for the next frames' composite: the output is
+ * pow(saturate(c), 1 / display_gamma). A value outside 0.5 to 5 (or not finite) reads as 2.2. */
+void n1_set_display_gamma(N1Renderer* r, float display_gamma);
 /* The "Pause background blur" setting (0: the pause menu's backdrop is only tinted, not blurred). Call every frame. */
 void n1_set_pause_blur(uint32_t on);
 /* The "Distortion" setting: refraction, heat haze and blast shimmer (the distortion pass) and the scene-color materials.

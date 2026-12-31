@@ -939,6 +939,10 @@ bool Renderer::DrawSceneN1(Image& target, const HybridCamera& cam, const VkRect2
   // BOTS_N1_FADE=0: no fade (the old behaviour).
   static const bool fade_on = std::atoi(EnvOr("BOTS_N1_FADE", "1")) != 0;
   if (fade_on) n1_set_fade(host->r, view_cam->fade_scale, view_cam->fade_overlay);
+  // B-446: the game's Brightness slider changes its display gamma, which the composite applies; the hybrid skips the
+  // composite, so n1 takes the value here. BOTS_N1_BRIGHTNESS=0: always 2.2 (the old behaviour).
+  static const bool brightness_on = std::atoi(EnvOr("BOTS_N1_BRIGHTNESS", "1")) != 0;
+  if (brightness_on) n1_set_display_gamma(host->r, view_cam->display_gamma);
   // #56: the "Pause background blur" setting (off: the pause menu's backdrop is tinted, not blurred).
   n1_set_pause_blur(rex::cvar::Query<bool>("pause_blur") ? 1u : 0u);
   N1Camera camera{};

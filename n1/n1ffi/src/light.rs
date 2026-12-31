@@ -299,7 +299,7 @@ pub const BLOOM_MIX: f32 = 0.13;
 pub struct PostParams {
     pub uber: lightfeed::post::Uber,
     pub grade: Option<lightfeed::post::Grade>,
-    /// Output gamma (the port's composite: pow(saturate(c), 1 / 2.2)).
+    /// Output gamma (the port's composite: pow(saturate(c), 1 / 2.2)); the game's Brightness slider scales it (B-446).
     pub gamma: f32,
     /// Composite multiplier before saturate (1 / Scene_HighLights in UE3; white in every capture so far).
     pub inv_hi: [f32; 3],
@@ -377,6 +377,21 @@ pub fn kernel_taps(size: f32, filter_width: u32) -> Vec<(f32, f32)> {
 pub const POST_TAPS: usize = 32;
 pub const POST_VECS: usize = 10 + POST_TAPS + 3 + 6;
 
+/// The game's display gamma with its Brightness slider untouched (`DisplayGamma=2.2` in its config).
+pub const DEFAULT_DISPLAY_GAMMA: f32 = 2.2;
+
+/// B-446: the display gamma read from the game, or the default when it isn't a plausible one (the slider's own range is
+/// 1.2 to 3.2).
+pub fn display_gamma(g: f32) -> f32 {
+    if (0.5..=5.0).contains(&g) { g } else { DEFAULT_DISPLAY_GAMMA }
+}
+
+/// The composite's output exponent: the post chain's gamma (2.2, or `BOTS_N1_POSTP=gamma=`), moved by the game's
+/// Brightness slider as the pre-1.0 renderer's `pow(c, 1 / DisplayGamma)` moves. Exactly `1 / gamma` at the default.
+fn output_exponent(gamma: f32, display: f32) -> f32 {
+    1.0 / (gamma * (display / DEFAULT_DISPLAY_GAMMA)).max(0.1)
+}
+
 /// One post pass's uniform block (`P` in n1ffi/src/post.wgsl).
 pub struct PostBlock<'a> {
     pub texel: [f32; 2],
@@ -387,6 +402,8 @@ pub struct PostBlock<'a> {
     pub offset: [f32; 2],
     /// B-240: the screen fade (pre-gamma scale, post-gamma overlay); composite and copy only.
     pub fade: [[f32; 3]; 2],
+    /// B-446: the game's display gamma (`display_gamma`), `DEFAULT_DISPLAY_GAMMA` unless the player moved the slider.
+    pub display_gamma: f32,
     pub bloom: bool,
     pub depth_of_field: bool,
 }
@@ -472,7 +489,7 @@ impl PostParams {
         let (near_blur, far_blur) = if b.depth_of_field { (u.max_near, u.max_far) } else { (0.0, 0.0) };
         o[2] = [near_blur, far_blur, b.near, b.offset[1]];
         o[3] = [b.dir[0], b.dir[1], b.unorm as u32 as f32, b.taps.len().min(POST_TAPS) as f32];
-        o[4] = [self.bloom_kernel_mix(b.bloom), 1.0 / self.gamma.max(0.1),
+        o[4] = [self.bloom_kernel_mix(b.bloom), output_exponent(self.gamma, b.display_gamma),
                 self.blurs(b.bloom, b.depth_of_field) as u32 as f32, 0.0];
         o[5] = [g.fg_desaturate, g.fg_contrast, g.bk_brightness, g.bk_desaturate];
         o[6] = [g.bk_contrast, g.blend, g.blend_offset, g.sky_clamp];
@@ -1068,7 +1085,32 @@ mod texprobe {
 
 #[cfg(test)]
 mod post_tests {
-    use super::{POST_TAPS, PostBlock, PostParams, kernel_taps};
+    use super::{DEFAULT_DISPLAY_GAMMA, POST_TAPS, PostBlock, PostParams, display_gamma, kernel_taps};
+
+    /// B-446: the game's Brightness slider reaches the composite's output exponent; the default changes nothing.
+    #[test]
+    fn brightness_moves_the_output_gamma() {
+        let p = PostParams { dof: true, ..PostParams::default() };
+        let exponent = |g: f32| {
+            let b = PostBlock { texel: [1.0; 2], dir: [0.0; 2], taps: &[], unorm: true, near: 5.0,
+                                offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], display_gamma: g, bloom: true, depth_of_field: true };
+            p.block(&b)[4][1]
+        };
+        // Bit for bit what the composite had before the slider was read.
+        assert_eq!(exponent(DEFAULT_DISPLAY_GAMMA).to_bits(), (1.0f32 / 2.2).to_bits());
+        // The slider's ends, as the pre-1.0 renderer's composite applies them: pow(c, 1 / DisplayGamma).
+        assert!((exponent(1.2) - 1.0 / 1.2).abs() < 1e-6);
+        assert!((exponent(3.2) - 1.0 / 3.2).abs() < 1e-6);
+        // A mid grey is darker at the low end and brighter at the high end.
+        assert!(0.2f32.powf(exponent(1.2)) < 0.2f32.powf(exponent(2.2)));
+        assert!(0.2f32.powf(exponent(3.2)) > 0.2f32.powf(exponent(2.2)));
+        // Anything that isn't a plausible gamma reads as the default.
+        for bad in [0.0, -1.0, 100.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(display_gamma(bad), DEFAULT_DISPLAY_GAMMA, "{bad}");
+        }
+        assert_eq!(display_gamma(1.2), 1.2);
+        assert_eq!(display_gamma(3.2), 3.2);
+    }
 
     /// The port's blur weights (W4 capture f4420, draws 945-948): BloomKernelSize 16 and BlurKernelSize 1.
     #[test]
@@ -1104,7 +1146,7 @@ mod post_tests {
         let mut p = PostParams::default();
         p.uber.different_bloom_kernel = true;
         let b = PostBlock { texel: [1.0; 2], dir: [0.0; 2], taps: &[], unorm: true, near: 5.0,
-                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], bloom: true, depth_of_field: true };
+                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], display_gamma: DEFAULT_DISPLAY_GAMMA, bloom: true, depth_of_field: true };
         assert_eq!(p.block(&b)[4][0], p.bloom_mix);
         p.uber.bloom_kernel = p.uber.blur_kernel;
         assert_eq!(p.block(&b)[4][0], 0.0);
@@ -1116,7 +1158,7 @@ mod post_tests {
         p.uber.different_bloom_kernel = true;
         p.uber.bloom_scale = 1.0;
         let b = PostBlock { texel: [1.0; 2], dir: [0.0; 2], taps: &[], unorm: true, near: 5.0,
-                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], bloom: false, depth_of_field: true };
+                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], display_gamma: DEFAULT_DISPLAY_GAMMA, bloom: false, depth_of_field: true };
         assert!(!p.blurs(false, true));
         p.uber.max_far = 0.5;
         let out = p.block(&b);
@@ -1134,7 +1176,7 @@ mod post_tests {
         p.uber.max_near = 0.25;
         p.uber.max_far = 0.5;
         let b = PostBlock { texel: [1.0; 2], dir: [0.0; 2], taps: &[], unorm: true, near: 5.0,
-                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], bloom: true, depth_of_field: false };
+                            offset: [0.0; 2], fade: [[1.0; 3], [0.0; 3]], display_gamma: DEFAULT_DISPLAY_GAMMA, bloom: true, depth_of_field: false };
         let out = p.block(&b);
         assert_eq!(out[0][0], 1.0);
         assert_eq!(&out[2][..2], &[0.0, 0.0]);
