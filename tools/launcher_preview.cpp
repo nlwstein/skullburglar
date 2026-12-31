@@ -6,7 +6,7 @@
 //   launcher_preview [--out DIR] [--sizes LIST] [--script STEPS|@FILE] [--state NAME] [--check] [--fonts DIR]
 //
 // --state picks what the launcher knows: installed (default), first-run, installing, update, updating, locked
-// (a setting set by a launch option), kbm-off, split-auto-on, split-auto-off, two-window (an old bots.toml with coop on), two-window-off (coop off, pads chosen: rows shown), peers (Join by address and a name set), firewall-vpn (allowed, but another network is Public). --check exits 1 if any shot's layout check saw text cut off, prompts
+// (a setting set by a launch option), kbm-off, split-auto-on, split-auto-off, two-window (an old bots.toml with coop on), two-window-off (coop off, pads chosen: rows shown), peers (Join by address and a name set), firewall-vpn (allowed, but another network is Public), bad-config, bad-config-saves (B-409: the settings file had a mistake). --check exits 1 if any shot's layout check saw text cut off, prompts
 // left out or the focused row out of view, or an expect: step failed. The values are the settings' built-in defaults
 // (a copy of the cvar definitions; the game reads the real ones).
 #include <cstdio>
@@ -23,6 +23,7 @@
 
 #include "setup/achievement_popup.h"
 #include "setup/analytics_text.h"
+#include "setup/config_recover.h"
 #include "setup/launcher_menu.h"
 #include "setup/launcher_shot.h"
 #include "setup/local_addrs.h"
@@ -221,6 +222,10 @@ int main(int argc, char** argv) {
   st.firewall = 2;  // allowed
   st.local_addrs = bots::setup::DescribeAddresses({0xC0A80117u, 0x1A0E0203u, 0x64400C08u});  // 192.168.1.23, 26.14.2.3, 100.64.12.8
   if (state == "recomplauncher") st.update_available_feature = false, st.updates_managed = true;
+  if (state == "bad-config" || state == "bad-config-saves")  // B-409: bots.toml didn't parse: a card and a line on About
+    st.config_warning = BadConfigMessage(2, "bots.toml.bad");
+  if (state == "bad-config-saves")
+    st.saves_warning = "Your saves are in another folder than the one the game uses.", st.saves_can_move = true;
   if (state == "firewall-vpn") st.firewall = 7;  // allowed, but another active network is Public
   if (state == "first-run") st.installed = false;
   if (state == "misplaced" || state == "misplaced-repeat") {  // -repeat: "Move" and "Not now" leave the notice up, so a script can use it by keyboard, controller and mouse in turn
