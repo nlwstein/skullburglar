@@ -278,7 +278,7 @@ inline std::string VerifyCopyMatches(const std::filesystem::path& src, const std
 // only read. Blocking; run it on a worker thread; cancel through progress.cancel.
 inline ExtractResult CopyGameFiles(const std::filesystem::path& src, const std::filesystem::path& dest,
                                    ExtractProgress& progress, const IsGameDirFn& is_game, const VerifyFn& verify,
-                                   const std::function<void()>& after_file = {}) {
+                                   const std::function<void()>& after_file = {}, const JudgeFn& judge = {}) {
   namespace fs = std::filesystem;
   ExtractResult result;
   std::error_code ec;
@@ -340,6 +340,15 @@ inline ExtractResult CopyGameFiles(const std::filesystem::path& src, const std::
     head.resize(std::fread(head.data(), 1, head.size(), f));
     std::fclose(f);
     progress.xex = ReadXexIdentity(head.data(), head.size());
+  }
+  if (progress.read_back) {
+    const std::string why = ReadBackError(partial, progress);
+    if (progress.cancel.load()) return fail({});
+    if (!why.empty()) return fail(why);
+  }
+  if (judge && !judge(progress.facts, progress.xex)) {
+    result.held = true;
+    return result;
   }
   if (!SwapInGameFiles(partial, dest, result.error)) {
     fs::remove_all(partial, ec);

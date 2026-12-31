@@ -371,9 +371,12 @@ LauncherAction LauncherMenu::Draw(std::vector<Setting>& settings, const Launcher
   action_ = LauncherAction::kNone;
   report_.Reset();
   // An install that just finished (not cancelled, not failed): Back lands on Play, the obvious next step.
-  if (was_extracting_ && !st.extracting && st.installed && st.install_error.empty() && st.check_state != CheckState::kBad)
+  if (was_extracting_ && !st.extracting && st.installed && st.install_error.empty() && st.check_state != CheckState::kBad &&
+      !st.held)
     main_focus_ = kMainPlay;
   was_extracting_ = st.extracting;
+  if (st.held && !was_held_) focus_[int(LauncherPage::kGameFiles)] = 0;  // on "Don't install"
+  was_held_ = st.held;
   // The copy offer opens with focus on its first usable button.
   if (st.offer_open && !offer_open_) confirm_focus_ = st.offer_enough ? 0 : 1;
   offer_open_ = st.offer_open;
@@ -662,7 +665,8 @@ void LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const L
                        : st.can_copy_from_shared ? "Not installed: copy it or use a disc image"
                                                  : "Not installed: choose your disc image";
     ImU32 dot = st.installed ? color::kGood : color::kWarn;
-    if (st.installed && st.checking) text = "Checking...", dot = color::kGold;
+    if (st.held) text = "Not installed: damaged files, see Game files", dot = color::kWarn;
+    else if (st.installed && st.checking) text = "Checking...", dot = color::kGold;
     else if (st.installed && st.check_state == CheckState::kBad) text = "Damaged or missing files: see Game files", dot = color::kWarn;
     cards.push_back({"GAME FILES", text, dot, LauncherPage::kGameFiles});
   }
@@ -1360,6 +1364,20 @@ void LauncherMenu::IsoPathRow(const LauncherStatus& st, Intent& in, float width)
 }
 
 void LauncherMenu::DrawGameFilesRows(const LauncherStatus& st, Intent& in, float width) {
+  if (st.held) {
+    Note(st.held_headline, color::kBad, width, FontRole::kLabel);
+    Note(st.held_advice, color::kText, width);
+    if (st.installed) Note("The game files you had installed are unchanged.", color::kText, width);
+    for (const auto& name : st.held_names) Note(name, color::kTextDim, width, FontRole::kSmall);
+    if (ActionRow("##discard_held", "Don't install", "", "Removes the copied files. Nothing else changes.", in, width))
+      action_ = LauncherAction::kDiscardHeld;
+    if (ActionRow("##install_anyway", "Install anyway", "",
+                  "Only if you changed the game files on purpose, such as with a mod. Damaged files can crash the game "
+                  "or stop a level.",
+                  in, width))
+      action_ = LauncherAction::kInstallAnyway;
+    return;
+  }
   if (st.installed && !st.show_reinstall) {
     Note("Installed in " + st.game_dir, color::kText, width);
     if (!st.portable_game_note.empty()) Note(st.portable_game_note, color::kTextDim, width, FontRole::kSmall);

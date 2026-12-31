@@ -1,5 +1,5 @@
 // The game's "Disc Read Error" (B-457). When UE3 can't read one of its files it calls the console's dirty disc screen,
-// which the SDK draws as a small box about "unimplemented file IO calls" that a controller can't close, and then exits.
+// which the SDK draws as a small box about "unimplemented file IO calls", and then exits.
 // disc_error.cpp takes the game's call instead and shows this: plain words, where to check the files, closed with a
 // controller, keyboard or mouse. The log gets the last files the game opened, so a report names them.
 #pragma once

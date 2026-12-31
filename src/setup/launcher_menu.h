@@ -37,6 +37,8 @@ enum class LauncherAction {
   kBrowseIso,       // open the file picker for the disc image
   kInstall,         // install (or reinstall) from the disc image path
   kCancelInstall,
+  kInstallAnyway,   // Game files: install the copied files although some are damaged (ExtractResult::held)
+  kDiscardHeld,     // Game files: remove them instead
   kCheckFiles,      // Game files: check them against the supported disc's sizes and hashes (game_check.h)
   kCancelCheck,
   kShowReinstall,   // the installed game files page offers a reinstall
@@ -111,6 +113,9 @@ struct LauncherStatus {
   CheckState check_state = CheckState::kNone;
   std::string check_headline, check_advice;
   std::vector<std::string> check_names;  // "Damaged: C1Game/..."
+  bool held = false;  // copied but not installed, because files are damaged: the page asks what to do
+  std::string held_headline, held_advice;
+  std::vector<std::string> held_names;
   // Portable mode (B-400): the game files live in the portable folder; the shared install can be copied into it.
   bool copying = false;                 // the running install is the copy from the shared folder
   std::string portable_game_note;       // where the portable game files are kept (or the shared folder isn't)
@@ -292,6 +297,7 @@ class LauncherMenu {
   std::string focus_cvar_;
   bool scroll_to_focus_ = true;
   bool started_ = false;        // the first frame chose where focus starts
+  bool was_held_ = false;
   bool was_extracting_ = false;  // an install was running last frame: when it ends well, Play is the next step
   int row_index_ = 0;           // rows drawn so far this frame
   int prev_rows_ = 0;           // rows on the page last frame

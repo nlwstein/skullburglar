@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "../path_utf8.h"
+#include "drive_read.h"
 
 namespace bots::setup {
 
@@ -246,7 +247,6 @@ inline CheckReport ScanGameFiles(const std::filesystem::path& root, const GameMa
   FileFacts facts;
   XexIdentity xex;
   uint64_t read = 0;
-  std::vector<uint8_t> buffer(1 << 20);
   for (size_t i = 0; i < manifest.count; ++i) {
     if (progress.cancel.load()) break;
     const GameFile& file = manifest.files[i];
@@ -258,27 +258,26 @@ inline CheckReport ScanGameFiles(const std::filesystem::path& root, const GameMa
       FileFact& fact = facts[key];
       std::error_code ec;
       fact.size = std::filesystem::file_size(it->second, ec);
-      std::FILE* f = ec ? nullptr : bots::OpenFile(it->second, "rb");
       const bool is_xex = key == "default.xex";
-      if (!f) {
+      if (ec) {
         fact.unreadable = true;
       } else if (fact.size == file.size || is_xex) {  // a wrong size is already the answer; default.xex names the disc
         std::vector<uint8_t> head;
         FileHasher hash;
-        for (size_t n; (n = std::fread(buffer.data(), 1, buffer.size(), f)) > 0;) {
+        DriveReader in(it->second);  // from the drive, not from what the system remembers of it
+        for (size_t n; (n = in.Read()) > 0;) {
           if (progress.cancel.load()) break;
-          hash.Update(buffer.data(), n);
+          hash.Update(in.data(), n);
           if (is_xex && head.size() < 0x10000)
-            head.insert(head.end(), buffer.begin(), buffer.begin() + std::min(n, 0x10000 - head.size()));
+            head.insert(head.end(), in.data(), in.data() + std::min(n, 0x10000 - head.size()));
           progress.bytes_done += n;
           read += n;
         }
-        fact.unreadable = std::ferror(f) != 0;
+        fact.unreadable = in.failed();
         fact.hash = hash.Final();
         fact.hashed = !fact.unreadable;
         if (is_xex) xex = ReadXexIdentity(head.data(), head.size());
       }
-      if (f) std::fclose(f);
     }
     progress.bytes_done = before + file.size;  // the bar follows the list, whatever the file on disk holds
   }
@@ -287,6 +286,32 @@ inline CheckReport ScanGameFiles(const std::filesystem::path& root, const GameMa
   else out = Evaluate(manifest, facts, xex);
   out.bytes_read = read;
   return out;
+}
+
+// Reads back what was just written under `root` and compares it with the hashes taken while writing (`written`): the
+// names of the files the drive didn't keep. `done` counts the bytes read; stops when `cancel` is set.
+inline std::vector<std::string> ReadBack(const std::filesystem::path& root, const FileFacts& written,
+                                         std::atomic<uint64_t>& done, const std::atomic<bool>& cancel) {
+  std::vector<std::string> bad;
+  const auto found = ListFiles(root);
+  for (const auto& [key, fact] : written) {
+    if (cancel.load()) break;
+    const auto it = found.find(key);
+    if (it == found.end()) {
+      bad.push_back(key);
+      continue;
+    }
+    DriveReader in(it->second);
+    FileHasher hash;
+    uint64_t size = 0;
+    for (size_t n; !cancel.load() && (n = in.Read()) > 0;) {
+      hash.Update(in.data(), n);
+      size += n;
+      done += n;
+    }
+    if (!cancel.load() && (in.failed() || size != fact.size || hash.Final() != fact.hash)) bad.push_back(key);
+  }
+  return bad;
 }
 
 // The verdict in the player's words: a headline and what to do. `installed_now`: straight after an install or copy.

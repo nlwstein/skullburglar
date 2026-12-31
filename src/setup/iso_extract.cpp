@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 #include <fstream>
 #include <system_error>
 #include <vector>
@@ -42,11 +44,34 @@ void Count(const Entry* dir, uint64_t& bytes, uint32_t& files) {
   }
 }
 
+bool SeekTo(std::FILE* f, uint64_t offset) {
+#if defined(_WIN32)
+  return _fseeki64(f, static_cast<long long>(offset), SEEK_SET) == 0;
+#else
+  return fseeko(f, static_cast<off_t>(offset), SEEK_SET) == 0;
+#endif
+}
+
+// The disc image is read with ordinary reads (`image`), not through the SDK's memory mapping: a read the drive or card
+// can't do is then an error to show, not a signal that ends the program. The mapping is the fallback for a path that
+// can't be opened a second time.
+bool ReadImage(std::FILE* image, const DiscImageEntry* e, uint64_t pos, uint8_t* out, size_t n) {
+  if (!image) {
+    std::memcpy(out, e->mmap()->data() + e->data_offset() + pos, n);
+    return true;
+  }
+  return SeekTo(image, e->data_offset() + pos) && std::fread(out, 1, n, image) == n;
+}
+
+std::string ImageReadError(const std::string& name) {
+  return fmt::format("Can't read the disc image ({}). The drive or card it is on may be failing, or the image was "
+                     "moved or cut short.", name);
+}
+
 // Copies one file in 4 MB chunks so progress and cancel stay responsive.
-bool CopyEntry(const DiscImageEntry* e, const fs::path& out_path, const std::string& name,
+bool CopyEntry(const DiscImageEntry* e, std::FILE* image, const fs::path& out_path, const std::string& name,
                ExtractProgress& progress, std::string& error) {
-  const uint8_t* src = e->mmap()->data() + e->data_offset();
-  size_t size = e->data_size();
+  const size_t size = e->data_size();
   if (e->data_offset() + size > e->mmap()->size()) {
     error = fmt::format("The disc image is truncated ({} is past its end). Re-dump the disc.",
                         e->name());
@@ -58,24 +83,34 @@ bool CopyEntry(const DiscImageEntry* e, const fs::path& out_path, const std::str
     return false;
   }
   constexpr size_t kChunk = 4 << 20;
+  std::vector<uint8_t> buffer(std::min(size, kChunk));
   FileHasher hash;
   for (size_t pos = 0; pos < size; pos += kChunk) {
     if (progress.cancel.load()) return false;
     size_t n = std::min(kChunk, size - pos);
-    out.write(reinterpret_cast<const char*>(src + pos), std::streamsize(n));
+    if (!ReadImage(image, e, pos, buffer.data(), n)) {
+      error = ImageReadError(name);
+      return false;
+    }
+    out.write(reinterpret_cast<const char*>(buffer.data()), std::streamsize(n));
     if (!out) {
       error = fmt::format("Write failed for {} (disk full?)", bots::PathUtf8(out_path));
       return false;
     }
-    hash.Update(src + pos, n);
+    hash.Update(buffer.data(), n);
     progress.bytes_done += n;
+  }
+  out.close();  // the last of the file is written here: a failure the destructor would not report
+  if (!out) {
+    error = fmt::format("Write failed for {} (disk full?)", bots::PathUtf8(out_path));
+    return false;
   }
   progress.facts[CheckKey(name)] = {size, hash.Final(), true, false};
   return true;
 }
 
 // `prefix`: the directory's path on the disc, "" or ending in '/'.
-bool ExtractDir(const Entry* dir, const fs::path& out_dir, const std::string& prefix, ExtractProgress& progress,
+bool ExtractDir(const Entry* dir, std::FILE* image, const fs::path& out_dir, const std::string& prefix, ExtractProgress& progress,
                 std::string& error) {
   std::error_code ec;
   fs::create_directories(out_dir, ec);
@@ -87,11 +122,11 @@ bool ExtractDir(const Entry* dir, const fs::path& out_dir, const std::string& pr
     if (progress.cancel.load()) return false;
     fs::path out_path = out_dir / child->name();
     if (IsDirectory(child.get())) {
-      if (!ExtractDir(child.get(), out_path, prefix + child->name() + "/", progress, error)) return false;
+      if (!ExtractDir(child.get(), image, out_path, prefix + child->name() + "/", progress, error)) return false;
       continue;
     }
     progress.SetCurrent(child->path());
-    if (!CopyEntry(static_cast<const DiscImageEntry*>(child.get()), out_path, prefix + child->name(), progress, error)) {
+    if (!CopyEntry(static_cast<const DiscImageEntry*>(child.get()), image, out_path, prefix + child->name(), progress, error)) {
       return false;
     }
     ++progress.files_done;
@@ -115,7 +150,7 @@ uint32_t XexTitleId(const uint8_t* data, size_t size) {
   return 0;
 }
 
-ExtractResult ExtractIso(const fs::path& iso, const fs::path& dest, ExtractProgress& progress) {
+ExtractResult ExtractIso(const fs::path& iso, const fs::path& dest, ExtractProgress& progress, const JudgeFn& judge) {
   ExtractResult result;
   std::error_code ec;
 #if defined(__ANDROID__)
@@ -142,10 +177,20 @@ ExtractResult ExtractIso(const fs::path& iso, const fs::path& dest, ExtractProgr
     return result;
   }
   auto* xex_entry = static_cast<DiscImageEntry*>(xex);
-  progress.xex = ReadXexIdentity(xex_entry->mmap()->data() + xex_entry->data_offset(),
-                                 std::min<size_t>(xex_entry->data_size(), 0x10000));
-  uint32_t title = XexTitleId(xex_entry->mmap()->data() + xex_entry->data_offset(),
-                              std::min<size_t>(xex_entry->data_size(), 0x10000));
+  const std::unique_ptr<std::FILE, int (*)(std::FILE*)> image(bots::OpenFile(iso, "rb"), [](std::FILE* f) {
+    return f ? std::fclose(f) : 0;
+  });
+  std::vector<uint8_t> head(std::min<size_t>(xex_entry->data_size(), 0x10000));
+  if (xex_entry->data_offset() + head.size() > xex_entry->mmap()->size() ||
+      !ReadImage(image.get(), xex_entry, 0, head.data(), head.size())) {
+    result.error = ImageReadError("default.xex");
+    return result;
+  }
+  progress.xex = ReadXexIdentity(head.data(), head.size());
+  const uint32_t title = XexTitleId(head.data(), head.size());
+  // For the next "my files are damaged" report: which image this was, without naming or hashing it.
+  REXLOG_INFO("setup: disc image: {} bytes, media id {:08X}, version {:08X} (base {:08X}), title id {:08X}",
+              xex_entry->mmap()->size(), progress.xex.media_id, progress.xex.version, progress.xex.base_version, title);
   if (title != kTitleId) {
     result.error = fmt::format(
         "This is a different game (title id {:08X}). Use 50 Cent: Blood on the Sand ({:08X}).",
@@ -169,13 +214,26 @@ ExtractResult ExtractIso(const fs::path& iso, const fs::path& dest, ExtractProgr
   REXLOG_INFO("setup: extracting {} files ({:.2f} GB) from {} to {}", files, bytes / 1e9,
               bots::PathUtf8(iso), bots::PathUtf8(dest));
 
-  fs::path partial = dest;
-  partial += ".partial";
+  const fs::path partial = PartialDir(dest);
   fs::remove_all(partial, ec);
-  if (!ExtractDir(root, partial, "", progress, result.error)) {
+  if (!ExtractDir(root, image.get(), partial, "", progress, result.error)) {
     fs::remove_all(partial, ec);
     if (progress.cancel.load()) result.error = "Cancelled.", result.cancelled = true;
     REXLOG_WARN("setup: extraction stopped: {}", result.error);
+    return result;
+  }
+  if (progress.read_back) {
+    result.error = ReadBackError(partial, progress);
+    if (progress.cancel.load()) result.error = "Cancelled.", result.cancelled = true;
+    if (!result.error.empty()) {
+      fs::remove_all(partial, ec);
+      REXLOG_WARN("setup: install stopped: {}", result.error);
+      return result;
+    }
+  }
+  if (judge && !judge(progress.facts, progress.xex)) {
+    result.held = true;
+    REXLOG_WARN("setup: install held: the disc image has damaged or missing files");
     return result;
   }
   // Swap in the finished tree; an older install's files are replaced only now, and only those (B-181).

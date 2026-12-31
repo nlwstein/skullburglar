@@ -62,4 +62,26 @@ inline bool SwapInGameFiles(const std::filesystem::path& partial, const std::fil
   return true;
 }
 
+// The copy that waits next to the game folder until it is installed.
+inline std::filesystem::path PartialDir(const std::filesystem::path& dest) {
+  std::filesystem::path partial = dest;
+  partial += ".partial";
+  return partial;
+}
+
+// What the player decides about a held copy (ExtractResult::held): install it over `dest` anyway, or remove it.
+inline bool InstallHeldFiles(const std::filesystem::path& dest, std::string& error) {
+  std::error_code ec;
+  if (!std::filesystem::is_directory(PartialDir(dest), ec)) {
+    error = "The copied files are gone. Install again.";
+    return false;
+  }
+  return SwapInGameFiles(PartialDir(dest), dest, error);
+}
+
+inline void DiscardHeldFiles(const std::filesystem::path& dest) {
+  std::error_code ec;
+  std::filesystem::remove_all(PartialDir(dest), ec);
+}
+
 }  // namespace bots::setup

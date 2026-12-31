@@ -1,0 +1,7 @@
+# A held install (damaged files): run with --state install-held. The focus starts on "Don't install", so a press made
+# without looking removes the copy; "Install anyway" takes a deliberate move down.
+page:files
+shot:held
+pad:Down
+pad:A
+expect-action:install-anyway

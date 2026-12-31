@@ -12,6 +12,7 @@
 #include "setup/game_check.h"
 #include "setup/game_location.h"
 #include "setup/game_manifest.h"
+#include "setup/game_swap.h"
 
 using namespace bots::setup;
 namespace fs = std::filesystem;
@@ -211,6 +212,61 @@ int main() {
     CHECK(r.verdict == CheckVerdict::kBad);
     CHECK(r.damaged == Names({made.names[2]}) && r.missing.empty());
     CHECK(r.damaged == Scan(root / "copied" / "game", made).damaged);
+  }
+  {  // a damaged source is held back: what was installed stays until the player says otherwise
+    const fs::path src = made.Install(root / "held-src");
+    Write(src / made.names[2], made.data[2] + "x");
+    const fs::path dest = root / "held" / "game";
+    Write(dest / made.names[2], "the old install");
+    const JudgeFn judge = [&made](const FileFacts& f, const XexIdentity& x) {
+      return Evaluate(made.manifest, f, x).verdict != CheckVerdict::kBad;
+    };
+    const auto is_game = [](const fs::path&) { return true; };
+    auto Read = [](const fs::path& p) {
+      std::ifstream in(p, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    ExtractProgress progress;
+    ExtractResult r = CopyGameFiles(src, dest, progress, is_game, {}, {}, judge);
+    CHECK(r.held && !r.ok && r.error.empty());
+    CHECK(Read(dest / made.names[2]) == "the old install");
+    CHECK(fs::is_directory(PartialDir(dest)));
+    DiscardHeldFiles(dest);  // declined
+    CHECK(!fs::exists(PartialDir(dest)) && Read(dest / made.names[2]) == "the old install");
+    std::string error;
+    CHECK(!InstallHeldFiles(dest, error) && !error.empty());
+
+    ExtractProgress again;
+    CHECK(CopyGameFiles(src, dest, again, is_game, {}, {}, judge).held);
+    error.clear();
+    CHECK(InstallHeldFiles(dest, error));  // "Install anyway"
+    CHECK(Read(dest / made.names[2]) == made.data[2] + "x");
+    CHECK(!fs::exists(PartialDir(dest)));
+
+    // another version of the disc installs as before
+    Write(src / "default.xex", Xex(kOther, Pattern(5000, 9)));
+    ExtractProgress other;
+    CHECK(CopyGameFiles(src, root / "other-held" / "game", other, is_game, {}, {}, judge).ok);
+  }
+  {  // the read-back: what the drive kept against what was written
+    const fs::path src = made.Install(root / "back-src");
+    ExtractProgress progress;
+    progress.read_back = true;
+    CHECK(CopyGameFiles(src, root / "back" / "game", progress, [](const fs::path&) { return true; }, {}).ok);
+    std::atomic<uint64_t> done{0};
+    std::atomic<bool> cancel{false};
+    CHECK(ReadBack(root / "back" / "game", progress.facts, done, cancel).empty());
+    uint64_t total = 0;
+    for (const auto& d : made.data) total += d.size();
+    CHECK(done == total);
+    std::string flipped = made.data[1];
+    flipped[123456] ^= 1;
+    Write(root / "back" / "game" / made.names[1], flipped);
+    fs::remove(root / "back" / "game" / made.names[3]);
+    const auto bad = ReadBack(root / "back" / "game", progress.facts, done, cancel);
+    CHECK(bad == Names({CheckKey(made.names[1]), CheckKey(made.names[3])}));
+    progress.cancel = false;
+    CHECK(ReadBackError(root / "back" / "game", progress).find("2 files read back differently") == 0);
   }
   {  // the committed list: the supported disc's, every name once, default.xex in it
     CHECK(kGameManifest.count > 700);
