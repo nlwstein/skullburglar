@@ -93,6 +93,8 @@ struct HybridCamera {
   float fade_scale[3] = {1, 1, 1};
   float fade_overlay[3] = {0, 0, 0};
   float fade_amount = 0;
+  // B-446: the game's display gamma (its Brightness slider, 1.2 to 3.2, default 2.2). n1_set_display_gamma checks it.
+  float display_gamma = 2.2f;
   float god_exposure = 0;
   float god_screen[2] = {};  // light point in texture space for this view
   // Split-screen: the view family holds one FSceneView per local player, and this camera is the first one's. `views` is

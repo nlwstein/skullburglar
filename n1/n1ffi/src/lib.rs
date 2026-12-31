@@ -1369,6 +1369,12 @@ pub unsafe extern "C" fn n1_set_fade(r: *const N1Renderer, scale: *const f32, ov
     with(r, (), |i| i.renderer.fade = fade);
 }
 
+/// B-446: the game's display gamma (its Brightness slider) for the next frames' composite.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn n1_set_display_gamma(r: *const N1Renderer, display_gamma: f32) {
+    with(r, (), |i| i.renderer.display_gamma = light::display_gamma(display_gamma));
+}
+
 /// The launcher's "Distortion" setting: water refraction, heat haze and blast shimmer (the distortion pass) and the
 /// scene-color materials. On (the default) is what the pull request does; off is exactly the picture and cost of 1.24.0
 /// (`BOTS_N1_DISTORTION=0 BOTS_N1_DEST_COLOR=0`). Takes effect at the next start: the host calls it once, before

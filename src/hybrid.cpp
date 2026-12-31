@@ -339,6 +339,11 @@ bool ReadCamera(uint8_t* base, uint32_t family, uint32_t view, HybridCamera& cam
       cam.fade_overlay[i] = unit(F32(base, view + kOverlayColor + 4 * i), 0) * a;
     }
   }
+  {  // B-446: the game's Brightness option is UE3's UClient::DisplayGamma (GEngine->Client, +0x2D4 and +0x44)
+    const uint32_t engine = U32(base, 0x8380D380);
+    const uint32_t client = Readable(engine) ? U32(base, engine + 0x2D4) : 0;
+    if (Readable(client)) cam.display_gamma = F32(base, client + 0x44);
+  }
   static bool checked = false;  // once: our product and inverse agree with the stored ones
   if (!checked) {
     checked = true;

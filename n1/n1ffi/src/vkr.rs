@@ -706,6 +706,8 @@ pub struct Renderer {
     /// B-240: the view's screen fade (n1_set_fade): out = pow(saturate(c * scale), 1 / 2.2) + overlay, as the port's
     /// composite applies it. Identity until the host sets it.
     pub fade: [[f32; 3]; 2],
+    /// B-446: the game's display gamma (n1_set_display_gamma), applied by the composite.
+    pub display_gamma: f32,
     /// `n1_set_debug_bits` (debug A/B switches; 0 normally).
     pub debug_bits: u32,
     /// B-327: `BOTS_N1_SOFTALPHA=0` gives hard edges. These shaders still need the depth bound read-only.
@@ -1136,6 +1138,7 @@ impl Renderer {
                 t_start: std::time::Instant::now(),
                 world_time: None,
                 fade: [[1.0; 3], [0.0; 3]],
+                display_gamma: crate::light::DEFAULT_DISPLAY_GAMMA,
                 debug_bits: 0,
                 soft_alpha: !std::env::var("BOTS_N1_SOFTALPHA").is_ok_and(|v| v == "0"),
                 dbg_soft: true,
@@ -3033,6 +3036,7 @@ impl Renderer {
                 near: self.near,
                 offset,
                 fade: self.fade,
+                display_gamma: self.display_gamma,
                 bloom: target.bloom,
                 depth_of_field: target.depth_of_field,
             })
