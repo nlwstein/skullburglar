@@ -809,7 +809,10 @@ pub unsafe extern "C" fn n1_create(init: *const N1Init) -> *mut N1Renderer {
         let init = unsafe { init.as_ref() }.ok_or_else(|| anyhow::anyhow!("null init"))?;
         let cooked = cpath(init.cooked_dir).ok_or_else(|| anyhow::anyhow!("cooked_dir"))?;
         let cache = cpath(init.cache_dir).ok_or_else(|| anyhow::anyhow!("cache_dir"))?;
-        let db = Arc::new(AssetDb::open(cooked, cache)?);
+        // In the game's log, so it is in the player's diagnostics file.
+        let db = Arc::new(AssetDb::open_reporting(cooked, cache, |file, reason| {
+            crate::log::n1log!(crate::log::WARN, "n1ffi: damaged game file CookedXenon/{file}: {reason}. Install the game files again.")
+        })?);
         let ctx = VkContext {
             get_instance_proc_addr: init.get_instance_proc_addr,
             instance: init.instance,

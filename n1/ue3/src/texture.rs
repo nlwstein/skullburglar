@@ -89,7 +89,7 @@ impl TfcFile {
 
     /// `len` bytes at `off`; an error past the end of the file.
     fn read(&self, off: usize, len: usize) -> Result<Vec<u8>> {
-        ensure!(off as u64 + len as u64 <= self.len(), "tfc range");
+        ensure!((off as u64).checked_add(len as u64).is_some_and(|end| end <= self.len()), "tfc range");
         match self {
             TfcFile::Whole(v) => Ok(v[off..off + len].to_vec()),
             TfcFile::File(f, _) => {
@@ -211,9 +211,17 @@ pub fn packs_mips(w: usize, h: usize) -> bool {
     std::cmp::min(w.next_power_of_two(), h.next_power_of_two()) <= 16
 }
 
+/// Larger than any texture the disc or the GPU has: a bigger size comes from a damaged file.
+const MAX_SIDE: usize = 8192;
+/// The most bytes one mip may claim (4096 x 4096 RGBA8).
+const MAX_MIP_BYTES: i32 = 64 << 20;
+
 /// `untile` for an image whose top-left block sits at block `origin` inside its tile (a packed mip tail's first mip).
 pub fn untile_at(fmt: Fmt, src: &[u8], w: usize, h: usize, origin: (usize, usize)) -> Option<Vec<u8>> {
     let (bw, bh, bpb, ax, ay) = fmt.info();
+    if w > MAX_SIDE || h > MAX_SIDE {
+        return None;
+    }
     let aw = w.div_ceil(ax) * ax;
     let ah = h.div_ceil(ay) * ay;
     let tbw = aw / bw;
@@ -310,6 +318,7 @@ pub fn read_texture(pkg: &Package, idx: i32, tfc: &TfcCache) -> Result<Texture> 
         let count = r.i32()?;
         let size = r.i32()?;
         let off = r.i32()?;
+        ensure!(count <= MAX_MIP_BYTES, "mip of {count} bytes");
         let mut data: Option<Vec<u8>> = None;
         if flags & 0x20 == 0 && count > 0 {
             if flags & 0x01 != 0 {
