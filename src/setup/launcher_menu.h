@@ -139,6 +139,7 @@ struct LauncherStatus {
 
   // Settings file, data and logs
   std::string config_path;
+  std::string config_warning;  // bots.toml didn't parse (config_recover.h): shown on About & logs, with a card
   std::string portable_note;  // portable mode: where everything is kept
   std::string log_folder;
   std::string diagnostics_note;  // after Save a diagnostics file: where it went, or what failed
@@ -255,7 +256,7 @@ class LauncherMenu {
   void OpenAnalytics();             // the page that shows ANALYTICS.md, from the current page
   void DrawHelp(const ImVec2& min, const ImVec2& max);
   void DrawBackground(ImDrawList* dl, const ImVec2& size, bool page);
-  void DrawStatusCards(const std::vector<Setting>& settings, const LauncherStatus& st, ImVec2 pos, float width,
+  float DrawStatusCards(const std::vector<Setting>& settings, const LauncherStatus& st, ImVec2 pos, float width,
                        float max_y);
   void DrawFooter(const LauncherStatus& st, Intent& in, float top);
   void DrawConfirm(const LauncherStatus& st, Intent& in);  // Reset to defaults, or Move the saves

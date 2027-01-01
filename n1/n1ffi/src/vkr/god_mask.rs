@@ -148,14 +148,6 @@ impl Coverage {
     }
 }
 
-fn cull_mode(two_sided: bool) -> vk::CullModeFlags {
-    if two_sided { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK }
-}
-
-fn front_face(mirrored: bool) -> vk::FrontFace {
-    if mirrored { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE }
-}
-
 /// Group key of a position-only mask draw: draws with equal keys become one instanced draw.
 fn batch_key(d: &Draw) -> (bool, bool, bool, u32, u32, u32) {
     (d.key.skin, d.key.two_sided, d.key.mirrored, d.mesh, d.first_index, d.index_count)

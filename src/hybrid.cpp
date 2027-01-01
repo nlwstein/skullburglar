@@ -245,7 +245,7 @@ int g_ab_seconds = 0;
 // B-240: between the projection and the view-projection, FLinearColor BackgroundColor +0xD0, OverlayColor +0xE0 and
 // ColorScale +0xF0 (dumps at 83650's fade-in: OverlayColor (0, 0, 0, 0.6558), ColorScale (1, 1, 1, 1), and the port's
 // composite multiplier c5.rgb = 0.3442 = 1 - 0.6558; after the fade, OverlayColor.a = 0).
-constexpr uint32_t kFamilyTime = 0x1C, kFamilyDeltaTime = 0x20;
+constexpr uint32_t kFamilyTime = 0x1C, kFamilyDeltaTime = 0x20, kFamilyRealTime = 0x24;
 constexpr uint32_t kOverlayColor = 0xE0, kColorScale = 0xF0;
 constexpr uint32_t kViewRect = 0x24, kViewMatrix = 0x50, kProjMatrix = 0x90, kViewProjMatrix = 0x110,
                    kInvViewProjMatrix = 0x190, kViewOrigin = 0x1D0;
@@ -339,6 +339,11 @@ bool ReadCamera(uint8_t* base, uint32_t family, uint32_t view, HybridCamera& cam
       cam.fade_scale[i] = unit(F32(base, view + kColorScale + 4 * i), 1) * (1 - a);
       cam.fade_overlay[i] = unit(F32(base, view + kOverlayColor + 4 * i), 0) * a;
     }
+  }
+  {  // B-446: the game's Brightness option is UE3's UClient::DisplayGamma (GEngine->Client, +0x2D4 and +0x44)
+    const uint32_t engine = U32(base, 0x8380D380);
+    const uint32_t client = Readable(engine) ? U32(base, engine + 0x2D4) : 0;
+    if (Readable(client)) cam.display_gamma = F32(base, client + 0x44);
   }
   static bool checked = false;  // once: our product and inverse agree with the stored ones
   if (!checked) {
@@ -640,10 +645,15 @@ extern "C" void sub_82BB3230(PPCContext& __restrict ctx, uint8_t* base) {
         if (ReadCamera(base, family, view, cam)) {
           cam.seq = seq;
           cam.time = F32(base, family + kFamilyTime);
-          if (g_state.fill.load(std::memory_order_relaxed) == 4)
+          cam.real_time = F32(base, family + kFamilyRealTime);
+          cam.view_state = U32(base, view + 4);
+          cam.scene = scene;
+          if (g_state.fill.load(std::memory_order_relaxed) == 4) {
             bots::scenefeed::UpdateGodRays(base, cam, F32(base, family + kFamilyDeltaTime));
-          else
+            bots::scenefeed::ReadMotionBlur(base, cam);
+          } else {
             cam.god_exposure = 0;
+          }
           // Split-screen: one family, one FSceneView per local player. The first is `cam`; give the others their own
           // camera so the renderer can draw each into its half (before this, only the first view was ever drawn and the
           // second half stayed empty once n1 took over from the game's own renderer). BOTS_N1_VIEWS=0: first view only.
@@ -656,6 +666,11 @@ extern "C" void sub_82BB3230(PPCContext& __restrict ctx, uint8_t* base) {
               if (!Readable(v) || !ReadCamera(base, family, v, extra)) break;
               extra.seq = seq;
               extra.time = cam.time;
+              extra.real_time = cam.real_time;
+              extra.view_state = U32(base, v + 4);
+              extra.scene = scene;
+              extra.motion_blur = cam.motion_blur;
+              extra.motion_stretch = cam.motion_stretch;
               extra.god_exposure = 0;  // the god-ray state follows player 1's effect only
               extra.views = 1;
               cam.views = i + 1;

@@ -114,6 +114,7 @@ linux)
   done
   # bots has RUNPATH $ORIGIN: every library it needs from the build has to be next to it.
   if LD_LIBRARY_PATH= ldd "$DIST/bots" | grep "not found"; then exit 1; fi
+  python3 tools/ci/check_unwind_tables.py "$DIST"/bots "$DIST"/*.so
   ;;
 windows)
   cp "$B/bots.exe" "$B"/rexgpu-native*.dll "$DIST/"

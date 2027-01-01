@@ -6,6 +6,9 @@ edition = "2024"
 [dependencies]
 matdef = { path = "../matdef" }
 anyhow = "1"
-lzokay-native = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+# Compresses test data, and the decoder in src/lzo.rs is compared with it.
+lzokay-native = "0.1"

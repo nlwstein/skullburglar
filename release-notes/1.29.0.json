@@ -1,0 +1,8 @@
+[
+ "Motion blur has three settings now: Off, Classic (the original game's blur) and Enhanced (New renderer only). Thanks to boma for building it!",
+ "Motion blur is now off by default, on both renderers. If you play on the Pre-1.0 renderer and want the original blur back, set Motion blur to Classic.",
+ "The in-game Brightness setting works on the New renderer.",
+ "A damaged game file no longer crashes the game at start, and the log names the file.",
+ "A damaged settings file (bots.toml) no longer stops the game from starting. The launcher tells you about it.",
+ "Linux: if the graphics can't start, the game shows why instead of staying on the shader screen."
+]

@@ -3,7 +3,9 @@
 #include "settings.h"
 
 #include "../renderer_choice.h"
+#include "config_recover.h"
 #include "god_rays_choice.h"
+#include "../motion_blur.h"
 #include "settings_logic.h"
 #include "update_check.h"
 
@@ -100,6 +102,7 @@ std::vector<std::pair<std::string, std::string>>& AppDefaultValues() {
 std::string Normalize(const Setting& s, const rex::cvar::FlagEntry* info, std::string text) {
   if (s.cvar == "renderer" && text != "pre1") return "new";
   if (s.cvar == "god_rays") return GodRaysOn(text) ? "on" : "off";
+  if (s.cvar == "motion_blur") return MotionBlurName(ParseMotionBlur(text));
   if (info && info->type == rex::cvar::FlagType::Double) {
     for (const auto& choice : s.choices) {
       if (SameValue(choice.value, text)) return choice.value;
@@ -154,13 +157,15 @@ toml::table ParseToml(const fs::path& config_path) {
   return toml::parse(in, bots::PathUtf8(config_path));
 }
 
+// The table to change and write back. A file damaged since the game started is moved aside first (B-409), so writing
+// never replaces what the player typed.
 toml::table ReadConfig(const fs::path& config_path) {
   std::error_code ec;
   if (fs::exists(config_path, ec)) {
     try {
       return ParseToml(config_path);
     } catch (const toml::parse_error& err) {
-      REXLOG_WARN("setup: {} unreadable ({}), rewriting it", bots::PathUtf8(config_path), err.what());
+      KeepBadConfig(config_path, err.source().begin.line, std::string(err.description()));
     }
   }
   return {};

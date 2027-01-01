@@ -1,3 +1,4 @@
+pub mod lzo;
 pub mod package;
 pub mod props;
 pub mod mesh;

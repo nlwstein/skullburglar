@@ -1,7 +1,7 @@
 //! UE3 tagged properties (v538): Name, Type, Size, ArrayIndex, [StructName | BoolValue(i32)], value.
 
 use crate::package::{Package, Reader};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 #[derive(Debug, Clone)]
 pub struct Prop<'a> {
@@ -98,8 +98,8 @@ pub fn read_props<'a>(pkg: &Package, r: &mut Reader<'a>) -> Result<Props<'a>> {
 pub const RF_HAS_STACK: u64 = 0x0200_0000_0000_0000;
 
 pub fn object_props<'a>(pkg: &'a Package, idx: i32) -> Result<(Props<'a>, Reader<'a>)> {
+    let flags = pkg.export(idx).with_context(|| format!("no export {idx}"))?.flags;
     let data: &'a [u8] = pkg.export_data(idx);
-    let flags = pkg.exports[idx as usize - 1].flags;
     let mut base = 0usize;
     if flags & RF_HAS_STACK != 0 {
         // FStateFrame: Node, StateNode, ProbeMask(u64), LatentAction(i32), StateStack(TArray), [Offset if Node]

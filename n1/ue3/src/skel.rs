@@ -112,7 +112,8 @@ pub fn read_skeletal_mesh(pkg: &Package, idx: i32) -> Result<SkeletalMesh> {
         let num_children = r.i32()?;
         let parent = r.i32()?;
         let _unk = r.i32()?; // ArVer >= 515: 4 bytes, usually 0xFFFFFFFF (bone colour?)
-        ensure!(parent >= 0 && parent < nb, "bone {name}: bad parent {parent}");
+        // Parents come first (`ref_bases` relies on it); the root's own parent is itself.
+        ensure!(parent >= 0 && (parent as usize) < m.bones.len().max(1), "bone {name}: bad parent {parent}");
         m.bones.push(Bone { name, flags, rot, pos, num_children, parent });
     }
     m.skeletal_depth = r.i32()?;
@@ -187,6 +188,11 @@ fn read_lod(r: &mut Reader, abs: usize, nbones: usize) -> Result<SkelLod> {
             bone_w,
         });
     }
+    let n = lod.verts.len() as u64;
+    ensure!(lod.chunks.iter().all(|c| c.first_vertex as u64 + c.num_rigid as u64 + c.num_soft as u64 <= n), "chunk past the {n} vertices");
+    ensure!(lod.indices.iter().all(|&i| (i as u64) < n), "index past the {n} vertices");
+    let tris = lod.indices.len() as u64;
+    ensure!(lod.sections.iter().all(|s| s.first_index as u64 + s.num_tris as u64 * 3 <= tris), "section past the {tris} indices");
     Ok(lod)
 }
 
