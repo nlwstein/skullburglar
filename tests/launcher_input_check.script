@@ -1,0 +1,16 @@
+# Input parity for "Check the game files": run with --state check-idle. The row starts the check, Cancel takes its place
+# (same row, so the focus stays on it), and the result shows under the row. The second row of the installed page.
+page:files
+# Keyboard
+key:Down
+key:Enter
+expect-action:check-files
+shot:running
+key:Enter
+expect-action:cancel-check
+shot:cancelled
+# Controller
+pad:A
+expect-action:check-files
+pad:A
+expect-action:cancel-check

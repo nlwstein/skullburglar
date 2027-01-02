@@ -67,6 +67,7 @@
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
+#include "disc_error.h"
 #include "hybrid_state.h"
 #include "renderer_choice.h"
 #include "counterkill_port.h"
@@ -1012,10 +1013,12 @@ void NotePackageOpen(PPCContext& ctx, uint8_t* base) {
   std::memcpy(&len, Raw(base, name), 2);
   len = __builtin_bswap16(len);
   const uint32_t buf = U32(base, name + 4);
-  if (len <= 4 || len >= 260 || !buf || !Readable(buf & ~3u)) return;
+  if (len == 0 || len >= 260 || !buf || !Readable(buf & ~3u)) return;
   std::string_view path(reinterpret_cast<const char*>(Raw(base, buf)), len);
+  bots::disc_error::NoteOpen(path);  // for the log, should a read fail (B-457)
   auto lower = [](char c) { return char(std::tolower(uint8_t(c))); };
-  if (path[len - 4] != '.' || lower(path[len - 3]) != 'x' || lower(path[len - 2]) != 'x' || lower(path[len - 1]) != 'x')
+  if (len <= 4 || path[len - 4] != '.' || lower(path[len - 3]) != 'x' || lower(path[len - 2]) != 'x' ||
+      lower(path[len - 1]) != 'x')
     return;
   const size_t slash = path.find_last_of("\\/");
   std::string stem(path.substr(slash == std::string_view::npos ? 0 : slash + 1));

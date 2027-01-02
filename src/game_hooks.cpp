@@ -6,6 +6,7 @@
 // sites pass a constant (C1Character/C1VehicleBase/C1GunTurret: IsCheatActive(2)), so the cheat id
 // is peeked from the bytecode before the original runs: EX_IntZero 0x25, EX_IntOne 0x26,
 // EX_IntConstByte 0x2C <byte>.
+#include "disc_error.h"
 #include "lan_gather.h"
 #include "lan_search_dialog.h"
 #include "menu_notice.h"
@@ -4264,7 +4265,10 @@ extern "C" void sub_8254E678(PPCContext& __restrict ctx, uint8_t* base) {  // SH
 extern "C" void sub_8332C1D0(PPCContext& __restrict ctx, uint8_t* base) {  // "Disc Read Error" (XamShowDirtyDiscErrorUI)
   if (DiscChkLog())
     REXLOG_INFO("discchk: XamShowDirtyDiscErrorUI via lr {:08X} (in check obj {:08X})", uint32_t(ctx.lr), t_disc_obj);
-  __imp__sub_8332C1D0(ctx, base);
+  // Our own message instead of the system screen (disc_error.h, B-457), then exit, as that screen did.
+  if (auto* kernel = rex::system::kernel_state()) kernel->BroadcastNotification(0x9, true);  // XN_SYS_UI
+  if (bots::disc_error::ShowAndWait()) bots::disc_error::Quit();
+  __imp__sub_8332C1D0(ctx, base);  // no window: the SDK logs it and exits
 }
 extern "C" void __imp__sub_82BE76B0(PPCContext& __restrict ctx, uint8_t* base);
 

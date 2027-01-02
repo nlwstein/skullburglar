@@ -371,8 +371,12 @@ LauncherAction LauncherMenu::Draw(std::vector<Setting>& settings, const Launcher
   action_ = LauncherAction::kNone;
   report_.Reset();
   // An install that just finished (not cancelled, not failed): Back lands on Play, the obvious next step.
-  if (was_extracting_ && !st.extracting && st.installed && st.install_error.empty()) main_focus_ = kMainPlay;
+  if (was_extracting_ && !st.extracting && st.installed && st.install_error.empty() && st.check_state != CheckState::kBad &&
+      !st.held)
+    main_focus_ = kMainPlay;
   was_extracting_ = st.extracting;
+  if (st.held && !was_held_) focus_[int(LauncherPage::kGameFiles)] = 0;  // on "Don't install"
+  was_held_ = st.held;
   // The copy offer opens with focus on its first usable button.
   if (st.offer_open && !offer_open_) confirm_focus_ = st.offer_enough ? 0 : 1;
   offer_open_ = st.offer_open;
@@ -660,7 +664,11 @@ float LauncherMenu::DrawStatusCards(const std::vector<Setting>& settings, const 
     std::string text = st.installed ? (st.shared_note.empty() ? "Installed" : "Installed: using the shared game folder")
                        : st.can_copy_from_shared ? "Not installed: copy it or use a disc image"
                                                  : "Not installed: choose your disc image";
-    cards.push_back({"GAME FILES", text, st.installed ? color::kGood : color::kWarn, LauncherPage::kGameFiles});
+    ImU32 dot = st.installed ? color::kGood : color::kWarn;
+    if (st.held) text = "Not installed: damaged files, see Game files", dot = color::kWarn;
+    else if (st.installed && st.checking) text = "Checking...", dot = color::kGold;
+    else if (st.installed && st.check_state == CheckState::kBad) text = "Damaged or missing files: see Game files", dot = color::kWarn;
+    cards.push_back({"GAME FILES", text, dot, LauncherPage::kGameFiles});
   }
   {
     Card c{"UPDATES", "", color::kTextFaint, LauncherPage::kUpdates};
@@ -1361,6 +1369,20 @@ void LauncherMenu::IsoPathRow(const LauncherStatus& st, Intent& in, float width)
 }
 
 void LauncherMenu::DrawGameFilesRows(const LauncherStatus& st, Intent& in, float width) {
+  if (st.held) {
+    Note(st.held_headline, color::kBad, width, FontRole::kLabel);
+    Note(st.held_advice, color::kText, width);
+    if (st.installed) Note("The game files you had installed are unchanged.", color::kText, width);
+    for (const auto& name : st.held_names) Note(name, color::kTextDim, width, FontRole::kSmall);
+    if (ActionRow("##discard_held", "Don't install", "", "Removes the copied files. Nothing else changes.", in, width))
+      action_ = LauncherAction::kDiscardHeld;
+    if (ActionRow("##install_anyway", "Install anyway", "",
+                  "Only if you changed the game files on purpose, such as with a mod. Damaged files can crash the game "
+                  "or stop a level.",
+                  in, width))
+      action_ = LauncherAction::kInstallAnyway;
+    return;
+  }
   if (st.installed && !st.show_reinstall) {
     Note("Installed in " + st.game_dir, color::kText, width);
     if (!st.portable_game_note.empty()) Note(st.portable_game_note, color::kTextDim, width, FontRole::kSmall);
@@ -1370,8 +1392,9 @@ void LauncherMenu::DrawGameFilesRows(const LauncherStatus& st, Intent& in, float
            color::kWarn, width);
     if (ActionRow("##reinstall", "Reinstall from a disc image", "",
                   "Copies the game files again from your disc image, replacing the ones installed.", in, width,
-                  !st.extracting))
+                  !st.extracting && !st.checking))
       action_ = LauncherAction::kShowReinstall;
+    DrawGameCheckRows(st, in, width);
   } else {
     if (!st.installed) {
       Note("This port runs on files from your own copy of the game. Choose a disc image (.iso) of the Xbox 360 disc. "
@@ -1432,15 +1455,38 @@ void LauncherMenu::DrawGameFilesRows(const LauncherStatus& st, Intent& in, float
       if (ActionRow("##folder", "Choose another folder...", "",
                     "Put the game files on another drive or in another folder. The choice is saved once that folder "
                     "holds the game.",
-                    in, width, !st.extracting))
+                    in, width, !st.extracting && !st.checking))
         action_ = LauncherAction::kChooseFolder;
       if (st.can_use_default &&
           ActionRow("##default_folder", "Use the default folder", "", "Back to the folder Skullburglar picks by itself.",
-                    in, width, !st.extracting))
+                    in, width, !st.extracting && !st.checking))
         action_ = LauncherAction::kUseDefaultFolder;
     }
     if (!st.folder_error.empty()) Note(st.folder_error, color::kBad, width);
   }
+}
+
+// "Check the game files" (game_check.h): the row, the progress with Cancel in its place, and the last result.
+void LauncherMenu::DrawGameCheckRows(const LauncherStatus& st, Intent& in, float width) {
+  if (st.checking) {
+    if (ActionRow("##cancel_check", "Cancel the check", "", "Stops the check. Nothing is changed.", in, width))
+      action_ = LauncherAction::kCancelCheck;
+    ProgressRow(st.check_fraction, st.check_progress, width);
+    Note(st.check_file, color::kTextDim, width, FontRole::kSmall);
+    return;
+  }
+  if (ActionRow("##check_files", "Check the game files", "",
+                "Reads every game file and compares it with the supported disc, to find damaged or missing ones. "
+                "Nothing is changed. Takes a few seconds on a fast drive, a minute or two from an SD card.",
+                in, width))
+    action_ = LauncherAction::kCheckFiles;
+  if (st.check_state == CheckState::kNone) return;
+  const ImU32 col = st.check_state == CheckState::kGood  ? color::kGood
+                    : st.check_state == CheckState::kBad ? color::kBad
+                                                         : color::kWarn;
+  Note(st.check_headline, col, width, FontRole::kLabel);
+  if (!st.check_advice.empty()) Note(st.check_advice, color::kText, width);
+  for (const auto& name : st.check_names) Note(name, color::kTextDim, width, FontRole::kSmall);
 }
 
 // One achievement: a mark (filled gold ring with a tick once unlocked), its name and what it takes, the gamerscore and the

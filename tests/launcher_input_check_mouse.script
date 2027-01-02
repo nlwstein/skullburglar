@@ -1,0 +1,6 @@
+# The mouse starts and cancels "Check the game files": run with --state check-idle --sizes 1920x1080.
+page:files
+click:0.3,0.34
+expect-action:check-files
+click:0.3,0.34
+expect-action:cancel-check

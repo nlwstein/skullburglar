@@ -5,7 +5,8 @@
 //
 //   launcher_preview [--out DIR] [--sizes LIST] [--script STEPS|@FILE] [--state NAME] [--check] [--fonts DIR]
 //
-// --state picks what the launcher knows: installed (default), first-run, installing, update, updating, locked
+// --state picks what the launcher knows: installed (default), check-idle / check-running / check-good / check-bad /
+// check-unknown / install-held (the Game files check), first-run, installing, update, updating, locked
 // (a setting set by a launch option), kbm-off, split-auto-on, split-auto-off, two-window (an old bots.toml with coop on), two-window-off (coop off, pads chosen: rows shown), peers (Join by address and a name set), firewall-vpn (allowed, but another network is Public), bad-config, bad-config-saves (B-409: the settings file had a mistake). --check exits 1 if any shot's layout check saw text cut off, prompts
 // left out or the focused row out of view, or an expect: step failed. The values are the settings' built-in defaults
 // (a copy of the cvar definitions; the game reads the real ones).
@@ -24,6 +25,7 @@
 #include "setup/achievement_popup.h"
 #include "setup/analytics_text.h"
 #include "setup/config_recover.h"
+#include "setup/game_check.h"
 #include "setup/launcher_menu.h"
 #include "setup/launcher_shot.h"
 #include "setup/local_addrs.h"
@@ -249,6 +251,33 @@ int main(int argc, char** argv) {
     st.extract_file = "File 311 of 737: C1Game/CookedXenon/Chapter_03.xxx";
     std::snprintf(iso, sizeof(iso), "D:\\Games\\Blood on the Sand.iso");
   }
+  // Game files: the check of the installed files ("check" can be run and cancelled by a script).
+  if (state.rfind("check-", 0) == 0 || state == "install-held") {
+    if (state == "check-running") {
+      st.checking = true, st.check_fraction = 0.42f, st.check_progress = "2.9 / 6.8 GB";
+      st.check_file = "C1Game/CookedXenon/Chapter_03.xxx";
+    } else if (state == "check-good") {
+      st.check_state = CheckState::kGood, st.check_headline = "All 736 game files are good.";
+    } else if (state == "check-bad" || state == "check-bad-install") {
+      CheckReport r;
+      r.verdict = CheckVerdict::kBad;
+      r.damaged = {"C1Game/CookedXenon/Driving01_GAMEAmbush02.xxx", "C1Game/CookedXenon/Startup.xxx"};
+      r.missing = {"C1Game/Movies/Intro_Cinematic.bik"};
+      st.check_state = CheckState::kBad, st.check_headline = CheckHeadline(r);
+      st.check_advice = CheckAdvice(r, state == "check-bad-install"), st.check_names = CheckNames(r, 8);
+    } else if (state == "install-held") {
+      CheckReport r;
+      r.verdict = CheckVerdict::kBad;
+      r.damaged = {"C1Game/CookedXenon/Driving01_GAMEAmbush02.xxx"};
+      st.held = true, st.held_headline = "Not installed: " + CheckHeadline(r);
+      st.held_advice = "The disc image is damaged. Make a new image from your disc, then install from it.";
+      st.held_names = CheckNames(r, 8);
+    } else if (state == "check-unknown") {
+      CheckReport r;
+      r.verdict = CheckVerdict::kUnknownVersion;
+      st.check_state = CheckState::kNote, st.check_headline = CheckHeadline(r);
+    }
+  }
   if (state == "install-failed") {  // the red error, for contrast with "Cancelled."
     st.install_error = "Not an Xbox 360 disc image (no XDVDFS filesystem found). Use a full ISO dump of the game disc.";
     std::snprintf(iso, sizeof(iso), "D:\\Games\\notes.txt");
@@ -347,6 +376,14 @@ int main(int argc, char** argv) {
     }
     if (a == LauncherAction::kCancelInstall) {  // the dialog's own result for a cancel
       st.extracting = false, st.install_error = "Cancelled.", st.install_error_is_info = true;
+    }
+    if (a == LauncherAction::kDiscardHeld || a == LauncherAction::kInstallAnyway) st.held = false;
+    if (a == LauncherAction::kCheckFiles) {
+      st.checking = true, st.check_fraction = 0.42f, st.check_progress = "2.9 / 6.8 GB";
+      st.check_file = "C1Game/CookedXenon/Chapter_03.xxx", st.check_state = CheckState::kNone;
+    }
+    if (a == LauncherAction::kCancelCheck) {
+      st.checking = false, st.check_state = CheckState::kNote, st.check_headline = "Check cancelled.";
     }
     if (a == LauncherAction::kResetAll) {
       for (auto& s : settings)

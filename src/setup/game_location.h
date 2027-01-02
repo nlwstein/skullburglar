@@ -25,6 +25,7 @@
 #include <functional>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include "../path_utf8.h"
 #include "game_swap.h"
@@ -192,7 +193,7 @@ namespace detail {
 
 // Copies one file in 4 MB pieces so progress and Cancel stay live on a multi-gigabyte file.
 inline bool CopyFileChunked(const std::filesystem::path& from, const std::filesystem::path& to,
-                            ExtractProgress& progress, std::string& error) {
+                            ExtractProgress& progress, FileFact& fact, std::string& error) {
   std::FILE* in = bots::OpenFile(from, "rb");
   if (!in) {
     error = "Can't read " + bots::PlainPathUtf8(from) + ".";
@@ -206,6 +207,8 @@ inline bool CopyFileChunked(const std::filesystem::path& from, const std::filesy
   }
   std::string buffer(4 << 20, '\0');
   bool ok = true;
+  FileHasher hash;
+  uint64_t size = 0;
   while (ok) {
     if (progress.cancel.load()) {
       ok = false;
@@ -224,12 +227,19 @@ inline bool CopyFileChunked(const std::filesystem::path& from, const std::filesy
       ok = false;
       break;
     }
+    hash.Update(buffer.data(), n);
+    size += n;
     progress.bytes_done += n;
   }
   std::fclose(in);
   if (std::fclose(out) != 0 && ok) {
     error = "Write failed for " + bots::PlainPathUtf8(to) + " (disk full?)";
     ok = false;
+  }
+  if (ok) {
+    fact.size = size;
+    fact.hash = hash.Final();
+    fact.hashed = true;
   }
   return ok;
 }
@@ -268,7 +278,7 @@ inline std::string VerifyCopyMatches(const std::filesystem::path& src, const std
 // only read. Blocking; run it on a worker thread; cancel through progress.cancel.
 inline ExtractResult CopyGameFiles(const std::filesystem::path& src, const std::filesystem::path& dest,
                                    ExtractProgress& progress, const IsGameDirFn& is_game, const VerifyFn& verify,
-                                   const std::function<void()>& after_file = {}) {
+                                   const std::function<void()>& after_file = {}, const JudgeFn& judge = {}) {
   namespace fs = std::filesystem;
   ExtractResult result;
   std::error_code ec;
@@ -313,7 +323,8 @@ inline ExtractResult CopyGameFiles(const std::filesystem::path& src, const std::
     if (!it->is_regular_file(e)) continue;
     progress.SetCurrent(bots::PathUtf8(rel));
     std::string error;
-    if (!detail::CopyFileChunked(it->path(), partial / rel, progress, error)) return fail(error);
+    if (!detail::CopyFileChunked(it->path(), partial / rel, progress, progress.facts[CheckKey(bots::PathUtf8(rel))], error))
+      return fail(error);
     ++progress.files_done;
     if (after_file) after_file();  // tests press Cancel here
   }
@@ -323,6 +334,21 @@ inline ExtractResult CopyGameFiles(const std::filesystem::path& src, const std::
   if (!is_game(partial)) return fail("The copy doesn't hold the game's files (default.xex or C1Game is missing).");
   if (verify) {
     if (std::string why = verify(partial); !why.empty()) return fail(std::move(why));
+  }
+  if (std::FILE* f = bots::OpenFile(partial / "default.xex", "rb")) {  // which disc, for the check of what was copied
+    std::vector<uint8_t> head(0x10000);
+    head.resize(std::fread(head.data(), 1, head.size(), f));
+    std::fclose(f);
+    progress.xex = ReadXexIdentity(head.data(), head.size());
+  }
+  if (progress.read_back) {
+    const std::string why = ReadBackError(partial, progress);
+    if (progress.cancel.load()) return fail({});
+    if (!why.empty()) return fail(why);
+  }
+  if (judge && !judge(progress.facts, progress.xex)) {
+    result.held = true;
+    return result;
   }
   if (!SwapInGameFiles(partial, dest, result.error)) {
     fs::remove_all(partial, ec);

@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["xxhash>=3"]
+# ///
+"""Makes src/setup/game_manifest.h: the sizes and XXH64 hashes of the supported disc's files, which the launcher's
+"Check the game files" compares an install with (src/setup/game_check.h). Only relative file names, sizes and hashes
+are written, never game data.
+
+    uv run tools/game_manifest.py <disc image .iso, or a folder of extracted game files>
+    uv run tools/game_manifest.py <disc image> --compare <folder>   # does the folder match the image?
+    uv run tools/game_manifest.py <disc image or folder> --check    # is the committed list still what it makes?
+
+The disc image is the better source: it is read directly, without extracting. A folder source must be one extracted
+from a disc image and known to be good. default.xex must match default.xex.sha1 either way.
+"""
+import argparse
+import hashlib
+import mmap
+import struct
+import sys
+from pathlib import Path
+
+import xxhash
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "src/setup/game_manifest.h"
+SECTOR = 2048
+# Where the game partition starts: a trimmed image, XGD2, XGD3, XGD1 (as the SDK's disc image reader tries them).
+PARTITIONS = (0, 0x0FD90000, 0x02080000, 0x18300000)
+MAGIC = b"MICROSOFT*XBOX*MEDIA"
+SKIP_DIRS = {"$systemupdate"}  # the console's system update: on the disc, never read by the game
+CHUNK = 4 << 20
+
+
+def iso_files(path):
+    """Yields (relative path, size, read-chunks) for every file of an XDVDFS disc image."""
+    with open(path, "rb") as f:
+        data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    for base in PARTITIONS:
+        at = base + 32 * SECTOR
+        if data[at : at + len(MAGIC)] == MAGIC:
+            break
+    else:
+        sys.exit("not an Xbox 360 disc image (no XDVDFS volume found)")
+    root_sector, root_size = struct.unpack_from("<II", data, at + 0x14)
+
+    def walk(sector, size, prefix):
+        start = base + sector * SECTOR
+        todo, seen = [0], set()
+        while todo:
+            off = todo.pop()
+            if off in seen or off + 14 > size:
+                continue
+            seen.add(off)
+            left, right, first, length, attr, name_len = struct.unpack_from("<HHIIBB", data, start + off)
+            if left == 0xFFFF:  # padding
+                continue
+            name = data[start + off + 14 : start + off + 14 + name_len].decode("latin-1")
+            for child in (left, right):
+                if child:
+                    todo.append(child * 4)
+            if attr & 0x10:
+                if length:
+                    yield from walk(first, length, prefix + name + "/")
+                continue
+            begin = base + first * SECTOR
+            if begin + length > len(data):
+                sys.exit(f"the disc image is truncated ({prefix + name})")
+            yield prefix + name, length, lambda b=begin, n=length: (data[p : min(p + CHUNK, b + n)] for p in range(b, b + n, CHUNK))
+
+    yield from walk(root_sector, root_size, "")
+
+
+def folder_files(path):
+    for p in sorted(Path(path).rglob("*")):
+        if not p.is_file() or p.name in (".DS_Store", "Thumbs.db", "desktop.ini"):
+            continue
+
+        def chunks(p=p):
+            with open(p, "rb") as f:
+                while block := f.read(CHUNK):
+                    yield block
+
+        yield p.relative_to(path).as_posix(), p.stat().st_size, chunks
+
+
+def scan(source):
+    """{lower-case path: (path, size, xxh64)}, and default.xex's first 64 KiB and SHA-1."""
+    files, head, sha1 = {}, b"", None
+    source = Path(source)
+    for name, size, chunks in folder_files(source) if source.is_dir() else iso_files(source):
+        if name.split("/")[0].lower() in SKIP_DIRS:
+            continue
+        h = xxhash.xxh64()
+        xex = name.lower() == "default.xex"
+        s = hashlib.sha1() if xex else None
+        for block in chunks():
+            h.update(block)
+            if xex:
+                s.update(block)
+                if len(head) < 0x10000:
+                    head += bytes(block[: 0x10000 - len(head)])
+        if xex:
+            sha1 = s.hexdigest()
+        files[name.lower()] = (name, size, h.intdigest())
+    return files, head, sha1
+
+
+def xex_identity(head):
+    """(media id, version, base version, title id) from a XEX2 header's execution info."""
+    if head[:4] != b"XEX2":
+        sys.exit("default.xex isn't a XEX2 file")
+    for i in range(struct.unpack_from(">I", head, 0x14)[0]):
+        key, value = struct.unpack_from(">II", head, 0x18 + i * 8)
+        if key == 0x00040006:
+            return struct.unpack_from(">IIII", head, value)
+    sys.exit("default.xex has no execution info")
+
+
+def render(files, head):
+    media, version, base_version, title = xex_identity(head)
+    rows = sorted(files.values(), key=lambda r: r[0].lower())
+    total = sum(r[1] for r in rows)
+    lines = [
+        "// Generated by tools/game_manifest.py from the supported disc. Do not edit.",
+        f"// {len(rows)} files, {total} bytes: relative names, sizes and XXH64 hashes only, never game data.",
+        "#pragma once",
+        "",
+        '#include "game_check.h"',
+        "",
+        "namespace bots::setup {",
+        "",
+        "inline constexpr GameFile kGameFiles[] = {",
+        *[f'    {{"{name}", {size}u, 0x{digest:016x}ull}},' for name, size, digest in rows],
+        "};",
+        "",
+        "// The supported disc's default.xex execution info: media id, version, base version, title id.",
+        f"inline constexpr XexIdentity kDiscXex = {{0x{media:08X}u, 0x{version:08X}u, 0x{base_version:08X}u, 0x{title:08X}u}};",
+        "",
+        "inline constexpr GameManifest kGameManifest = {kGameFiles, sizeof(kGameFiles) / sizeof(kGameFiles[0]), kDiscXex};",
+        "",
+        "}  // namespace bots::setup",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("source")
+    ap.add_argument("--compare", metavar="FOLDER", help="compare a folder with the source instead of writing")
+    ap.add_argument("--check", action="store_true", help="fail if the committed list differs")
+    args = ap.parse_args()
+    files, head, sha1 = scan(args.source)
+    want = (ROOT / "default.xex.sha1").read_text().split()[0]
+    if sha1 != want:
+        sys.exit(f"default.xex is {sha1}, not the supported one ({want})")
+    if args.compare:
+        other, _, _ = scan(args.compare)
+        missing = sorted(set(files) - set(other))
+        extra = sorted(set(other) - set(files))
+        differ = sorted(k for k in set(files) & set(other) if files[k][1:] != other[k][1:])
+        case = sorted(k for k in set(files) & set(other) if files[k][0] != other[k][0])
+        print(f"source: {len(files)} files; folder: {len(other)} files")
+        for label, names in (("missing", missing), ("extra", extra), ("different", differ), ("name case differs", case)):
+            print(f"{label}: {len(names)}" + "".join(f"\n  {n}" for n in names[:30]))
+        sys.exit(1 if missing or differ else 0)
+    text = render(files, head)
+    if args.check:
+        if OUT.read_text() != text:
+            sys.exit(f"{OUT.relative_to(ROOT)} is not what this source makes")
+        print("up to date")
+        return
+    OUT.write_text(text)
+    print(f"wrote {OUT.relative_to(ROOT)}: {len(files)} files")
+
+
+if __name__ == "__main__":
+    main()
