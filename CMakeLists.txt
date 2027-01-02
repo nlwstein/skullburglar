@@ -59,6 +59,7 @@ set(BOTS_SOURCES
     src/hybrid.cpp
     src/instr.cpp
     src/diagnostics.cpp
+    src/disc_error.cpp
     src/vk_layers.cpp
     src/input_summary.cpp
     src/test_range.cpp

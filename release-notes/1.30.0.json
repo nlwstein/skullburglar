@@ -1,0 +1,6 @@
+[
+ "The launcher can check your game files: go to Game Files and choose Check the game files. It names any file that is damaged or missing and tells you how to fix it.",
+ "Installing from a disc image now checks every file. If the image is damaged, the launcher tells you which files are bad before it replaces anything.",
+ "A disc read error in the game now says in plain words that a game file is damaged or can't be read, and how to check.",
+ "Thanks to eagle1899, whose crash reports and file lists led to this!"
+]

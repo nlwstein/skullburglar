@@ -50,6 +50,8 @@
 #include "portable_io.h"
 #include "portable_offer.h"
 #include "file_picker.h"
+#include "game_check_job.h"
+#include "game_swap.h"
 #include "../save_name.h"
 #include "iso_extract.h"
 #include "launcher_menu.h"
@@ -152,7 +154,11 @@ class SetupDialog : public rex::ui::ImGuiDialog {
         game_dir_locked_(game_dir_locked),
         config_path_(std::move(config_path)),
         play_(std::move(play)),
-        quit_(std::move(quit)),
+        // Every way out of the window goes through here: the program may end without destroying the dialog.
+        quit_([this, quit = std::move(quit)] {
+          DropHeld();
+          quit();
+        }),
         settings_(LoadSettings()),
         pad_(std::make_unique<PadNav>()) {
     Instance() = this;
@@ -198,6 +204,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   }
 
   ~SetupDialog() override {
+    DropHeld();  // closing the launcher declines a held install
     FlushSettings();
     if (Instance() == this) Instance() = nullptr;
     firewall_->stop = true;
@@ -212,6 +219,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   void OnDraw(ImGuiIO& io) override {
     if (pad_) pad_->Update(io);
     PollWorker();
+    check_.Poll();
     CopyTestHooks();
     PortableTestHook();
     if (quit_requested_) return;  // the hook's Yes restarted the program: nothing more to draw
@@ -316,12 +324,21 @@ class SetupDialog : public rex::ui::ImGuiDialog {
       const uint64_t done = progress_->bytes_done, total = progress_->bytes_total;
       st.extract_fraction = total ? float(double(done) / double(total)) : 0.0f;
       char text[96];
-      std::snprintf(text, sizeof(text), "%.1f / %.1f GB", done / 1e9, total / 1e9);
+      std::snprintf(text, sizeof(text), "%s%.1f / %.1f GB", progress_->reading_back ? "Reading back: " : "", done / 1e9,
+                    total / 1e9);
       st.extract_progress = text;
       std::snprintf(text, sizeof(text), "File %u of %u: ", progress_->files_done.load(), progress_->files_total.load());
       st.extract_file = text + progress_->Current();
     }
     st.game_dir = bots::PlainPathUtf8(game_dir_);
+    FillCheck(st);
+    if (held_) {
+      st.held = true;
+      st.held_headline = "Not installed: " + CheckHeadline(held_report_);
+      st.held_advice = held_copy_ ? "The shared game files are damaged. Install from a disc image instead."
+                                  : "The disc image is damaged. Make a new image from your disc, then install from it.";
+      st.held_names = CheckNames(held_report_, 8);
+    }
     st.game_dir_locked = game_dir_locked_;
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     st.folder_choice = false;
@@ -459,6 +476,15 @@ class SetupDialog : public rex::ui::ImGuiDialog {
       case LauncherAction::kCancelInstall:
         if (Extracting()) progress_->cancel = true;
         return;
+      case LauncherAction::kInstallAnyway: InstallHeld(); return;
+      case LauncherAction::kDiscardHeld:
+        if (held_) REXLOG_INFO("setup: held install declined; the copied files were removed");
+        DropHeld();
+        return;
+      case LauncherAction::kCheckFiles:
+        if (!Extracting() && installed_) check_.Start(game_dir_);
+        return;
+      case LauncherAction::kCancelCheck: check_.Cancel(); return;
       case LauncherAction::kShowReinstall: show_reinstall_ = true; return;
       case LauncherAction::kHideReinstall: show_reinstall_ = false; return;
       case LauncherAction::kChooseFolder:
@@ -654,7 +680,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   //   until:<key><=|~><value>[:<timeout s>]   wait for a value (default 60 s; a FAIL line on timeout)
   //   expect-live:<key><=|~><value>   PASS/FAIL line; keys: installed extracting error folder-error game-dir iso page
   //       update-checking update-newer update-error update-busy update-finished update-stage update-can-install
-  //       update-note firewall action;  <key>~<text> means "contains"; expect:<cvar>=<value> checks a setting
+  //       update-note checking check (the last check's headline) firewall action;  <key>~<text> means "contains"; expect:<cvar>=<value> checks a setting
   //   exists:<path> absent:<path> size-gt:<path>:<bytes>    file checks, log:<text>, dump (every setting to the log), quit
   // Lines are logged as "setup: live: ..."; BOTS_SETUP_LIVE_QUIT=1 quits at the end.
   struct LiveScript {
@@ -681,6 +707,9 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     if (key == "offer") return b(offer_open_);
     if (key == "portable-offer") return b(portable_offer_open_);
     if (key == "copying") return b(copying_ && Extracting());
+    if (key == "checking") return b(check_.Running());
+    if (key == "held") return held_ ? "Not installed: " + CheckHeadline(held_report_) : "";
+    if (key == "check") return check_.report() ? CheckHeadline(*check_.report()) : "";
     if (key == "save-count") return std::to_string(save_count_);
     if (key == "save-error") return save_error_;
     if (key == "firewall") return std::to_string(firewall_->state.load());
@@ -1016,6 +1045,27 @@ class SetupDialog : public rex::ui::ImGuiDialog {
 #endif
   }
 
+  // "Check the game files" on the Game files page (game_check.h).
+  void FillCheck(LauncherStatus& st) const {
+    st.checking = check_.Running();
+    if (st.checking) {
+      const CheckProgress& p = *check_.progress();
+      const uint64_t done = p.bytes_done, total = p.bytes_total;
+      st.check_fraction = total ? float(double(done) / double(total)) : 0.0f;
+      char text[96];
+      std::snprintf(text, sizeof(text), "%.1f / %.1f GB", done / 1e9, total / 1e9);
+      st.check_progress = text;
+      st.check_file = p.Current();
+    } else if (const CheckReport* r = check_.report()) {
+      st.check_state = r->verdict == CheckVerdict::kGood   ? CheckState::kGood
+                       : r->verdict == CheckVerdict::kBad  ? CheckState::kBad
+                                                           : CheckState::kNote;
+      st.check_headline = CheckHeadline(*r);
+      st.check_advice = CheckAdvice(*r, check_.installed_now());
+      st.check_names = CheckNames(*r, 8);
+    }
+  }
+
   void UseGameDir(const std::filesystem::path& dir) {
     if (dir.empty()) {  // refused; folder_error_ says why
       if (!folder_error_.empty()) REXLOG_WARN("setup: {}", folder_error_);
@@ -1024,6 +1074,8 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     folder_error_.clear();
     error_.clear();
     error_is_cancel_ = false;
+    check_.Forget();
+    DropHeld();
     game_dir_ = bots::LongPath(dir);  // a folder 260+ characters deep needs the extended-length form (path_utf8.h)
     installed_ = IsGameDir(game_dir_);
     REXLOG_INFO("setup: game folder {} ({})", bots::PathUtf8(game_dir_), installed_ ? "installed" : "missing");
@@ -1247,6 +1299,8 @@ class SetupDialog : public rex::ui::ImGuiDialog {
 
   void StartCopy() {
     error_.clear();
+    check_.Forget();
+    DropHeld();
     std::error_code ec;
     if (std::filesystem::exists(game_dir_, ec) && !(std::filesystem::is_directory(game_dir_, ec) && std::filesystem::is_empty(game_dir_, ec))) {
       error_ = bots::PlainPathUtf8(game_dir_) + " already exists and doesn't hold the game's files. Move it away, or choose another folder.";
@@ -1258,6 +1312,7 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     done_ = std::make_shared<std::atomic<bool>>(false);
     copying_ = true;
     cancel_hook_done_ = false;
+    progress_->read_back = ReadBackWanted();
     REXLOG_INFO("setup: copy started: {:.2f} GB, {} files, from {} to {}", shared_size_.bytes / 1e9, shared_size_.files,
                 bots::PathUtf8(shared_dir_), bots::PathUtf8(game_dir_));
     worker_ = std::thread([src = shared_dir_, dest = game_dir_, progress = progress_, result = result_, done = done_]() {
@@ -1271,7 +1326,8 @@ class SetupDialog : public rex::ui::ImGuiDialog {
             std::fclose(f);
             return XexTitleId(head.data(), head.size()) == kTitleId ? std::string()
                                                                     : "The copied default.xex isn't 50 Cent: Blood on the Sand.";
-          });
+          },
+          {}, NotDamaged);
       done->store(true);
     });
   }
@@ -1305,6 +1361,12 @@ class SetupDialog : public rex::ui::ImGuiDialog {
 
   // Writes whatever is pending to bots.toml now (Play, Quit, the window closing, an update restarting the program).
   void FlushSettings() { AutosaveTick(true); }
+
+  // The window is closing. The program may end without destroying this dialog, so a held install is declined here.
+  void Closing() {
+    DropHeld();
+    FlushSettings();
+  }
 
  private:
   void NoteSaved() {
@@ -1362,8 +1424,53 @@ class SetupDialog : public rex::ui::ImGuiDialog {
         REXLOG_WARN("setup: gyro preset: can't write {}: {}", key, err);
   }
 
+  // The judge of a finished copy (iso_extract.h): damaged files don't replace anything until the player says so. A disc
+  // version the check doesn't know installs as before.
+  static bool NotDamaged(const FileFacts& facts, const XexIdentity& xex) {
+    return Evaluate(kGameManifest, facts, xex).verdict != CheckVerdict::kBad;
+  }
+
+  // Read the installed files back from the drive before using them (drive_read.h). Off unless asked for: it reads
+  // everything a second time.
+  static bool ReadBackWanted() {
+    const char* v = std::getenv("BOTS_INSTALL_READ_BACK");
+    return v && std::strcmp(v, "1") == 0;
+  }
+
+  void DropHeld() {
+    if (!held_) return;
+    DiscardHeldFiles(held_dest_);
+    held_ = false;
+  }
+
+  void InstallHeld() {
+    if (!held_ || Extracting()) return;
+    held_ = false;
+    REXLOG_WARN("setup: installing the damaged files anyway, as the player chose");
+    std::string why;
+    if (!InstallHeldFiles(held_dest_, why)) {
+      DiscardHeldFiles(held_dest_);
+      error_ = why;
+      error_is_cancel_ = false;
+      REXLOG_WARN("setup: install stopped: {}", why);
+      return;
+    }
+    Installed();
+  }
+
+  // The files are in the game folder.
+  void Installed() {
+    installed_ = IsGameDir(game_dir_);
+    show_reinstall_ = false;
+    if (!installed_) error_ = "Extraction finished but default.xex or C1Game is missing.";
+    else if (!game_dir_locked_) RememberGameDir();
+    if (installed_) check_.FromInstall(progress_->facts, progress_->xex);
+  }
+
   void StartExtract() {
     error_.clear();
+    check_.Forget();
+    DropHeld();
     error_is_cancel_ = false;
     if (iso_path_[0] == 0) return;
     // Never spread the game's files into a folder that holds something else (only a chosen or configured folder
@@ -1381,9 +1488,10 @@ class SetupDialog : public rex::ui::ImGuiDialog {
     std::string s = bots::PathUtf8(iso);
     if (s.size() >= 2 && s.front() == '"' && s.back() == '"') iso = bots::PathFromUtf8(s.substr(1, s.size() - 2));
     done_ = std::make_shared<std::atomic<bool>>(false);
+    progress_->read_back = ReadBackWanted();
     worker_ = std::thread([iso, dest = game_dir_, progress = progress_, result = result_,
                            done = done_]() {
-      *result = ExtractIso(iso, dest, *progress);
+      *result = ExtractIso(iso, dest, *progress, NotDamaged);
       done->store(true);
     });
   }
@@ -1391,18 +1499,23 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   void PollWorker() {
     if (!Extracting() || !done_->load()) return;
     worker_.join();
+    const bool copy = copying_;
     if (copying_) {
       copying_ = false;
       if (result_->ok) REXLOG_INFO("setup: copy finished: {} files, {} bytes into {}", progress_->files_done.load(),
                                    progress_->bytes_done.load(), bots::PathUtf8(game_dir_));
-      else REXLOG_WARN("setup: copy stopped after {} bytes: {} (the partial copy was removed)", progress_->bytes_done.load(),
+      else if (!result_->held) REXLOG_WARN("setup: copy stopped after {} bytes: {} (the partial copy was removed)", progress_->bytes_done.load(),
                        result_->error);
     }
-    if (result_->ok) {
-      installed_ = IsGameDir(game_dir_);
-      show_reinstall_ = false;
-      if (!installed_) error_ = "Extraction finished but default.xex or C1Game is missing.";
-      else if (!game_dir_locked_) RememberGameDir();
+    if (result_->held) {
+      held_ = true;
+      held_copy_ = copy;
+      held_dest_ = game_dir_;
+      held_report_ = Evaluate(kGameManifest, progress_->facts, progress_->xex);
+      check_.FromInstall(progress_->facts, progress_->xex);  // the verdict and every bad name, in the log
+      check_.Forget();                                       // it isn't about the installed files
+    } else if (result_->ok) {
+      Installed();
     } else {
       error_ = result_->error;
       error_is_cancel_ = result_->cancelled;
@@ -1410,6 +1523,8 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   }
 
   void RunAuto() {
+    if (held_) auto_ = false;  // the player decides
+    if (!auto_) return;
     if ((!installed_ || auto_reinstall_) && !Extracting() && iso_path_[0] && error_.empty() && folder_error_.empty()) {
       auto_reinstall_ = false;
       StartExtract();
@@ -1490,6 +1605,11 @@ class SetupDialog : public rex::ui::ImGuiDialog {
   std::string error_;
   bool error_is_cancel_ = false;  // error_ is "Cancelled.": shown as a plain note
   std::thread worker_;
+  GameCheckJob check_;
+  // A finished copy with damaged files, waiting in <held_dest_>.partial for the player's choice.
+  bool held_ = false, held_copy_ = false;
+  CheckReport held_report_;
+  std::filesystem::path held_dest_;
   std::shared_ptr<ExtractProgress> progress_;
   std::shared_ptr<ExtractResult> result_;
   std::shared_ptr<std::atomic<bool>> done_;
@@ -1581,9 +1701,10 @@ class DisplayDialog : public rex::ui::ImGuiDialog {
 // True while the launcher window is up: the loading screen (shader_progress.h) waits until it closes.
 inline bool LauncherOpen() { return SetupDialog::Instance() != nullptr; }
 
-// The window is closing (the X, Cmd-Q, Alt-F4) while the launcher is up: write any change still pending first.
+// The window is closing (the X, Cmd-Q, Alt-F4, Quit) while the launcher is up: write any change still pending first,
+// and remove a copy that was held back and not accepted.
 inline void FlushLauncherSettings() {
-  if (SetupDialog* dialog = SetupDialog::Instance()) dialog->FlushSettings();
+  if (SetupDialog* dialog = SetupDialog::Instance()) dialog->Closing();
 }
 
 }  // namespace bots::setup
